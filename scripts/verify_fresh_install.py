@@ -1,0 +1,237 @@
+"""Offline Linux smoke test of a fresh wheel, CLI and authenticated web app.
+
+Run with a development Python containing pip, setuptools and the project dependencies.
+The test reuses those three dependencies only. No model, browser or service manager
+is needed. The fixture server and the JARVIS subprocess use ephemeral loopback ports.
+"""
+
+import http.client
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import tomllib
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import distribution
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = "127.0.0.1"
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def install(tmp, run):
+    # Build away from all existing egg-info, wheels, generated assets and runtime files.
+    source = tmp / "source"
+    package = Path("src/jarvis")
+    for path in (
+        ROOT / "pyproject.toml",
+        ROOT / "README.md",
+        *(ROOT / package).rglob("*.py"),
+        *(ROOT / package / "static").glob("*"),
+    ):
+        if path.suffix in {".toml", ".md", ".py", ".html", ".js", ".css", ".svg"}:
+            check(path.is_file() and not path.is_symlink(), "Unexpected source link")
+            target = source / path.relative_to(ROOT)
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(path, target)
+    pip = [sys.executable, "-I", "-B", "-m", "pip"]
+    run(*pip, "wheel", "--no-index", "--no-deps", "--no-build-isolation", source)
+    (wheel,) = tmp.glob("jarvis_local-*.whl")
+    env = tmp / "env"
+    run(sys.executable, "-I", "-B", "-m", "venv", "--without-pip", env)
+    python = env / "bin/python"
+    site = Path(run(python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").strip())
+    check(site.resolve().is_relative_to(env), "Unexpected virtual environment location")
+    # Expose only the three already installed dependencies. A shared site-packages
+    # or PYTHONPATH could silently substitute an existing editable JARVIS installation.
+    for name, folders in (
+        ("pypdf", ("pypdf",)),
+        ("ijson", ("ijson", "ijson.libs")),
+        ("Pillow", ("PIL", "pillow.libs")),
+    ):
+        dist = distribution(name)
+        info = next(p.parent.name for p in dist.files if p.name == "METADATA" and len(p.parts) == 2)
+        for folder in (*folders, info):
+            path = Path(dist.locate_file(folder))
+            if path.is_dir():
+                (site / folder).symlink_to(path, target_is_directory=True)
+    run(*pip, "--python", python, "install", "--no-compile", "--no-index", wheel)
+    run(*pip, "--python", python, "check")
+    run(python, "-c", "import PIL.Image, ijson, pypdf, jarvis")
+    return env / "bin/jarvis"
+
+
+@contextmanager
+def serve(jarvis, options):
+    # Never print or persist the second stdout line, which is the private launch link.
+    with subprocess.Popen(
+        [jarvis, "serve", "--port", "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        **options,
+    ) as process:
+        try:
+            check(select.select([process.stdout], [], [], 20)[0], "Startup timed out")
+            line = process.stdout.readline()
+            port = re.search(rb"web interface: http://127\.0\.0\.1:(\d+)\s*$", line)
+            check(port, "Local web startup failed")
+            token = Path(options["env"]["HOME"]) / ".local/share/jarvis/web-token"
+            check(token.stat().st_mode & 0o077 == 0, "Invalid web token permissions")
+            key = token.read_text().strip()
+
+            def get(path, authenticated=True):
+                headers = {"Authorization": "Bearer " + key} if authenticated else {}
+                connection = http.client.HTTPConnection(LOCAL, int(port[1]), timeout=10)
+                try:
+                    connection.request("GET", path, headers=headers)
+                    reply = connection.getresponse()
+                    status = 403 if path.startswith("/api/") and not authenticated else 200
+                    check(reply.status == status, f"Unexpected response from {path}")
+                    data = reply.read()
+                    check(key.encode() not in data, "Unexpected credential in response")
+                    return json.loads(data) if path.startswith("/api/") else data
+                finally:
+                    connection.close()
+
+            yield get
+        finally:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        check(process.returncode == 0, "Web server did not exit cleanly")
+
+
+class FixtureModel(BaseHTTPRequestHandler):
+    """Only the loopback API surface exercised by the test. No inference."""
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode() + b"\n")
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            self.send({"models": [{"name": "qwen3.5:4b"}]})
+        elif self.path == "/api/ps":
+            self.send({"models": []})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if self.path != "/api/chat" or not 0 < size <= 250000:
+            return self.send_error(404)
+        body = json.loads(self.rfile.read(size))
+        if body.get("model") != "qwen3.5:4b" or not body.get("stream"):
+            return self.send_error(400)
+        self.send(
+            {"message": {"role": "assistant", "content": "Fixture response 732."}, "done": True}
+        )
+
+
+def verify(tmp, provider):
+    home = tmp / "home"
+    home.mkdir(mode=0o700)
+    # A new environment also removes inherited JARVIS paths, proxies and model settings.
+    options = dict(
+        cwd=tmp,
+        stdin=subprocess.DEVNULL,
+        env={
+            "HOME": str(home),
+            "PATH": os.defpath,
+            "TMPDIR": str(tmp),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            "PIP_CONFIG_FILE": os.devnull,
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PIP_NO_CACHE_DIR": "1",
+            "PIP_NO_INDEX": "1",
+            "JARVIS_IMPORT_WATCH": "0",
+            "JARVIS_OLLAMA_URL": f"http://{LOCAL}:{provider.server_port}",
+        },
+    )
+
+    def run(*args, expected=0):
+        result = subprocess.run(args, **options, capture_output=True, timeout=90, text=True)
+        check(
+            result.returncode == expected,
+            f"{Path(args[0]).name} {args[1]} failed: {result.stderr[-800:]}",
+        )
+        return result.stdout
+
+    jarvis = install(tmp, run)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    check(run(jarvis, "--version").strip() == version, "CLI version mismatch")
+    run(jarvis, "init")
+    check((home / ".local/share/jarvis/jarvis.sqlite3").is_file(), "Missing empty database")
+    # The provider port stays reserved but is not listening during offline checks.
+    check("unavailable" in run(jarvis, "doctor", expected=1), "Unexpected provider")
+    with serve(jarvis, options) as get:
+        get("/api/status", False)
+        status = get("/api/status")
+        check(status["version"] == version and not status["models"], "Wrong install or model")
+        check(
+            status["ollama_error"] and Path(status["inbox"]) == home / "JarvisInbox", "Wrong inbox"
+        )
+        check(Path(status["workspace"]) == home / "JarvisWorkspace", "Wrong workspace")
+        for path in ("/", "/style.css", "/app.js", "/operations.js"):
+            check(get(path, False), "Missing web asset")
+        sample = home / "JarvisInbox" / "sample.txt"
+        sample.write_text("The sample garden contains silvermaple flowers.\n")
+        run(jarvis, "inbox", "scan")
+        run(jarvis, "inbox", "scan")
+        check(get("/api/dashboard")["imports"] == {"complete": 1}, "Import or deduplication failed")
+        check(
+            "silvermaple flowers" in run(jarvis, "search", "silvermaple", "--text-only"),
+            "Search failed",
+        )
+        provider.server_activate()
+        thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        try:
+            check(get("/api/status")["models"] == ["qwen3.5:4b"], "Mock model discovery failed")
+            answer = run(jarvis, "ask", "Say hello.", "--model", "qwen3.5:4b", "--no-stream")
+            check("Fixture response 732." in answer, "Mock chat failed")
+        finally:
+            provider.shutdown()
+            thread.join()
+    return dict(
+        version=version,
+        install="fresh wheel",
+        dependencies="local",
+        web="authenticated",
+        imports=1,
+        scans=2,
+        search="text",
+        chat="mock",
+        real_models=0,
+    )
+
+
+if __name__ == "__main__":
+    with (
+        tempfile.TemporaryDirectory(prefix="jarvis-check-") as directory,
+        ThreadingHTTPServer((LOCAL, 0), FixtureModel, bind_and_activate=False) as server,
+    ):
+        server.server_bind()
+        report = verify(Path(directory).resolve(), server)
+    print(json.dumps(report))

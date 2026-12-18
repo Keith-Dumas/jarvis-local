@@ -1,0 +1,640 @@
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+
+from jarvis import qwen4
+from jarvis.agent import JarvisAgent
+from jarvis.config import Settings
+from jarvis.model_controls import save_policy
+from jarvis.ollama import OllamaClient
+from jarvis.routing import ModelRouter
+from jarvis.streaming import Cancelled, StreamError
+from jarvis.tools import TOOL_DEFINITIONS
+
+FAKE_RUNNER = """#!/usr/bin/python3
+import json, os, socketserver, sys, time
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler
+from sys import argv
+
+folder = Path(argv[argv.index("-m") + 1]).parent
+address = argv[argv.index("--host") + 1]
+(folder / "launch.json").write_text(json.dumps({"address": address, "pid": os.getpid(), "args": argv[1:]}))
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        # The normal access logger expects a TCP peer address.
+        pass
+    def do_GET(self):
+        self.send_response(200 if self.path == "/health" else 404)
+        self.end_headers()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        (folder / "incoming.json").write_text(json.dumps(body))
+        with (folder / "request-launches.txt").open("a") as launches:
+            launches.write(address + chr(10))
+        if body["messages"][-1]["content"] == "stall":
+            time.sleep(15)
+        self.send_response(200)
+        self.end_headers()
+        frames = [({"role": "assistant", "content": None}, None), ({"content": "Cedar"}, None), ({}, "stop")]
+        last = body["messages"][-1]
+        if last["role"] == "user" and last["content"].startswith("Save the cedar fixture"):
+            arguments = {"path": "cedar.txt", "content": "Birch"}
+            if last["content"].endswith("unknown field"):
+                arguments["unknown"] = "value"
+            if last["content"].endswith("wrong type"):
+                arguments["overwrite"] = "true"
+            frames = [
+                ({"tool_calls": [{"index": 0, "type": "function", "function": {"name": "write_file", "arguments": "{"}}]}, None),
+                ({"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(arguments)[1:]}}]}, None),
+                ({}, "tool_calls"),
+            ]
+        if last["role"] == "tool":
+            call = body["messages"][-2]["tool_calls"][0]
+            assert last["tool_call_id"] == call["id"]
+            assert json.loads(call["function"]["arguments"])["path"] == "cedar.txt"
+            frames = [({"content": "Saved." if json.loads(last["content"])["ok"] else "Denied."}, None), ({}, "stop")]
+        for delta, reason in frames:
+            data = json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})
+            self.wfile.write(("data: " + data + "\\n\\n").encode())
+        self.wfile.write(b"data: [DONE]\\n\\n")
+with socketserver.UnixStreamServer(address, Handler) as server:
+    server.serve_forever()
+"""
+
+
+class Qwen4Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.runner = self.root / "runtime/llama-server"
+        self.runner.parent.mkdir()
+        self.runner.write_text(FAKE_RUNNER)
+        self.runner.chmod(0o700)
+        self.folder = self.install_checkpoint(qwen4.MODEL)
+        self.marker = self.folder / "provenance.json"
+        self.enterContext(patch.dict(os.environ, {"JARVIS_QWEN4_HOME": str(self.root)}))
+        self.enterContext(
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 24})
+        )
+        self.enterContext(patch.object(qwen4, "gpu_snapshot", return_value={"state": "observed"}))
+        self.client = OllamaClient("http://127.0.0.1:1", timeout=4)
+
+    def install_checkpoint(self, model):
+        checkpoint = qwen4.CHECKPOINTS[model]
+        folder = self.root / "models" / checkpoint.folder
+        folder.mkdir(parents=True)
+        files = []
+        for i, (size, checksum) in enumerate(checkpoint.shards, 1):
+            path = folder / f"{checkpoint.stem}-{i:05d}-of-00002.gguf"
+            # Sparse fixture records the published size without materializing model data.
+            with path.open("wb") as handle:
+                handle.truncate(size)
+            files.append(
+                {
+                    "rfilename": f"{qwen4.QUANT}/{path.name}",
+                    "size": size,
+                    "lfs": {"sha256": checksum},
+                }
+            )
+        (folder / "provenance.json").write_text(
+            json.dumps(
+                {
+                    "revision": checkpoint.revision,
+                    "source": checkpoint.source,
+                    "quant": qwen4.QUANT,
+                    "verified_files": files,
+                }
+            )
+        )
+        return folder
+
+    def test_inventory_requires_two_complete_verified_shards(self):
+        with patch.object(self.client, "_request", return_value={"models": [{"name": "existing"}]}):
+            self.assertEqual(self.client.models(), ["existing", qwen4.MODEL])
+            first = qwen4.assets()[1]
+            first.write_bytes(b"partial")
+            self.assertEqual(self.client.models(), ["existing"])
+            self.marker.write_text("{")
+            self.assertIsNone(qwen4.assets())
+
+    def test_abliterated_checkpoint_has_its_own_inventory_route_and_runner(self):
+        stock, variant = qwen4.MODEL, qwen4.ABLITERATED_MODEL
+        with patch.object(self.client, "_request", return_value={"models": [{"name": variant}]}):
+            self.assertEqual(self.client.models(), [stock])
+            folder = self.install_checkpoint(variant)
+            self.assertEqual(self.client.models(), [stock, variant])
+        opts = {
+            "prompt": "Hello",
+            "installed": [stock, variant],
+            "default": stock,
+            "policy": "qwen4_abliterated",
+        }
+        self.assertEqual(ModelRouter().choose(**opts, memory_gib=24).model, variant)
+        self.assertEqual(ModelRouter().choose(**opts, override=stock, memory_gib=24).model, stock)
+        with self.assertRaisesRegex(ValueError, "available RAM"):
+            ModelRouter().choose(**opts, memory_gib=19)
+        self.assertEqual(
+            self.client.chat(variant, [{"role": "user", "content": "Which site?"}])["content"],
+            "Cedar",
+        )
+        launch = json.loads((folder / "launch.json").read_text())["args"]
+        self.assertEqual(launch[launch.index("--alias") + 1], variant)
+        self.assertEqual(json.loads((folder / "incoming.json").read_text())["model"], variant)
+        self.assertFalse((self.folder / "launch.json").exists())
+
+    def test_manual_floor_and_auto_route(self):
+        opts = {
+            "prompt": "Review this software",
+            "installed": [qwen4.MODEL, "qwen3.5:4b"],
+            "default": "qwen3.5:4b",
+        }
+        with self.assertRaisesRegex(ValueError, "available RAM"):
+            ModelRouter().choose(**opts, override="jarvis-qwen4", memory_gib=qwen4.MIN_RAM_GIB - 1)
+        self.assertEqual(
+            ModelRouter().choose(**opts, override="jarvis-qwen4", memory_gib=24).model, qwen4.MODEL
+        )
+        self.assertEqual(ModelRouter().choose(**opts, memory_gib=24).model, "qwen3.5:4b")
+
+    def test_qwen_policy_prefers_native_model_and_preserves_explicit_override(self):
+        opts = {
+            "prompt": "Hello",
+            "installed": [qwen4.MODEL, "qwen3.5:4b"],
+            "default": "qwen3.5:4b",
+            "policy": "qwen4",
+        }
+        self.assertEqual(ModelRouter().choose(**opts, memory_gib=24).model, qwen4.MODEL)
+        with self.assertRaisesRegex(ValueError, "available RAM"):
+            ModelRouter().choose(**opts, memory_gib=19)
+        manual = ModelRouter().choose(**opts, override="qwen3.5:4b", memory_gib=19)
+        self.assertEqual(manual.model, "qwen3.5:4b")
+        with self.assertRaisesRegex(ValueError, "installation"):
+            ModelRouter().choose(**{**opts, "installed": ["qwen3.5:4b"]}, memory_gib=24)
+
+    def test_persisted_qwen_policy_routes_without_ollama_inventory(self):
+        settings = Settings(
+            self.root / "data",
+            self.root / "workspace",
+            self.root / "data/jarvis.sqlite3",
+            "http://127.0.0.1:1",
+            "qwen3.5:4b",
+            "test",
+            2,
+            20,
+        )
+        agent = JarvisAgent.create(settings)
+        save_policy(agent.database, "qwen4")
+        with (
+            patch.object(agent, "_context", return_value=("Synthetic", [])),
+            patch("jarvis.routing.available_memory_gib", return_value=24),
+            patch.object(
+                agent.ollama,
+                "chat_stream",
+                return_value=iter([{"message": {"content": "Native answer"}, "done": True}]),
+            ) as provider,
+        ):
+            answer = agent.ask("Analyze this fixture.", agent.new_conversation(), lambda *_: False)
+        self.assertEqual(answer, "Native answer")
+        self.assertEqual(provider.call_args.args[0], qwen4.MODEL)
+
+    def test_chat_uses_private_socket_and_reaps_runner(self):
+        messages = [
+            {"role": "system", "content": "Use [K1] Cedar"},
+            {"role": "user", "content": "Which site?"},
+        ]
+        self.client.context_tokens = 16384
+        self.client.response_tokens = 4096
+        schemas = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "current_time",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ]
+        chunks = list(self.client.chat_stream(qwen4.MODEL, messages, schemas))
+        self.assertEqual(chunks[0]["message"]["content"], "Cedar")
+        self.assertIs(chunks[-1]["done"], True)
+        captured = json.loads((self.folder / "incoming.json").read_text())
+        self.assertEqual(captured["messages"], messages)
+        self.assertEqual(captured["max_tokens"], 4096)
+        self.assertEqual(captured["tools"], schemas)
+        self.assertIs(captured["timings_per_token"], True)
+        self.assertNotIn("tool_choice", captured)
+        self.assertNotIn("api_key", captured)
+        self.assert_cleanup()
+        launch = json.loads((self.folder / "launch.json").read_text())
+        self.assertEqual(launch["args"][launch["args"].index("-c") + 1], "16384")
+        self.assertIn("--no-warmup", launch["args"])
+        self.assertEqual(launch["args"][launch["args"].index("-b") + 1], "256")
+        self.assertEqual(launch["args"][launch["args"].index("-ub") + 1], "128")
+
+    def test_agent_sampling_is_per_call(self):
+        messages = [{"role": "user", "content": "Synthetic task"}]
+        with self.client.qwen_turn(threading.Event()) as turn:
+            list(turn.chat_stream(messages, greedy=True))
+            incoming = self.folder / "incoming.json"
+            self.assertEqual(json.loads(incoming.read_text())["temperature"], 0)
+            list(turn.chat_stream(messages))
+            self.assertNotIn("temperature", json.loads(incoming.read_text()))
+
+    def test_required_native_tool_keeps_catalog_but_checks_selected_name(self):
+        schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
+        messages = [{"role": "user", "content": "Save the cedar fixture"}]
+        with self.client.qwen_turn(threading.Event()) as turn:
+            result = list(turn.chat_stream(messages, schemas, required_tool="write_file"))
+            self.assertEqual(
+                result[-1]["message"]["tool_calls"][0]["function"]["name"], "write_file"
+            )
+            request = json.loads((self.folder / "incoming.json").read_text())
+            self.assertEqual(request["tools"], schemas)
+            self.assertEqual(
+                request["tool_choice"], {"type": "function", "function": {"name": "write_file"}}
+            )
+            with self.assertRaisesRegex(StreamError, "outside the active tool policy"):
+                list(turn.chat_stream(messages, schemas, required_tool="current_time"))
+
+    def assert_cleanup(self):
+        launch = json.loads((self.folder / "launch.json").read_text())
+        self.assertFalse(Path(launch["address"]).parent.exists())
+        self.assertFalse((Path("/proc") / str(launch["pid"])).exists())
+        self.assertIn("--no-agent", launch["args"])
+        self.assertIn("--offline", launch["args"])
+        self.assertIn("--cache-prompt", launch["args"])
+        self.assertEqual(launch["args"][launch["args"].index("--cache-ram") + 1], "0")
+
+    def test_long_context_grows_once_and_releases_the_old_runner(self):
+        self.client.context_tokens = 131072
+        gpu = {
+            "state": "observed",
+            "devices": [{"total_vram_bytes": 6144 * 2**20, "used_vram_bytes": 500 * 2**20}],
+        }
+        with (
+            patch.object(qwen4, "gpu_snapshot", return_value=gpu),
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 39}),
+            self.client.qwen_turn(threading.Event()) as turn,
+        ):
+
+            def ask(text):
+                return list(turn.chat_stream([{"role": "user", "content": text}]))
+
+            ask("Hi")
+            first = turn.address
+            self.assertEqual(turn.window, 16384)
+            ask("x" * 70000)
+            self.assertFalse(first.exists())
+            self.assertEqual(turn.window, 131072)
+            second = turn.address
+            args = json.loads((self.folder / "launch.json").read_text())["args"]
+            self.assertEqual(args[args.index("-c") + 1], "131072")
+            self.assertEqual(args[args.index("--cache-type-k") + 1], "q8_0")
+            self.assertEqual(args[args.index("--cache-type-v") + 1], "q8_0")
+            self.assertNotIn("draft-mtp", args)
+            ask("Short follow-up")
+            self.assertEqual(second, turn.address)
+        self.assert_cleanup()
+
+    def test_long_context_respects_real_headroom(self):
+        self.client.context_tokens = 131072
+        for free, ram, error in [(4999, 39, "GPU memory"), (5200, 29, "30 GiB")]:
+            gpu = {
+                "state": "observed",
+                "devices": [
+                    {"total_vram_bytes": 6144 * 2**20, "used_vram_bytes": (6144 - free) * 2**20}
+                ],
+            }
+            memory = {"available_gib": ram}
+            self.assertEqual(qwen4.context_capacity(memory, gpu), 32768)
+            with (
+                self.subTest(free=free, ram=ram),
+                patch.object(qwen4, "gpu_snapshot", return_value=gpu),
+                patch.object(qwen4, "memory_snapshot", return_value=memory),
+                patch.object(qwen4.subprocess, "Popen") as launch,
+                self.assertRaisesRegex(StreamError, error),
+            ):
+                self.client.chat(qwen4.MODEL, [{"role": "user", "content": "x" * 70000}])
+            launch.assert_not_called()
+        self.assertEqual(qwen4.context_capacity({}, {"state": "unavailable"}), 16384)
+
+    def test_context_ceiling_is_explicit_before_launch(self):
+        self.client.context_tokens = qwen4.MAX_CONTEXT + 1
+        with (
+            self.assertRaisesRegex(StreamError, "1,048,576.*Settings"),
+            patch.object(qwen4.subprocess, "Popen") as launch,
+        ):
+            self.client.chat(qwen4.MODEL, [])
+        launch.assert_not_called()
+
+    def test_cpu_fallback_has_an_independent_context_ceiling(self):
+        self.client.context_tokens = qwen4.CPU_MAX_CONTEXT + 1
+        with (
+            patch.object(qwen4, "gpu_snapshot", return_value={"state": "unavailable"}),
+            self.assertRaisesRegex(StreamError, "NVIDIA is unavailable.*16,384"),
+            patch.object(qwen4.subprocess, "Popen") as launch,
+        ):
+            self.client.chat(qwen4.MODEL, [])
+        launch.assert_not_called()
+
+    def test_speculative_decoding_respects_gpu_headroom_and_context(self):
+        for context, used_mib, expected in (
+            (16384, 32, True),
+            (16384, 1024, False),
+            (32768, 32, False),
+        ):
+            with (
+                self.subTest(context=context, used_mib=used_mib),
+                patch.object(
+                    qwen4,
+                    "gpu_snapshot",
+                    return_value={
+                        "state": "observed",
+                        "devices": [
+                            {"total_vram_bytes": 6141 * 2**20, "used_vram_bytes": used_mib * 2**20}
+                        ],
+                    },
+                ),
+            ):
+                self.client.context_tokens = context
+                self.client.chat(qwen4.MODEL, [{"role": "user", "content": "Which site?"}])
+                args = json.loads((self.folder / "launch.json").read_text())["args"]
+                self.assertEqual("draft-mtp" in args, expected)
+                self.assertEqual(args[args.index("-b") + 1], "512" if expected else "256")
+                self.assertEqual(args[args.index("-ub") + 1], "256" if expected else "128")
+
+    def test_variant_uses_larger_batches_only_on_the_guarded_gpu_path(self):
+        for cpu, mtp, batch in [(False, True, "1024"), (False, False, "256"), (True, False, "128")]:
+            with self.subTest(cpu=cpu, mtp=mtp):
+                args = qwen4.server_args(
+                    self.runner,
+                    self.folder,
+                    self.root / "chat.sock",
+                    cpu=cpu,
+                    mtp=mtp,
+                    alias=qwen4.ABLITERATED_MODEL,
+                )
+                self.assertEqual(args[args.index("-b") + 1], batch)
+                self.assertEqual(args[args.index("-ub") + 1], str(int(batch) // 2))
+
+    def test_native_round_trip_obeys_approval_and_returns_the_actual_result(self):
+        settings = Settings(
+            self.root / "db",
+            self.root / "workspace",
+            self.root / "db/test.db",
+            "http://127.0.0.1:1",
+            "jarvis-qwen4",
+            "test",
+            2,
+            20,
+            import_inbox=self.root / "inbox",
+        )
+        agent = JarvisAgent.create(settings)
+        seen = []
+        events = []
+        with patch("jarvis.routing.available_memory_gib", return_value=24):
+            for violation in ("unknown field", "wrong type"):
+                result = agent.ask(
+                    f"Save the cedar fixture with {violation}",
+                    agent.new_conversation(),
+                    lambda *args: seen.append(args) or False,
+                    model=qwen4.MODEL,
+                    on_event=events.append,
+                )
+                self.assertEqual(result, "Denied.")
+                self.assertFalse((settings.workspace / "cedar.txt").exists())
+            self.assertEqual(seen, [])
+            for decision, answer in [(False, "Denied."), (True, "Saved.")]:
+
+                def approve(name, arguments):
+                    seen.append((name, arguments))
+                    return decision
+
+                result = agent.ask(
+                    "Save the cedar fixture",
+                    agent.new_conversation(),
+                    approve,
+                    model=qwen4.MODEL,
+                    on_event=events.append,
+                )
+                self.assertEqual(result, answer)
+                self.assertEqual((settings.workspace / "cedar.txt").exists(), decision)
+        self.assertEqual((settings.workspace / "cedar.txt").read_text(), "Birch")
+        self.assertEqual(seen, [("write_file", {"path": "cedar.txt", "content": "Birch"})] * 2)
+        self.assertEqual(
+            [e["result"]["ok"] for e in events if e["type"] == "tool_result"],
+            [False, False, False, True],
+        )
+        self.assertEqual([t["approved"] for t in agent.database.recent_audit()], [1, 0, 0, 0])
+        launches = (self.folder / "request-launches.txt").read_text().splitlines()
+        self.assertEqual(len(launches), 8)
+        for initial, resumed in zip(launches[::2], launches[1::2], strict=True):
+            self.assertEqual(initial, resumed, "Tool continuation must use the same runner")
+        self.assertEqual(len(set(launches)), 4, "Each turn must own its own runner")
+        self.assert_cleanup()
+
+    def test_qwen_turn_deadline_does_not_include_approval_wait(self):
+        self.client.timeout = 1
+        cancel = threading.Event()
+        user = [{"role": "user", "content": "Question"}]
+        with self.client.qwen_turn(cancel) as turn:
+            list(self.client.chat_stream(qwen4.MODEL, user, native_turn=turn))
+            time.sleep(1.1)
+            list(self.client.chat_stream(qwen4.MODEL, user, native_turn=turn))
+        launches = (self.folder / "request-launches.txt").read_text().splitlines()
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(launches[0], launches[1])
+        self.assert_cleanup()
+
+    def test_cancel_after_first_round_reaps_turn_runner(self):
+        cancel = threading.Event()
+        user = [{"role": "user", "content": "Question"}]
+        with self.client.qwen_turn(cancel) as turn:
+            list(self.client.chat_stream(qwen4.MODEL, user, native_turn=turn))
+            cancel.set()
+            with self.assertRaises(Cancelled):
+                list(self.client.chat_stream(qwen4.MODEL, user, native_turn=turn))
+        launches = (self.folder / "request-launches.txt").read_text().splitlines()
+        self.assertEqual(len(launches), 1)
+        self.assert_cleanup()
+
+    def test_incomplete_ambiguous_or_unregistered_calls_never_escape_reader(self):
+        def frame(delta, finish=None):
+            return (
+                b"data: "
+                + json.dumps({"choices": [{"delta": delta, "finish_reason": finish}]}).encode()
+                + b"\n"
+            )
+
+        def call(name, args):
+            return frame(
+                {"tool_calls": [{"index": 0, "function": {"name": name, "arguments": args}}]}
+            )
+
+        valid = call("read_file", '{"path":"cedar.txt"}')
+        finish = frame({}, "tool_calls")
+        done = b"data: [DONE]\n"
+        for records in (
+            valid,
+            valid + done,
+            valid + finish,
+            valid + frame({}, "stop") + done,
+            call("unregistered", "{}") + finish + done,
+            call("read_file", '{"path":') + finish + done,
+            call("read_file", '{"path":"cedar","path":"birch"}') + finish + done,
+            call("read_file", '["cedar"]') + finish + done,
+            call("read_file", {"path": "cedar.txt"}) + finish + done,
+        ):
+            with self.subTest(records=records), self.assertRaises(StreamError):
+                for chunk in qwen4._read_events(BytesIO(records), {"read_file"}):
+                    self.assertNotIn("tool_calls", chunk["message"])
+
+    def test_prior_ollama_tool_history_is_accepted_by_llama_cpp(self):
+        call = {"function": {"name": "read_file", "arguments": {"path": "notes.txt"}}}
+        messages = [
+            {"role": "user", "content": "Read the notes"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_name": "read_file", "content": "Cedar"},
+            {"role": "assistant", "content": "The notes say Cedar."},
+            {"role": "user", "content": "What did the notes say?"},
+        ]
+        self.client.chat(qwen4.MODEL, messages)
+        body = json.loads((self.folder / "incoming.json").read_text())
+        self.assertNotIn("tools", body)
+        adapted = body["messages"][1]["tool_calls"][0]
+        self.assertEqual(adapted["type"], "function")
+        self.assertEqual(adapted["function"]["name"], "read_file")
+        self.assertEqual(json.loads(adapted["function"]["arguments"]), {"path": "notes.txt"})
+        self.assertEqual(
+            body["messages"][2],
+            {
+                "role": "tool",
+                "name": "read_file",
+                "tool_call_id": adapted["id"],
+                "content": "Cedar",
+            },
+        )
+        self.assertNotIn("type", messages[1]["tool_calls"][0])
+        self.assertIn("tool_name", messages[2])
+
+    def test_tool_ids_stay_with_matching_round_and_call(self):
+        def call(path):
+            return {"function": {"name": "read_file", "arguments": {"path": path}}}
+
+        messages = [
+            {"role": "assistant", "content": "", "tool_calls": [call("a"), call("b")]},
+            {"role": "tool", "tool_name": "read_file", "content": "first"},
+            {"role": "tool", "tool_name": "read_file", "content": "second"},
+            {"role": "user", "content": "read c"},
+            {"role": "assistant", "content": "", "tool_calls": [call("c")]},
+            {"role": "tool", "tool_name": "read_file", "content": "third"},
+        ]
+        adapted = qwen4._chat_messages(messages)
+        ids = [c["id"] for m in adapted for c in m.get("tool_calls", [])]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual([m["tool_call_id"] for m in adapted if m["role"] == "tool"], ids)
+
+    def test_cancellation_interrupts_stalled_generation(self):
+        cancel = threading.Event()
+
+        request_seen = threading.Event()
+
+        def stop():
+            deadline = time.monotonic() + 3
+            while not (self.folder / "incoming.json").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if (self.folder / "incoming.json").exists():
+                request_seen.set()
+            cancel.set()
+
+        watcher = threading.Thread(target=stop)
+        watcher.start()
+        started = time.monotonic()
+        try:
+            with self.assertRaises(Cancelled):
+                list(
+                    self.client.chat_stream(
+                        qwen4.MODEL, [{"role": "user", "content": "stall"}], cancel=cancel
+                    )
+                )
+        finally:
+            watcher.join()
+        self.assertTrue(request_seen.is_set(), "cancellation must exercise a pending HTTP request")
+        self.assertLess(time.monotonic() - started, 3.5)
+        self.assert_cleanup()
+
+    def test_unfinished_and_tool_streams_are_rejected(self):
+        examples = [
+            b"data: [DONE]\n",
+            b'data: {"choices":[]}\n',
+            b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n',
+            b'data: {"choices":[{"delta":{"tool_calls":[{}]},"finish_reason":null}]}\n',
+            b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n',
+        ]
+        for data in examples:
+            with self.subTest(data=data), self.assertRaises(StreamError):
+                list(qwen4._read_events(BytesIO(data)))
+
+    def test_cumulative_decode_timings_survive_stream_translation(self):
+        interim = {"predicted_n": 2, "predicted_ms": 50.178, "predicted_per_second": 19.929}
+        final = {"predicted_n": 3, "predicted_ms": 100, "predicted_per_second": 20}
+        frames = [
+            {
+                "choices": [{"delta": {"content": "two tokens"}, "finish_reason": None}],
+                "timings": interim,
+            },
+            {"choices": [{"delta": {}, "finish_reason": "stop"}], "timings": final},
+        ]
+        data = b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames)
+        first, done = qwen4._read_events(BytesIO(data + b"data: [DONE]\n\n"))
+        self.assertEqual(first["message"]["content"], "two tokens")
+        self.assertEqual(first["timings"], interim)
+        self.assertEqual(done, {"message": {}, "done": True, "timings": final})
+        interrupted = qwen4._read_events(BytesIO(data))
+        next(interrupted)
+        with self.assertRaises(StreamError):
+            next(interrupted)
+
+    def test_agent_preserves_evidence_and_rejects_out_of_policy_tool(self):
+        settings = Settings(
+            self.root / "db",
+            self.root / "workspace",
+            self.root / "db/test.db",
+            "http://127.0.0.1:1",
+            "qwen3.5:4b",
+            "test",
+            2,
+            20,
+            tool_policy="read-only",
+        )
+        agent = JarvisAgent.create(settings)
+        conversation = agent.new_conversation()
+        argument = {
+            "function": {"name": "write_file", "arguments": {"path": "unexpected", "content": "x"}}
+        }
+        with (
+            patch.object(agent, "_context", return_value=("Evidence [K1] describes Cedar.", [])),
+            patch("jarvis.routing.available_memory_gib", return_value=24),
+            patch.object(agent.tools, "execute") as execute,
+            patch.object(
+                agent.ollama,
+                "chat_stream",
+                return_value=iter([{"message": {"tool_calls": [argument]}, "done": True}]),
+            ) as provider,
+        ):
+            with self.assertRaisesRegex(StreamError, "outside the active tool policy"):
+                agent.ask(
+                    "Explain the evidence", conversation, lambda *_: True, model="jarvis-qwen4"
+                )
+            exposed = {t["function"]["name"] for t in provider.call_args.args[2]}
+            self.assertIn("read_file", exposed)
+            self.assertNotIn("write_file", exposed)
+            self.assertNotIn("run_command", provider.call_args.args[1][0]["content"])
+            self.assertIn("[K1]", provider.call_args.args[1][0]["content"])
+            execute.assert_not_called()

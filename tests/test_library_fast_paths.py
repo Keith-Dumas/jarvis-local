@@ -1,0 +1,212 @@
+"""Library query optimizations must preserve exact visibility, attribution and paging."""
+
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from test_library_paging import LibraryFixture
+
+from jarvis.knowledge import lexical
+
+
+class LibraryFastPathTests(LibraryFixture):
+    def bulk(self, count=5000):
+        """Build distinct documents with a common token, all imported at the same time."""
+        with self.db.connect() as c:
+            c.execute(
+                """WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL
+                    SELECT n+1 FROM numbers WHERE n<?)
+                INSERT INTO documents(id,path,sha256,mime_type,ingested_at)
+                SELECT n,'import://test/'||n,printf('%064x',n),'text/plain','2026-10-01'
+                FROM numbers""",
+                (count,),
+            )
+            c.execute(
+                """INSERT INTO chunks(document_id,ordinal,start_line,end_line,text)
+                SELECT id,0,1,1,'Cedar' FROM documents"""
+            )
+            c.execute(
+                """INSERT INTO import_records(id,platform,kind,native_id,thread_id,title,
+                author,role,occurred_at,content,document_id,created_at)
+                SELECT sha256,'github','document',id,'thread','Synthetic','Fixture','user',
+                datetime('2026-09-01', '+'||id||' seconds'),'Cedar',id,ingested_at
+                FROM documents"""
+            )
+
+    @contextmanager
+    def bounded_queries(self):
+        # Count SQLite instructions, which are independent of machine speed.
+        # A scan, or a materialization of every match, will exceed this budget.
+        connect = self.db.connect
+
+        @contextmanager
+        def limited():
+            with connect() as c:
+                c.set_progress_handler(lambda: 1, 50000)
+                yield c
+
+        with patch.object(self.db, "connect", side_effect=limited):
+            yield
+
+    def test_small_import_and_common_word_pages_do_not_walk_the_whole_library(self):
+        self.bulk()
+        target = f"{5000:064x}"
+        import_id = self.origin(9, target)
+        self.origin(9, target, member="also-here.txt")
+        filters = {"platform": "github"}
+        with self.bounded_queries():
+            for query in ("", "Cedar"):
+                page = self.store.records_page(import_id=import_id, query=query, filters=filters)
+                self.assertEqual(self.ids(page), [target])
+                self.assertFalse(page["has_more"])
+                legacy = self.store.records(import_id=import_id, query=query, platform="github")
+                self.assertEqual(self.ids(legacy), [target])
+                self.assertEqual(legacy["total"], 1)
+            self.assertFalse(self.store.records_page(import_id="c" * 64)["records"])
+            for scope in (None, filters):
+                first = self.store.records_page(query="Cedar", filters=scope, limit=5)
+                second = self.store.records_page(
+                    query="Cedar", filters=scope, limit=3, cursor=first["next_cursor"]
+                )
+                self.assertEqual(
+                    self.ids(first) + self.ids(second), [f"{i:064x}" for i in range(1, 9)]
+                )
+                self.assertTrue(second["has_more"])
+
+    def test_common_term_falls_back_if_hidden_or_unmatched_rows_exhaust_prefix(self):
+        expected = [self.record(1, extra_chunk=True), self.record(2)]
+        self.record(3, metadata={"withdrawn": True})
+        self.record(4, metadata={"active_branch": False})
+        self.record(5, kind="file")
+        self.record(6, content="Maple")
+        expected.append(self.record(7))
+        for filters in ({}, {"platform": "github"}):
+            kwargs = dict(query="Cedar", kind="document", filters=filters, limit=2)
+            normal = self.store.records_page(**kwargs)
+            with patch("jarvis.import_store.SPARSE_PAGE_MATCHES", 1):
+                first = self.store.records_page(**kwargs)
+                last = self.store.records_page(**kwargs, cursor=first["next_cursor"])
+            self.assertEqual(first, normal)
+            self.assertEqual(self.ids(first) + self.ids(last), expected)
+            self.assertFalse(last["has_more"])
+
+    def test_filtered_latest_search_stops_early_and_keeps_chunk_ties_and_visibility(self):
+        self.bulk()
+        newest = self.record(6001, occurred_at="2026-09-02T00:00:00Z", extra_chunk=True)
+        self.record(6002, occurred_at="2026-09-03", metadata={"withdrawn": True})
+        self.record(6003, occurred_at="2026-09-04", metadata={"active_branch": False})
+        self.record(6004, occurred_at="2026-09-05", platform="other")
+        with self.bounded_queries():
+            for filters in (
+                {"platform": "github"},
+                {"platform": "github", "author": "Fixture", "from_date": "2026-08-01"},
+                {"to_date": "2026-09-04"},
+            ):
+                hits = lexical(self.db, "", filters=filters, limit=3)
+                self.assertEqual(
+                    [row["record_id"] for row in hits], [newest, newest, f"{5000:064x}"]
+                )
+                self.assertEqual([row["ordinal"] for row in hits], [1, 0, 0])
+
+    def test_latest_search_falls_back_across_cutoff_ties_and_missing_dates(self):
+        self.bulk(600)
+        with self.db.connect() as c:
+            c.execute("UPDATE import_records SET occurred_at='2026-09-01'")
+        newer = self.record(601, occurred_at="2026-09-02")
+        undated = self.record(602, occurred_at=None, author="Sparse")
+        rare = self.record(603, occurred_at="2026-09-01", author="Sparse")
+        hits = lexical(self.db, "", filters={"platform": "github"}, limit=2)
+        self.assertEqual([row["record_id"] for row in hits], [newer, rare])
+        hits = lexical(self.db, "", filters={"author": "Sparse"}, limit=2)
+        self.assertEqual([row["record_id"] for row in hits], [rare, undated])
+        self.assertEqual(lexical(self.db, "", filters={"platform": "github"}, owner_only=True), [])
+
+    def test_benchmark_reader_can_reuse_a_caller_owned_transaction(self):
+        self.record(1)
+        with self.db.connect() as c:
+            c.execute("BEGIN")
+
+            @contextmanager
+            def already_open():
+                yield c
+
+            with patch.object(self.db, "connect", side_effect=already_open):
+                for _ in range(2):
+                    self.assertEqual(self.store.records()["total"], 1)
+                    self.assertEqual(len(self.store.records_page(query="Cedar")["records"]), 1)
+                    self.assertEqual(len(lexical(self.db, "", filters={"platform": "github"})), 1)
+                    self.assertTrue(c.in_transaction)
+
+    def test_counts_and_author_cache_are_isolated_and_track_external_commits(self):
+        wanted = self.record(1)
+        self.record(2, author="assistant")
+        self.record(3, author="Fixture", kind="message", platform="chatgpt")
+        self.origin(9, wanted)
+        summary = self.store.summary()
+        authors = self.store.authors()
+        self.assertEqual(summary["records"], 3)
+        self.assertEqual(summary["imports"], 1)
+        self.assertEqual([r["is_self"] for r in authors], [1, 0])
+        summary["categories"][0].clear()
+        authors[0].clear()
+        self.assertEqual(self.store.summary()["categories"][0]["records"], 1)
+        self.assertEqual(self.store.authors()[0]["is_self"], 1)
+        with self.db.connect() as c:
+            c.execute("UPDATE import_records SET role='assistant' WHERE platform='chatgpt'")
+            c.execute("DELETE FROM import_records WHERE author='assistant'")
+        self.assertEqual(self.store.summary()["records"], 2)
+        self.assertEqual([r["is_self"] for r in self.store.authors()], [0, 0])
+
+    def test_sender_and_conversation_seek_without_explicit_platform(self):
+        self.bulk()
+        single = self.record(5010, platform="instagram", thread_id="rare", author="Only here")
+        with self.bounded_queries():
+            for field, name in (("author", "Only here"), ("thread_id", "rare")):
+                scope = {field: name}
+                self.assertEqual(self.ids(self.store.records_page(filters=scope)), [single])
+                hits = lexical(self.db, "", filters=scope)
+                self.assertEqual([item["record_id"] for item in hits], [single])
+            for scope in ({"author": "Fixture"}, {"thread_id": "thread"}):
+                page = self.store.records_page(filters=scope, limit=3)
+                self.assertEqual(self.ids(page), [f"{i:064x}" for i in range(1, 4)])
+            for scope in (
+                {"platform": "instagram", "from_date": "2025-01-01"},
+                {"thread_id": "missing"},
+                {"repository": "missing"},
+            ):
+                hits = lexical(self.db, "", filters=scope)
+                self.assertEqual(
+                    [item["record_id"] for item in hits], [single] if "platform" in scope else []
+                )
+
+    def test_platform_seek_preserves_cross_platform_cursor_and_visibility(self):
+        wanted = self.record(1, author="Same", thread_id="Same")
+        self.record(
+            2, author="Same", thread_id="Same", platform="instagram", metadata={"withdrawn": True}
+        )
+        self.record(
+            3,
+            author="Same",
+            thread_id="Same",
+            platform="chatgpt",
+            metadata={"active_branch": False},
+        )
+        another = self.record(4, author="Same", thread_id="Same", platform="other")
+        self.record(5, platform="unrelated")
+        for scope in ({"author": "Same"}, {"thread_id": "Same"}):
+            first = self.store.records_page(filters=scope, limit=1)
+            last = self.store.records_page(filters=scope, cursor=first["next_cursor"])
+            self.assertEqual(self.ids(first) + self.ids(last), [wanted, another])
+            self.assertEqual(
+                [item["record_id"] for item in lexical(self.db, "", filters=scope)],
+                [another, wanted],
+            )
+
+    def test_platform_seek_falls_back_when_source_set_is_large(self):
+        self.bulk(100)
+        with self.db.connect() as c:
+            c.execute("UPDATE import_records SET platform=printf('source-%03d',rowid)")
+            c.execute("UPDATE import_records SET author='Last',thread_id='last' WHERE rowid=100")
+        for scope in ({"author": "Last"}, {"thread_id": "last"}):
+            self.assertEqual(self.ids(self.store.records_page(filters=scope)), [f"{100:064x}"])
+            hits = lexical(self.db, "", filters=scope)
+            self.assertEqual([item["record_id"] for item in hits], [f"{100:064x}"])

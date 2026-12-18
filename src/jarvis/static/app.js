@@ -1,0 +1,557 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const state = {token: sessionStorage.getItem('jarvis-token') || '', conversation: null, project:null, job: null, approval: null, busy: false, transcript: null, transcriptLoading:false};
+let conversationRequest=0,conversationListRequest=0,conversationCursor=null,conversationSearch='',olderLoading=false;
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (fragment.has('token')) state.token = fragment.get('token');
+let linkedRecord = recordLinkId(fragment);
+if (fragment.has('token') || fragment.has('record')) history.replaceState(null, '', '/');
+function recordLinkId(params) {const ids=params.getAll('record');return ids.length===1&&/^[a-f0-9]{64}$/.test(ids[0])?ids[0]:null;}
+async function openLinkedRecord() {
+  if(!linkedRecord||!state.token||$('shell').hidden)return;
+  const id=linkedRecord;linkedRecord=null;
+  try {await openRecord(id);} catch (_) {notice('That JARVIS record could not be opened.');}
+}
+window.addEventListener('hashchange',()=>{
+  const params=new URLSearchParams(location.hash.slice(1));if(!params.has('record'))return;
+  linkedRecord=recordLinkId(params);history.replaceState(null,'','/');void openLinkedRecord();
+});
+const welcome = $('messages').firstElementChild.cloneNode(true);
+function node(tag, text, className) { const el = document.createElement(tag); if(text !== undefined) el.textContent = text; if(className) el.className = className; return el; }
+function authorIdentityLabel(item){return item.author_is_self===true?(item.platform==='chatgpt'&&item.role==='user'?'ChatGPT user role · existing owner convention':'Confirmed as you'):'Identity not confirmed as you';}
+function conversationAttribution(item){
+  const section=node('section',undefined,'conversation-attribution');const info=item.conversation;
+  if(!info&&item.kind!=='message'&&item.line_basis!=='nearby imported message excerpt')return section;
+  if(item.author)section.append(node('p','Sender: '+item.author+' · '+(item.role||'unknown role')+' · '+authorIdentityLabel(item),'muted'));
+  if(!info)return section;
+  const label=node('p',info.platform+' · Conversation: '+info.thread_id,'muted');
+  if(info.sample_truncated)label.append(document.createTextNode(' · Sampled up to '+info.sample_limit+' stored rows; earlier senders may be missing.'));
+  const senders=node('div');senders.append(node('strong','Observed senders'));
+  for(const sender of info.observed_senders||[])senders.append(node('p',sender.author+(sender.roles?.length?' · '+sender.roles.join(', '):'')+(sender.is_self?' · Includes messages recognized as yours':'')));
+  if(info.has_more)senders.append(node('p','This sender list is partial.','muted'));
+  senders.append(node('small','Observed message names, not proof of complete membership or shared identity.'));
+  section.append(label,senders);return section;
+}
+function notice(text='') { $('notice').textContent = text;if($('workspace-notice'))$('workspace-notice').textContent=text; }
+function routeLabel(route) { return route?.response_mode==='approved_memory'?'Approved memory':route?.response_mode==='reviewed_project'?'Reviewed project state':route?.response_mode==='continuation_clarification'?'Topic needed · no model used':route?.model||'Unknown model'; }
+function followUpLabel(route) {
+  if(['approved_memory','reviewed_project','continuation_clarification'].includes(route?.response_mode))return '';
+  const retrieval=route?.retrieval;
+  if(retrieval?.mode==='follow_up_unresolved')return 'No previous topic available';
+  if(retrieval?.mode!=='follow_up')return '';
+  const topic=typeof retrieval.query==='string'?retrieval.query.replace(/\s+/g,' ').trim():'';
+  const label='Continuing: '+topic;
+  return label.length>160?label.slice(0,159)+'…':label;
+}
+function routeText(route) {
+  const text=['approved_memory','reviewed_project','continuation_clarification'].includes(route?.response_mode)||route?.model ? routeLabel(route)+(route.reason?' · '+route.reason:''):'Automatic model routing';
+  const continuation=followUpLabel(route);
+  return text+(continuation?' · '+continuation:'');
+}
+function refreshPromptLimit(){
+  const model=$('model').value;
+  const native=model?['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(model):state.nativeDefault;
+  const limit=state.promptLimits?.[native?'qwen4':'shared']||8000;
+  const field=$('prompt');
+  field.maxLength=limit;
+  field.setCustomValidity(field.value.length>limit?'Shorten this draft or switch to a larger context.':'');
+  const hint=$('prompt-limit');
+  if(hint){
+    hint.hidden=field.value.length<Math.min(4000,limit*.75);
+    if(!hint.hidden)hint.textContent=field.value.length.toLocaleString()+' / '+limit.toLocaleString()+' characters';
+  }
+}
+$('prompt').addEventListener('input',refreshPromptLimit);
+$('prompt').addEventListener('paste',event=>{
+  const text=event.clipboardData?.getData('text/plain');
+  const field=event.currentTarget;
+  if(text&&text.length+field.value.length-(field.selectionEnd-field.selectionStart)>field.maxLength){
+    event.preventDefault();
+    notice('Paste exceeds the '+field.maxLength.toLocaleString()+' character limit. Use a larger context or add the file to your inbox.');
+  }
+});
+$('model').addEventListener('change',refreshPromptLimit);
+// Local Qwen weights are independent of the JARVIS service and the library.
+const modelPower=$('model-power'),powerStatus=$('model-power-status');
+let powerRequest=0,powerTimer,powerChanging=false;
+function renderPower(info){
+  clearTimeout(powerTimer);
+  const selected=$('model').value||info.default_model;
+  const native=['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(selected);
+  const installed=native&&Array.from($('model').options).some(option=>option.value===selected);
+  const idle=info.idle,loading=info.loading;
+  const loaded=idle?.name===selected;
+  const canUnload=idle&&(loaded||!installed);
+  const target=loading||(canUnload?idle.name:selected);
+  const action=loading?'Cancel load':canUnload?'Unload':'Load';
+  modelPower.hidden=state.busy||!(installed||loading||idle);
+  modelPower.disabled=powerChanging||state.busy||info.active;
+  modelPower.textContent=action;
+  modelPower.dataset.model=target||'';
+  modelPower.dataset.action=loading||canUnload?'model-unload':'model-load';
+  const label=target==='jarvis-qwen4-abliterated:latest'?'Qwen 4 · Less restrictive':'Qwen 4';
+  modelPower.title=action+' '+label+(action==='Load'?' for up to 30 minutes of inactivity':'');
+  modelPower.setAttribute('aria-label',action+' '+label);
+  powerStatus.hidden=modelPower.hidden;
+  powerStatus.textContent=info.error||(
+    loading?'Loading Qwen 4…':info.active?'Model in use':
+    loaded?'Ready · '+idle.context_tokens.toLocaleString()+' active · expands as needed':
+    idle?'Another Qwen variant is ready':'Loads on send');
+  if(!state.busy&&(loading||info.active||idle)){
+    const delay=loading?600:info.active?2000:Math.min(15000,1000*(idle.idle_seconds_left+1));
+    powerTimer=setTimeout(refreshModelPower,delay);
+  }
+}
+async function refreshModelPower(){
+  clearTimeout(powerTimer);
+  if(!state.token||document.hidden||state.busy||powerChanging)return;
+  const request=++powerRequest;
+  try{
+    const info=await api('model-state');
+    if(request===powerRequest&&!state.busy)renderPower(info);
+  }catch(_){
+    if(request!==powerRequest)return;
+    modelPower.hidden=true;
+    powerStatus.hidden=false;
+    powerStatus.textContent='Model controls unavailable';
+  }
+}
+modelPower.onclick=safely(async()=>{
+  if(powerChanging||state.busy)return;
+  powerChanging=true;modelPower.disabled=true;
+  ++powerRequest;
+  try{await api(modelPower.dataset.action,{model:modelPower.dataset.model});}
+  finally{powerChanging=false;await refreshModelPower();}
+});
+$('model').addEventListener('change',()=>{modelPower.disabled=true;void refreshModelPower();});
+window.addEventListener('focus',refreshModelPower);
+document.addEventListener('visibilitychange',refreshModelPower);
+
+function refreshModelPicker(models,policy='classic') {
+  const previous=$('model').value;
+  const qwen='jarvis-qwen4:latest';
+  const abliterated='jarvis-qwen4-abliterated:latest';
+  const labels={[qwen]:'Qwen 4 · JARVIS tools',[abliterated]:'Qwen 4 · Less restrictive','jarvis-fast:latest':'Fast','jarvis-balanced:latest':'Balanced','jarvis-heavy:latest':'Heavy'};
+  const nativeDefault={qwen4:qwen,qwen4_abliterated:abliterated}[policy];
+  const defaultLabel=nativeDefault===qwen?'Qwen 4 · Default':nativeDefault===abliterated?'Qwen 4 · Less restrictive · Default':'Auto · '+policy[0].toUpperCase()+policy.slice(1);
+  $('model').replaceChildren(node('option',defaultLabel));
+  $('model').firstChild.value='';
+  const ordered=[...Object.keys(labels).filter(name=>models.includes(name)),...models.filter(name=>name!=='jarvis-coder-next:latest'&&!labels[name]&&!name.includes('embedding'))];
+  const alternatives=node('optgroup');alternatives.label='Other installed models';
+  for(const name of ordered){const option=node('option',labels[name]?labels[name]+' · '+name:name);option.value=name;(nativeDefault&&name!==nativeDefault?alternatives:$('model')).append(option);}
+  if(alternatives.childElementCount)$('model').append(alternatives);
+  if(ordered.includes(previous))$('model').value=previous;
+  state.nativeDefault=Boolean(nativeDefault);
+  void refreshModelPower();
+  $('connection').textContent=nativeDefault&&models.includes(nativeDefault)?'Qwen 4 · Local':state.connectionLabel;
+  refreshPromptLimit();
+}
+async function api(path, body) {
+  const response = await fetch('/api/' + path, {method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token, ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const result = await response.json();
+  if(!response.ok) throw new Error(result.error || 'Request failed');
+  return result;
+}
+function safely(fn) { return async event => { try { await fn(event); } catch(error) { notice(error.message); } }; }
+function scrollDown() { $('messages').scrollTop = $('messages').scrollHeight; }
+// Follow the live reply until the reader scrolls up. Coalesce text and rate
+// updates into a single paint. Tool boundaries and teardown flush synchronously,
+// including when Chromium suspends animation frames in a background tab.
+function streamDisplay(viewport) {
+  let follow = true, frame = null, body = null, stats = null;
+  const parts = [];
+  function onScroll() {
+    follow = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 24;
+  }
+  function scroll() {
+    if (follow) viewport.scrollTo({top: viewport.scrollHeight, behavior: 'instant'});
+  }
+  function flush() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    if (!body) return;
+    if (parts.length) {
+      const text = body.firstChild || body.appendChild(document.createTextNode(''));
+      text.appendData(parts.join(''));
+      parts.length = 0;
+    }
+    if (stats) showGenerationStats(body, stats, stats.final === true);
+    body = null;
+    stats = null;
+    scroll();
+  }
+  viewport.addEventListener('scroll', onScroll, {passive: true});
+  scroll();
+  return {
+    update(output, item) {
+      body = output;
+      if (item.type === 'delta') parts.push(item.text);
+      else stats = item;
+      if (frame === null) frame = requestAnimationFrame(flush);
+    },
+    flush, scroll,
+    close() {
+      viewport.removeEventListener('scroll', onScroll);
+      flush();
+    }
+  };
+}
+function markIncomplete(el) {
+  el.append(node('div','Incomplete turn · saved for your review','partial'));
+}
+function message(role, content='', partial=false, target=$('messages')) {
+  const el=node('article',undefined,'message '+role);
+  if(role==='tool') { const details=node('details'); details.append(node('summary','Tool result')); details.append(node('pre',content)); el.append(details); }
+  else { el.append(node('div',role==='user'?'YOU':'JARVIS','message-label')); el.append(node('div',content,'message-body')); }
+  if(partial) markIncomplete(el);
+  target.append(el); return el.querySelector('.message-body') || el;
+}
+function showGenerationStats(body, stats, final) {
+  if (!Number.isSafeInteger(stats?.generated_tokens) || stats.generated_tokens < 1 ||
+      !Number.isFinite(stats.tokens_per_second) || stats.tokens_per_second <= 0) return;
+  let readout = body.parentElement.querySelector('.generation-stats');
+  if (!readout) {
+    readout = node('small', undefined, 'generation-stats');
+    readout.setAttribute('aria-live', 'off');
+    readout.title = 'Output tokens per second during model generation';
+    body.after(readout);
+  }
+  readout.dataset.final = String(final);
+  const rate = stats.tokens_per_second < 0.1 ? '<0.1' : stats.tokens_per_second.toFixed(1);
+  const count = stats.generated_tokens.toLocaleString();
+  readout.textContent = rate + ' tok/s · ' + count + (stats.generated_tokens === 1 ? ' token' : ' tokens');
+}
+function clearLiveStats(body) {
+  body.parentElement?.querySelector('.generation-stats[data-final="false"]')?.remove();
+}
+function setBusy(value) {
+  if(value){clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
+  state.busy=value;
+  if(!value)void refreshModelPower();
+  $('send').disabled=value||state.transcriptLoading; $('stop').hidden=!value;
+  for(const id of ['new-chat','rename','model','prompt']) $(id).disabled=value;
+  $('composer').setAttribute('aria-busy',String(value));
+  if(state.transcript)updateOlderControl();
+  if(typeof workspaceBusyChanged==='function')workspaceBusyChanged(value);
+  if(typeof modelControlsBusyChanged==='function')modelControlsBusyChanged();
+  if(typeof tokenSettingsBusyChanged==='function')tokenSettingsBusyChanged();
+}
+const conversationSearchForm=node('form',undefined,'conversation-search');
+const conversationSearchLabel=node('label','Find a conversation');conversationSearchLabel.htmlFor='conversation-query';
+const conversationQuery=node('input');conversationQuery.id='conversation-query';conversationQuery.maxLength=200;conversationQuery.placeholder='Title or your messages…';
+const conversationFind=node('button','Find chats','quiet');conversationFind.type='submit';
+const conversationList=node('div');conversationList.id='conversation-items';
+const conversationListStatus=node('p','Newest created chats first.','muted');conversationListStatus.id='conversation-list-status';conversationListStatus.setAttribute('role','status');
+const conversationMore=node('button','Older conversations','quiet');conversationMore.id='conversation-more';conversationMore.type='button';conversationMore.hidden=true;
+conversationSearchForm.append(conversationSearchLabel,conversationQuery,conversationFind);
+$('conversations').replaceChildren(conversationSearchForm,conversationListStatus,conversationList,conversationMore);
+async function conversations({append=false}={}) {
+  const request=++conversationListRequest,query=conversationSearch,before=append?conversationCursor:null;
+  conversationMore.disabled=true;conversationList.setAttribute('aria-busy','true');
+  try {
+    const data=await api('conversations?limit=40&q='+encodeURIComponent(query)+(before?'&before='+before:''));
+    if(request!==conversationListRequest)return;
+    if(!append)conversationList.replaceChildren();
+    const existing=new Set([...conversationList.querySelectorAll('[data-conversation]')].map(button=>Number(button.dataset.conversation)));
+    for(const item of data.items){if(existing.has(item.id))continue;const button=node('button',item.title,item.id===state.conversation?'selected':'');button.type='button';button.dataset.conversation=String(item.id);button.title=item.title;button.onclick=safely(()=>openConversation(item.id));conversationList.append(button);}
+    if(!conversationList.children.length)conversationList.append(node('p',query?'No chats match this title or your messages.':'Your conversations will appear here.','muted'));
+    conversationCursor=data.next_before;conversationMore.hidden=!data.has_more;
+    conversationListStatus.textContent=(query?'Matching titles and your messages. ':'')+'Newest created chats first.';
+  } catch(error){if(request===conversationListRequest)throw error;} finally {if(request===conversationListRequest){conversationMore.disabled=false;conversationList.setAttribute('aria-busy','false');}}
+}
+conversationSearchForm.onsubmit=safely(async event=>{event.preventDefault();conversationSearch=conversationQuery.value.trim();await conversations();});
+conversationMore.onclick=safely(()=>conversations({append:true}));
+function showSources(items) {
+  $('turn-sources').replaceChildren(); const seen=new Set();
+  for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} $('turn-sources').append(card); }
+}
+function showTranscriptPage(data) {
+  state.conversation=data.id;state.transcript=data;state.project=data.project||null;showProjectScope();
+  $('title').textContent=data.title;$('messages').replaceChildren();olderLoading=false;
+  renderTranscriptMessages(data);updateOlderControl();
+  showSources(data.turns.flatMap(t=>t.sources)); const last=data.turns.at(-1); $('route').textContent=routeText(last?.route);
+  notice(last && last.status!=='complete' ? last.error || 'This turn was interrupted; you can continue the conversation.' : '');
+}
+async function openConversation(id) {
+  if(state.busy) { notice('Stop the current turn before switching conversations.'); return; }
+  if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});
+  const request=++conversationRequest;state.transcriptLoading=true;olderLoading=false;$('send').disabled=true;if(state.transcript)updateOlderControl();
+  try {
+  const data=await api('conversations/'+id+'?limit=80');if(request!==conversationRequest)return;
+  showTranscriptPage(data);
+  $('sidebar').classList.remove('open');await conversations();if(request===conversationRequest)scrollDown();
+  } catch(error){if(request===conversationRequest)throw error;} finally {if(request===conversationRequest){state.transcriptLoading=false;$('send').disabled=state.busy;if(state.transcript)updateOlderControl();}}
+}
+function renderTranscriptMessages(data,target=$('messages')) {
+  const turns=new Map(data.turns.map(t=>[t.id,t]));
+  for (const m of data.messages) {
+    if (m.role === 'system' || (!m.content && m.role === 'assistant')) continue;
+    const turn = turns.get(m.turn_id);
+    const partial = m.metadata?.partial || (m.role === 'assistant' && turn && turn.status !== 'complete');
+    const rendered = message(m.role, m.content, partial, target);
+    const article = rendered.closest('.message');
+    article.dataset.message = String(m.id);
+    if (m.role === 'assistant') {
+      showGenerationStats(rendered, m.metadata?.generation_stats, true);
+      if (typeof attachAnswerEvidence === 'function') attachAnswerEvidence(article, turn, m.content);
+      attachResponseFeedback(article, m, turn);
+    }
+  }
+}
+function attachResponseFeedback(article, answer, turn) {
+  if (!article || !answer?.content?.trim() || !Number.isSafeInteger(answer.id) ||
+      turn?.status !== 'complete' || answer.metadata?.partial || answer.metadata?.tool_calls?.length ||
+      article.querySelector('.response-feedback')) return;
+  const group = node('div', undefined, 'response-feedback');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'Rate this reply');
+  const result = node('span', '', 'muted');
+  result.setAttribute('role', 'status');
+  const choices = new Map();
+  let rating = answer.metadata?.rating ?? null;
+  function display() {
+    for (const [value, choice] of choices) choice.setAttribute('aria-pressed', String(rating === value));
+  }
+  for (const [value, label] of [['good', 'Good reply'], ['bad', 'Needs work']]) {
+    const button = node('button', label, 'quiet');
+    button.type = 'button';
+    choices.set(value, button);
+    button.onclick = async () => {
+      for (const choice of choices.values()) choice.disabled = true;
+      try {
+        const saved = await api('learning/feedback', {message_id: answer.id, rating: rating === value ? null : value});
+        rating = saved.rating;
+        answer.metadata = {...answer.metadata, rating};
+        display();
+        result.textContent = rating ? 'Rating saved' : 'Rating cleared';
+      } catch (error) {
+        result.textContent = error.message;
+      } finally {
+        for (const choice of choices.values()) choice.disabled = false;
+      }
+    };
+    group.append(button);
+  }
+  display();
+  group.append(result);
+  article.append(group);
+}
+
+function updateOlderControl(){
+  let control=$('transcript-older-control');if(!control){control=node('div',undefined,'transcript-history');control.id='transcript-older-control';$('messages').prepend(control);}
+  control.replaceChildren();control.hidden=!state.transcript?.page?.has_older;
+  if(control.hidden)return;
+  const button=node('button',olderLoading?'Loading older messages…':'Load older messages','quiet');button.id='transcript-older';button.type='button';button.disabled=olderLoading||state.busy||state.transcriptLoading;button.onclick=safely(loadOlderMessages);
+  control.append(button,node('p',state.transcript.page.continues_turn?'This turn continues in the older page. Original evidence accompanies each page.':'Showing a recent page. Export includes the complete conversation.','muted'));
+}
+async function loadOlderMessages(){
+  if(olderLoading||state.busy||state.transcriptLoading||!state.transcript?.page?.has_older)return;
+  const id=state.conversation,request=conversationRequest,before=state.transcript.page.next_before;olderLoading=true;updateOlderControl();
+  try {
+    const data=await api('conversations/'+id+'?limit=80&before='+before);
+    if(request!==conversationRequest||id!==state.conversation)return;
+    const present=new Set(state.transcript.messages.map(message=>message.id));data.messages=data.messages.filter(message=>!present.has(message.id));
+    const viewport=$('messages'),height=viewport.scrollHeight,top=viewport.scrollTop,fragment=document.createDocumentFragment();renderTranscriptMessages(data,fragment);$('transcript-older-control').after(fragment);
+    const turns=new Map([...data.turns,...state.transcript.turns].map(turn=>[turn.id,turn]));state.transcript={...state.transcript,messages:[...data.messages,...state.transcript.messages],turns:[...turns.values()],page:data.page};
+    olderLoading=false;updateOlderControl();viewport.scrollTo({top:top+viewport.scrollHeight-height,behavior:'instant'});
+    const focusTarget=$('transcript-older')||viewport.querySelector('.message');if(focusTarget){if(!focusTarget.matches('button')&&!focusTarget.hasAttribute('tabindex'))focusTarget.tabIndex=-1;focusTarget.focus({preventScroll:true});}
+  } catch(error){if(request===conversationRequest&&id===state.conversation)throw error;} finally {if(request===conversationRequest&&id===state.conversation&&olderLoading){olderLoading=false;updateOlderControl();}}
+}
+function showProjectScope(){document.querySelector('.topbar .subtitle').textContent=state.project?'Project: '+state.project.name+' · Project evidence + shared personal memory':'';}
+function newConversation(project=null) { if(state.busy)return; ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); showSources([]); notice(); $('route').textContent='Automatic model routing'; conversations().catch(e=>notice(e.message)); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+async function library() {
+  const items=await api('sources'); $('documents').replaceChildren();
+  for(const source of items) { const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop()),node('small',source.platform || source.path),node('small',source.chunks+' text chunks · '+source.ingested_at)); if(source.record_id){const button=node('button','Open record','quiet');button.onclick=safely(()=>openRecord(source.record_id));card.append(button);}$('documents').append(card); }
+  if(items.length===50)$('documents').prepend(node('p','Showing 50 sources. Search above or browse the full library in Imports.','muted'));
+  if(!items.length) $('documents').append(node('p','No documents indexed yet. Add files through the Imports tab.','muted'));
+}
+let memorySnapshot={}, memoryEdit=null, newMemoryToken=null;
+async function memories() {
+  const snapshot=await api('memory-snapshot');const items=snapshot.facts;newMemoryToken=snapshot.new_memory_token;memorySnapshot=Object.fromEntries(items.map(m=>[m.key,m.review_token]));if(typeof renderApprovedMemory==='function'){renderApprovedMemory(items);return;} $('memories').replaceChildren();
+  for(const m of items) { const card=node('div',undefined,'card'); card.append(node('h3',m.key),node('p',m.value),node('small','Recorded by '+m.source)); const edit=node('button','Edit','quiet'); edit.onclick=()=>{memoryEdit={key:m.key,token:m.review_token};$('memory-key').value=m.key;$('memory-value').value=m.value;$('memory-value').focus();}; const del=node('button','Delete','quiet'); del.onclick=safely(async()=>{await api('memory',{key:m.key,delete:true,review_token:m.review_token});await memories();}); if(m.evidence_current===false)card.append(node('p','Source withdrawn: review this fact before it is used again.','conflict'));card.append(edit,del); $('memories').append(card); }
+  if(!items.length)$('memories').append(node('p','No durable memories yet.','muted'));
+}
+async function audit() {
+  const items=await api('audit'); $('audit').replaceChildren();
+  for(const item of items) { const card=node('div',undefined,'card'); card.append(node('h3',item.tool_name+' · '+(item.success?'completed':'blocked / failed')),node('small',item.created_at),node('small',item.approved?'Permission passed':'Not approved')); const detail=node('details'); detail.append(node('summary','View record'),node('pre',JSON.stringify(item,null,2))); card.append(detail); $('audit').append(card); }
+  if(!items.length)$('audit').append(node('p','No tool activity yet.','muted'));
+}
+function approval(event) { state.approval=event; $('approval').hidden=false; $('approval-name').textContent=event.name; $('approval-arguments').textContent=JSON.stringify(event.arguments,null,2); $('approval-expiry').textContent='One action · expires in '+event.expires_in+' seconds'; $('allow').disabled=false; $('deny').disabled=false; }
+async function decide(allow) {
+  const pending = state.approval;
+  if (!pending) return;
+  $('allow').disabled = $('deny').disabled = true;
+  try {
+    await api('approve', {id:pending.id, digest:pending.digest, allow});
+    // The stream can already have advanced to the next tool by now.
+    if (state.approval === pending) {
+      $('approval').hidden = true;
+      state.approval = null;
+    }
+  } catch (error) {
+    if (state.approval === pending) {
+      $('allow').disabled = $('deny').disabled = false;
+      throw error;
+    }
+  }
+}
+function mergeSavedTurn(data, startedTurn, submitted, output) {
+  // An overflowing after= page is already the newest bounded tail. Its
+  // before= cursor reaches the missing rows without a second fetch.
+  if (data.page?.has_older) {
+    ++conversationRequest;
+    showTranscriptPage(data);
+    return;
+  }
+  const existing = state.transcript?.id === data.id ? state.transcript : null;
+  const messages = new Map([...(existing?.messages || []), ...data.messages].map(m => [m.id, m]));
+  const turns = new Map([...(existing?.turns || []), ...data.turns].map(t => [t.id, t]));
+  state.transcript = {
+    ...data, messages: [...messages.values()].sort((a,b) => a.id-b.id),
+    turns: [...turns.values()], page: existing?.page || data.page
+  };
+  $('title').textContent = data.title;
+  updateOlderControl();
+  if (data.messages.some(m => !startedTurn || m.turn_id !== startedTurn)) {
+    // A second tab also wrote to this chat. Replace only our optimistic
+    // rows with the entire saved batch, preserving previously loaded pages.
+    const first = submitted.closest('.message');
+    if (first?.isConnected) {
+      while (first.nextElementSibling) first.nextElementSibling.remove();
+      first.remove();
+    }
+    renderTranscriptMessages(data);
+    showSources(data.turns.flatMap(t => t.sources));
+    return;
+  }
+  const turn = data.turns.find(t => t.id === startedTurn);
+  const answer = turn && data.messages.filter(m => m.turn_id === turn.id && m.role === 'assistant').at(-1);
+  const article = output.closest('.message');
+  if (!answer || answer.metadata?.tool_calls?.length || !article?.isConnected) return;
+  article.dataset.message = String(answer.id);
+  if (answer.metadata?.partial || turn.status !== 'complete') markIncomplete(article);
+  if (typeof attachAnswerEvidence === 'function') attachAnswerEvidence(article, turn, answer.content);
+  attachResponseFeedback(article, answer, turn);
+}
+async function send(event) {
+  event.preventDefault(); if(state.busy||state.transcriptLoading)return;
+  if(!modelPower.hidden&&modelPower.textContent==='Cancel load'){notice('Qwen is loading. Your draft will stay here until you send it.');return;}
+  const prompt=$('prompt').value.trim();if(!prompt)return;
+  setBusy(true);notice();if(!state.conversation)$('messages').replaceChildren();const submitted=message('user',prompt);let output=message('assistant','');$('prompt').value='';
+  refreshPromptLimit();
+  const display = streamDisplay($('messages'));
+  const start=performance.now(),progress=node('small','','generation-stats');
+  progress.id='inference-phase';
+  let stage='Starting chat';
+  function showPhase(){
+    progress.textContent=stage+' · '+Math.floor((performance.now()-start)/1000)+' s';
+    if(!progress.isConnected)output.after(progress);
+  }
+  showPhase();
+  const timer=setInterval(()=>{if(progress.isConnected)showPhase();},1000);
+  state.requestingJob=true;
+  state.stopRequested=false;
+  let completed=false,startedTurn=null;
+  try {
+    const job=await api('chat',{prompt,conversation_id:state.conversation,model:$('model').value||null,...(state.project?{project_id:state.project.id}:{})}); state.job=job.id;state.conversation=job.conversation_id;
+    state.requestingJob=false;
+    if (state.stopRequested) await api('cancel',{id:job.id});
+    const response=await fetch('/api/events/'+job.id,{headers:{Authorization:'Bearer '+state.token}});
+    if(!response.ok)throw new Error((await response.json()).error);
+    const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
+    while(true) {
+      const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});
+      let end;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(!line)continue;const item=JSON.parse(line);
+        if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'');}
+        if(item.type==='inference'){
+          stage=(item.phase==='loading'?'Loading Qwen 4':item.warm?'Reading with Qwen 4 ready':'Reading context')+' · '+item.window.toLocaleString()+' token window';
+          showPhase();
+        }
+        if(item.type==='delta' || item.type==='generation_stats'){
+          progress.remove();
+          if(item.type==='delta' && state.waiting){state.waiting=null;notice();}
+          display.update(output,item);
+          continue;
+        }
+        if(item.type!=='heartbeat')display.flush();
+        if(item.type==='route'){stage='Checking local context';showPhase();state.waiting=null;notice();$('route').textContent=routeText(item);}
+        if(item.type==='turn')startedTurn=item.id;
+        if(item.type==='sources')showSources(item.sources);
+        if(item.type==='tool'){progress.remove();clearLiveStats(output);if(!output.textContent)output.parentElement.remove();message('tool',item.name+'\n'+JSON.stringify(item.arguments,null,2));output=message('assistant','');display.scroll();}
+        if(item.type==='tool_result'){message('tool',item.name+'\n'+JSON.stringify(item.result,null,2));output.parentElement.remove();output=message('assistant','');display.scroll();}
+        if(item.type==='approval')approval(item);
+        if(item.type==='approval_closed' && state.approval?.id===item.id){state.approval=null;$('approval').hidden=true;}
+        if(item.type==='error'){completed=true;notice(item.error);}
+        if(item.type==='done')completed=true;
+      }
+      if(done)break;
+    }
+    if(!completed)throw new Error('Connection ended before the response completed. The partial turn is saved.');
+  } catch(error) {notice(error.message);if(state.job)api('cancel',{id:state.job}).catch(()=>{});}
+  finally {
+    clearInterval(timer);progress.remove();
+    display.flush();
+    clearLiveStats(output);
+    state.requestingJob=false;
+    state.job=null;state.waiting=null;state.approval=null;$('approval').hidden=true;
+    try {
+      if (!startedTurn) {
+        $('prompt').value = prompt;
+        refreshPromptLimit();
+        submitted.closest('.message')?.remove();
+      }
+      if (!output.textContent) output.closest('.message')?.remove();
+      // The independent side panels can refresh alongside the persisted turn.
+      // A panel failure must not prevent rating or inspecting a saved response.
+      const after=state.transcript?.id===state.conversation?state.transcript.messages.at(-1)?.id:null;
+      const delta=Number.isSafeInteger(after)?'&after='+after:'';
+      const [chats, facts, saved] = await Promise.allSettled([
+        conversations(), memories(), state.conversation ? api('conversations/'+state.conversation+'?limit=80'+delta) : null
+      ]);
+      if (saved.status === 'rejected') throw saved.reason;
+      if (saved.value) mergeSavedTurn(saved.value, startedTurn, submitted, output);
+      if (chats.status === 'rejected') throw chats.reason;
+      if (facts.status === 'rejected') throw facts.reason;
+    } finally {display.scroll();display.close();setBusy(false);$('prompt').focus();}
+  }
+}
+async function boot() {
+  if(!state.token){$('login').hidden=false;$('shell').hidden=true;return;}
+  try { const status=await api('status');sessionStorage.setItem('jarvis-token',state.token);$('login').hidden=true;$('shell').hidden=false;$('version').textContent='v'+status.version;$('workspace').textContent=status.workspace;state.connectionLabel=status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
+    state.displayName=status.display_name;state.inbox=status.inbox;state.promptLimits=status.prompt_limits;
+    refreshModelPicker(status.models,status.model_policy||'classic');
+    state.nativeDefault=status.native_default??state.nativeDefault;
+    refreshPromptLimit();
+    const panels=await Promise.allSettled([conversations(),library(),memories()]);
+    const warnings=[];
+    if(status.ollama_error)warnings.push(status.ollama_error);
+    if(status.policy==='read-only')warnings.push('Read-only tools are enabled. Writes, commands, and model memory updates are blocked.');
+    panels.forEach((result,i)=>{if(result.status==='rejected')warnings.push(['Chat history','Sources','Memory'][i]+' could not load. '+result.reason.message);});
+    window.dispatchEvent(new Event('jarvis-ready'));
+    if(warnings.length)notice(warnings.join(' '));
+    await openLinkedRecord();
+  } catch(error) {$('login').hidden=false;$('shell').hidden=true;$('login-error').textContent=error.message;}
+}
+$('login-form').onsubmit=async e=>{e.preventDefault();state.token=$('access-key').value.trim();await boot();$('access-key').value='';};
+$('composer').onsubmit=safely(send);
+$('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}};
+$('messages').onclick=e=>{const button=e.target.closest('[data-prompt]');if(button){$('prompt').value=button.dataset.prompt;refreshPromptLimit();$('composer').requestSubmit();}};
+$('new-chat').onclick=newConversation;$('menu').onclick=()=>$('sidebar').classList.toggle('open');
+$('stop').onclick=safely(async()=>{
+  if(!state.job&&!state.requestingJob)return;
+  notice('Stopping the current turn…');
+  if(state.requestingJob)state.stopRequested=true;
+  else await api('cancel',{id:state.job});
+});
+$('allow').onclick=safely(()=>decide(true));$('deny').onclick=safely(()=>decide(false));
+$('memory-form').onsubmit=safely(async e=>{e.preventDefault();await api('memory',{key:$('memory-key').value,value:$('memory-value').value,review_token:memoryEdit?.key===$('memory-key').value.trim()?memoryEdit.token:memorySnapshot[$('memory-key').value.trim()]||newMemoryToken});$('memory-form').reset();memoryEdit=null;await memories();notice('Memory saved.');});
+$('refresh-audit').onclick=safely(audit);
+for(const button of document.querySelectorAll('[data-tab]'))button.onclick=safely(async()=>{for(const other of document.querySelectorAll('[data-tab]')){const selected=other===button;other.classList.toggle('active',selected);other.setAttribute('aria-selected',String(selected));$(other.dataset.tab).hidden=!selected;}if(button.dataset.tab==='activity')await audit();});
+$('rename').onclick=()=>{if(!state.conversation)return;$('rename-title').value=$('title').textContent;$('rename-dialog').showModal();};
+$('rename-cancel').onclick=()=>$('rename-dialog').close();
+$('rename-form').onsubmit=safely(async e=>{e.preventDefault();await api('rename',{id:state.conversation,title:$('rename-title').value});$('title').textContent=$('rename-title').value;$('rename-dialog').close();await conversations();});
+$('export').onclick=safely(async()=>{if(!state.conversation)return;const transcript=await api('conversations/'+state.conversation);const url=URL.createObjectURL(new Blob([JSON.stringify(transcript,null,2)],{type:'application/json'}));const link=node('a');link.href=url;link.download='jarvis-conversation-'+state.conversation+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+$('search-form').onsubmit=safely(async e=>{e.preventDefault();const items=await api('search?q='+encodeURIComponent($('search-query').value));showSources(items);notice(!items.length?'No matching indexed text.':items.some(item=>item.search_limited)?'Showing a limited search. Add a name or a specific phrase to narrow it.':'');});
+$('lock').onclick=()=>{if(state.job)api('cancel',{id:state.job}).catch(()=>{});sessionStorage.removeItem('jarvis-token');state.token='';location.reload();};
+window.addEventListener('pagehide',()=>{if(state.job)fetch('/api/cancel',{method:'POST',keepalive:true,headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json'},body:JSON.stringify({id:state.job})}).catch(()=>{});});
+boot();

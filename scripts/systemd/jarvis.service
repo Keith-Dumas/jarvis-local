@@ -1,0 +1,21 @@
+[Unit]
+Description=JARVIS local personal AI
+ConditionFileIsExecutable=%h/Desktop/jarvis-local/.venv/bin/jarvis
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=%h/Desktop/jarvis-local
+ExecStart=%h/Desktop/jarvis-local/.venv/bin/jarvis serve
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=60
+UMask=0077
+# Startup prints a private browser link. Keep it out of the system journal.
+StandardOutput=append:%h/.local/share/jarvis/service.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

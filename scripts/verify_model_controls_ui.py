@@ -1,0 +1,270 @@
+"""Model preferences, RAM fallback and rejection recovery on a temporary library."""
+
+import json
+import tempfile
+import threading
+from pathlib import Path
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import Provider
+
+from jarvis import qwen4
+from jarvis.agent import JarvisAgent
+from jarvis.config import Settings
+from jarvis.database import Database
+from jarvis.model_controls import read_policy
+from jarvis.model_tiers import TIERS
+from jarvis.retrieval import Retriever
+from jarvis.routing import MODELS
+from jarvis.tools import ToolExecutor
+from jarvis.web import LocalServer, WebApp
+
+
+class TierProvider(Provider):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def models(self):
+        return (
+            [profile["model"] for profile in TIERS.values()]
+            + list(MODELS)
+            + list(qwen4.CHECKPOINTS)
+        )
+
+    def chat_stream(self, model, messages, tools=None, cancel=None):
+        self.calls.append((model, messages))
+        yield {"message": {"content": "Model selected: " + model}, "done": True}
+
+
+def open_workspace(page, view):
+    button = page.locator(f'#workspace-nav [data-view="{view}"]')
+    if not button.is_visible():
+        page.locator("#menu").click()
+    button.click()
+
+
+def new_chat(page):
+    button = page.locator("#new-chat")
+    if not button.is_visible():
+        page.locator("#menu").click()
+    button.click()
+
+
+def main():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        settings = Settings(
+            root,
+            root / "workspace",
+            root / "db.sqlite3",
+            "http://unused",
+            MODELS[0],
+            "test",
+            4,
+            20,
+            import_watch=False,
+        )
+        settings.initialize()
+        db, provider = Database(settings.database), TierProvider()
+        retriever = Retriever(db, provider, "test")
+        agent = JarvisAgent(
+            settings, db, provider, retriever, ToolExecutor(settings.workspace, db, retriever)
+        )
+        db.upsert_memory("test_notebook", "My test notebook is green", "synthetic_test")
+        memory = {"available": 40}
+        with (
+            patch("jarvis.routing.available_memory_gib", side_effect=lambda: memory["available"]),
+            patch(
+                "jarvis.readiness.memory_snapshot",
+                side_effect=lambda: {
+                    "state": "observed",
+                    "total_gib": 40,
+                    "available_gib": memory["available"],
+                },
+            ),
+            patch(
+                "jarvis.model_controls.gpu_snapshot",
+                return_value={
+                    "state": "observed",
+                    "devices": [
+                        {
+                            "name": "Synthetic GPU",
+                            "total_vram_bytes": 6144 * 2**20,
+                            "used_vram_bytes": 600 * 2**20,
+                        }
+                    ],
+                },
+            ),
+            patch(
+                "jarvis.model_controls.memory_snapshot",
+                side_effect=lambda: {"total_gib": 40, "available_gib": memory["available"]},
+            ),
+        ):
+            app = WebApp(agent, "synthetic-token-" * 3)
+            server = LocalServer(("127.0.0.1", 0), app)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            errors = []
+            try:
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=True)
+                    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+                    page.on("pageerror", lambda error: errors.append(str(error)))
+                    page.goto(server.origin + "/#token=" + app.token)
+                    page.locator("#shell").wait_for(state="visible")
+                    assert page.request.get(server.origin + "/api/model-settings").status == 403
+                    for view in ["home", "library", "projects", "memory", "activity", "settings"]:
+                        open_workspace(page, view)
+                        expect(page.locator(f"#{view}-view")).to_be_visible()
+                    open_workspace(page, "chat")
+                    open_workspace(page, "settings")
+                    page.locator("#settings-tab-models").click()
+                    expect(page.locator("#models-dialog")).to_contain_text("40.0 GiB RAM available")
+                    assert not provider.calls
+                    page.locator("#model-policy").select_option("adaptive")
+                    page.get_by_role("button", name="Save default", exact=True).click()
+                    expect(page.locator("#model-preference-result")).to_contain_text("Saved")
+                    assert read_policy(db) == "adaptive"
+                    page.locator("#settings-tab-tools").click()
+                    catalog = page.locator("#settings-section-tools")
+                    expect(catalog).to_contain_text(str(settings.workspace))
+                    expect(catalog).to_contain_text(str(settings.inbox))
+                    catalog.get_by_text("read_file", exact=True).click()
+                    expect(catalog).to_contain_text("path · string · required")
+                    page.locator("#settings-tab-tokens").click()
+                    expect(page.locator("#token-recommendations")).to_contain_text("High-memory")
+                    page.locator("#context-token-budget").fill("16384")
+                    page.locator("#response-token-budget").fill("4096")
+                    page.get_by_role("button", name="Save allocation", exact=True).click()
+                    expect(page.locator("#token-settings-result")).to_contain_text("Saved")
+                    assert agent.settings.context_tokens == 16384
+                    assert agent.settings.response_tokens == 4096
+                    page.reload()
+                    page.locator("#shell").wait_for(state="visible")
+                    open_workspace(page, "settings")
+                    page.locator("#settings-tab-tokens").click()
+                    expect(page.locator("#context-token-budget")).to_have_value("16384")
+                    expect(page.locator("#response-token-budget")).to_have_value("4096")
+                    page.get_by_role("button", name="Use tested Qwen 4 window").click()
+                    expect(page.locator("#token-scope")).to_have_value("qwen4")
+                    expect(page.locator("#context-token-budget")).to_have_value("1048576")
+                    expect(page.locator("#response-token-budget")).to_have_value("4096")
+                    page.get_by_role("button", name="Discard edits", exact=True).click()
+                    expect(page.locator("#context-token-budget")).to_have_value("16384")
+                    page.get_by_role("button", name="Shorter replies").click()
+                    expect(page.locator("#response-token-budget")).to_have_value("8192")
+                    page.get_by_role("button", name="Maximum context and reply").click()
+                    expect(page.locator("#context-token-budget")).to_have_attribute(
+                        "max", "1048576"
+                    )
+                    expect(page.locator("#response-token-budget")).to_have_value("32768")
+                    page.get_by_role("button", name="Save allocation", exact=True).click()
+                    expect(page.locator("#token-settings-result")).to_contain_text("Saved")
+                    expect(page.locator("#context-token-budget")).to_be_enabled()
+                    assert agent.settings.context_tokens == 16384
+                    page.locator("#token-scope").select_option("shared")
+                    expect(page.locator("#context-token-budget")).to_have_attribute("max", "131072")
+                    expect(page.locator("#context-token-budget")).to_have_value("16384")
+                    page.locator("#token-scope").select_option("qwen4")
+                    expect(page.locator("#response-token-budget")).to_have_value("32768")
+                    expect(page.locator("#context-token-budget")).to_have_value("1048576")
+                    new_chat(page)
+                    expect(page.locator("#prompt")).to_have_attribute("maxlength", "8000")
+                    page.locator("#model").select_option(qwen4.MODEL)
+                    expect(page.locator("#prompt")).to_have_attribute("maxlength", "1048576")
+                    page.locator("#model").select_option("")
+                    expect(page.locator("#model option").first).to_have_text("Auto · Adaptive")
+                    for prompt, tier in [
+                        ("Hello", "fast"),
+                        ("Tell me about Cedar", "balanced"),
+                        ("Analyze the Cedar tradeoffs", "heavy"),
+                    ]:
+                        page.locator("#prompt").fill(prompt)
+                        page.locator("#send").click()
+                        expect(
+                            page.locator("#messages .message.assistant .message-body").last
+                        ).to_have_text("Model selected: " + TIERS[tier]["model"])
+                        expect(page.locator("#send")).to_be_enabled()
+                    assert all(
+                        "My test notebook is green" in messages[0]["content"]
+                        for _, messages in provider.calls
+                    )
+                    memory["available"] = 12
+                    page.locator("#prompt").fill("Analyze more Cedar tradeoffs")
+                    page.locator("#send").click()
+                    expect(page.locator("#route")).to_contain_text("RAM headroom")
+                    expect(page.locator("#send")).to_be_enabled()
+                    assert provider.calls[-1][0] == TIERS["balanced"]["model"]
+                    open_workspace(page, "settings")
+                    page.locator("#settings-tab-models").click()
+                    expect(
+                        page.get_by_role("button", name="Use Heavy for this chat", exact=True)
+                    ).to_be_disabled()
+                    out = Path(__file__).resolve().parents[1] / "dist"
+                    page.screenshot(path=str(out / "jarvis-models.png"))
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    expect(page.locator("#models-dialog")).to_contain_text("Below RAM threshold")
+                    assert page.locator("#models-dialog").evaluate(
+                        "el=>el.scrollWidth<=el.clientWidth+1"
+                    )
+                    page.screenshot(path=str(out / "jarvis-models-mobile.png"))
+                    conversation = db.conversations()[0]["id"]
+                    open_workspace(page, "chat")
+                    before = len(db.transcript(conversation)["turns"])
+                    call_count = len(provider.calls)
+                    page.locator("#model").select_option(TIERS["heavy"]["model"])
+                    page.locator("#prompt").fill("Please analyze my project")
+                    page.locator("#send").click()
+                    expect(page.locator("#notice")).to_contain_text("36 GiB")
+                    expect(page.locator("#send")).to_be_enabled()
+                    expect(page.locator("#prompt")).to_have_value("Please analyze my project")
+                    assert len(provider.calls) == call_count
+                    assert len(db.transcript(conversation)["turns"]) == before
+                    expect(page.locator("#messages .answer-evidence-button")).to_have_count(before)
+                    memory["available"] = 24
+                    open_workspace(page, "settings")
+                    page.locator("#settings-tab-models").click()
+                    page.locator("#model-policy").select_option("qwen4_abliterated")
+                    page.get_by_role("button", name="Save default", exact=True).click()
+                    expect(page.locator("#model-preference-result")).to_contain_text("Saved")
+                    assert read_policy(db) == "qwen4_abliterated"
+                    new_chat(page)
+                    expect(page.locator("#prompt")).to_have_attribute("maxlength", "1048576")
+                    expect(page.locator("#model option").first).to_have_text(
+                        "Qwen 4 · Less restrictive · Default"
+                    )
+                    expect(page.locator(f'#model option[value="{qwen4.MODEL}"]')).to_have_count(1)
+                    page.locator("#prompt").fill("Write one fictional detective line")
+                    page.locator("#send").click()
+                    expect(
+                        page.locator("#messages .message.assistant .message-body").last
+                    ).to_have_text("Model selected: " + qwen4.ABLITERATED_MODEL)
+                    browser.close()
+                assert not errors, errors
+                result = {
+                    "synthetic_data_only": True,
+                    "read_only_availability": True,
+                    "saved_policy_after_reload": True,
+                    "adaptive_three_profiles": True,
+                    "shared_memory_context": True,
+                    "ram_fallback_explained": True,
+                    "manual_heavy_rejected_before_inference": True,
+                    "rejected_prompt_restored_no_old_evidence_attached": True,
+                    "desktop_mobile": True,
+                    "less_restrictive_default_and_stock_override": True,
+                    "javascript_errors": errors,
+                }
+                (out / "model-controls-browser-verification.json").write_text(
+                    json.dumps(result, indent=2) + "\n"
+                )
+                print(json.dumps(result))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(2)
+
+
+if __name__ == "__main__":
+    main()

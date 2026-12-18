@@ -1,0 +1,754 @@
+"""On-demand text inference with the verified Qwen4 GGUF and a private llama.cpp socket."""
+
+import http.client
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .runtime import gpu_snapshot, memory_snapshot
+from .streaming import Cancelled, MessageAccumulator, StreamError
+
+MODEL = "jarvis-qwen4:latest"
+ABLITERATED_MODEL = "jarvis-qwen4-abliterated:latest"
+MIN_RAM_GIB = 20
+MAX_CONTEXT = 1048576
+STANDARD_CONTEXT = 32768
+LONG_WINDOWS = ((131072, 30), (262144, 32), (524288, 34), (MAX_CONTEXT, 38))
+LONG_MIN_FREE_MIB = 5000
+CPU_MAX_CONTEXT = 16384
+CPU_MIN_RAM_GIB = 24
+MTP_MAX_CONTEXT = 16384
+MTP_MIN_FREE_MIB = 5600
+CPU_SCOPE = [
+    "/usr/bin/systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--property=MemoryMax=23G",
+    "--property=MemorySwapMax=0",
+    "--property=CPUQuota=500%",
+    "--",
+]
+QUANT = "UD-IQ4_XS"
+REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
+SHARDS = (
+    (20516282464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"),
+    (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+)
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    source: str
+    revision: str
+    folder: str
+    stem: str
+    shards: tuple[tuple[int, str], ...]
+
+
+CHECKPOINTS = {
+    MODEL: Checkpoint(
+        "unsloth/Qwen4-35B-A3B-GGUF", REVISION, QUANT, f"Qwen4-35B-A3B-{QUANT}", SHARDS
+    ),
+    ABLITERATED_MODEL: Checkpoint(
+        "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+        "4506910f25535c114bb2139213518677e6c1335e",
+        "UD-IQ4_XS-abliterated",
+        f"Qwen4-35B-A3B-abliterated-{QUANT}",
+        (
+            (20516282464, "7cfc30e5159a67346061c2084cf4e65f068b2b0ad17c12f255903767acdf317f"),
+            SHARDS[1],
+        ),
+    ),
+}
+
+
+def canonical_model(model):
+    if isinstance(model, str):
+        alias = model if ":" in model else model + ":latest"
+        if alias in CHECKPOINTS:
+            return alias
+    return None
+
+
+def installed_models():
+    return [model for model in CHECKPOINTS if assets(model)]
+
+
+def assets(model=MODEL):
+    """Detect a completed checksum-verified installation without reading the weights."""
+    checkpoint = CHECKPOINTS[model]
+    home = Path(os.environ.get("JARVIS_QWEN4_HOME", "~/.local/share/jarvis-qwen4")).expanduser()
+    runner = home / "runtime/llama-server"
+    folder = home / "models" / checkpoint.folder
+    marker = folder / "provenance.json"
+    try:
+        if not runner.is_file() or not os.access(runner, os.X_OK) or not marker.is_file():
+            return None
+        with marker.open("rb") as handle:
+            manifest = json.loads(handle.read(8193)) if marker.stat().st_size <= 8192 else None
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("source") != checkpoint.source
+            or manifest.get("revision") != checkpoint.revision
+            or manifest.get("quant") != QUANT
+        ):
+            return None
+        files = manifest["verified_files"]
+        if not isinstance(files, list) or len(files) != len(checkpoint.shards):
+            return None
+        by_name = {entry["rfilename"]: entry for entry in files}
+        for index, (size, sha256) in enumerate(checkpoint.shards, start=1):
+            shard = folder / f"{checkpoint.stem}-{index:05d}-of-00002.gguf"
+            entry = by_name[f"{QUANT}/{shard.name}"]
+            if (
+                entry["lfs"]["sha256"] != sha256
+                or entry["size"] != size
+                or not shard.is_file()
+                or shard.stat().st_size != size
+            ):
+                return None
+            if index == 1:
+                first = shard
+        return runner, first
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def free_vram_mib(gpu):
+    devices = gpu.get("devices", ())
+    if gpu.get("state") != "observed" or not devices:
+        return 0
+    device = devices[0]
+    used, total = device.get("used_vram_bytes"), device.get("total_vram_bytes")
+    if type(used) is not int or type(total) is not int or not 0 <= used <= total:
+        return 0
+    return (total - used) // 2**20
+
+
+def context_capacity(memory, gpu):
+    """Conservative hardware recommendation for the local CUDA0 runner."""
+    if gpu.get("state") != "observed":
+        return CPU_MAX_CONTEXT
+    if free_vram_mib(gpu) >= LONG_MIN_FREE_MIB:
+        for window, minimum in reversed(LONG_WINDOWS):
+            if (memory.get("available_gib") or 0) >= minimum:
+                return window
+    return STANDARD_CONTEXT
+
+
+def request_window(ceiling, reply, request_bytes, message_count):
+    """Size long-context sessions by the actual request, including tool schemas.
+
+    UTF-8 bytes are a conservative estimate, not a tokenizer. Reserve space
+    for the chat template and role boundaries. The runner checks exact fit.
+    """
+    if ceiling <= STANDARD_CONTEXT:
+        return ceiling
+    needed = request_bytes + reply + 1024 + message_count * 32
+    return min(ceiling, max(MTP_MAX_CONTEXT, 1 << (needed - 1).bit_length()))
+
+
+def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, alias=MODEL):
+    batch, micro_batch = "256", "128"
+    device = [
+        "--device",
+        "CUDA0",
+        "--fit",
+        "on",
+        "--fit-target",
+        "750",
+        "--no-warmup",
+        "--threads-batch",
+        str(min(12, os.cpu_count() or 8)),
+    ]
+    if cpu:
+        batch, micro_batch = "128", "64"
+        device = [
+            "--device",
+            "none",
+            "--fit",
+            "off",
+            "--n-gpu-layers",
+            "0",
+            "--no-warmup",
+            "--threads-batch",
+            "4",
+        ]
+    elif mtp:
+        # Expanded SC117 window measured with 5,600+ MiB free and Q8 KV.
+        batch, micro_batch = ("1024", "512") if alias == ABLITERATED_MODEL else ("512", "256")
+        device.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "1"])
+    if not cpu and context == 65536:
+        # A 32K reply reservation normally starts here. The small default
+        # micro-batch made prompt prefill much slower even without draft-MTP.
+        batch, micro_batch = "2048", "1024"
+    if not cpu and context > STANDARD_CONTEXT:
+        # Verified on the two installed b12977 GGUF checkpoints. Keep the
+        # short-context/MTP and CPU paths on their original cache format.
+        device.extend(["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on"])
+    return [
+        str(runner),
+        "-m",
+        str(model),
+        "--alias",
+        alias,
+        "--host",
+        str(address),
+        "--offline",
+        "--no-webui",
+        "--no-agent",
+        *device,
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "-c",
+        str(context),
+        "-np",
+        "1",
+        "-b",
+        batch,
+        "-ub",
+        micro_batch,
+        "-t",
+        "4" if cpu else "8",
+        "--cache-ram",
+        "0",
+        "--cache-prompt",
+        "--reasoning",
+        "off",
+    ]
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, address, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.address = str(address)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.address)
+
+
+def _wait_ready(process, address, cancel, deadline):
+    while time.monotonic() < deadline:
+        if cancel.is_set():
+            raise Cancelled("Turn cancelled")
+        if process.poll() is not None:
+            raise StreamError(
+                "The Qwen 4 runner could not load. Check its installation and memory availability."
+            )
+        try:
+            with closing(UnixHTTP(address, 1)) as client:
+                client.request("GET", "/health")
+                with client.getresponse() as response:
+                    if response.status == 200:
+                        return
+        except (OSError, http.client.HTTPException):
+            pass
+        cancel.wait(0.1)
+    raise StreamError("Qwen 4 took too long to load")
+
+
+def _verify_adapter(address, path):
+    """b12977 reports the registered file, ID and scale before the first prompt."""
+    try:
+        with closing(UnixHTTP(address, 5)) as client:
+            client.request("GET", "/lora-adapters")
+            with client.getresponse() as response:
+                raw = response.read(4097)
+                if response.status != 200 or len(raw) > 4096:
+                    raise ValueError
+        entries = json.loads(raw)
+        if isinstance(entries, list) and len(entries) == 1:
+            entry = entries[0]
+            if (
+                type(entry["id"]) is int
+                and entry["id"] == 0
+                and entry["path"] == str(path)
+                and type(entry["scale"]) in (int, float)
+                and entry["scale"] == 1
+            ):
+                return
+    except (OSError, http.client.HTTPException, KeyError, ValueError, TypeError, RecursionError):
+        pass
+    raise StreamError("Qwen 4 could not verify the adapter. Select the base model in Learning.")
+
+
+def _read_events(response, allowed_tools=()):
+    # Hold calls until the provider confirms completion. Text and partial
+    # arguments never become executable requests.
+    pending = MessageAccumulator()
+    stopped = False
+    final_timings = None
+    while True:
+        line = response.readline(1048577)
+        if not line or len(line) > 1048576:
+            raise StreamError("Qwen 4 stream ended early or exceeded the record size limit")
+        if not line.strip() or line.startswith(b":"):
+            continue
+        if not line.startswith(b"data:"):
+            raise StreamError("Unexpected Qwen 4 stream record")
+        raw = line[5:].strip()
+        if raw == b"[DONE]":
+            if not stopped:
+                raise StreamError("Qwen 4 stream ended without a completed answer")
+            calls = pending.finish().get("tool_calls", [])
+            if any(call["function"]["name"] not in allowed_tools for call in calls):
+                raise StreamError("Qwen 4 requested a tool outside the active tool policy")
+            chunk = {"message": {"tool_calls": calls} if calls else {}, "done": True}
+            if final_timings is not None:
+                chunk["timings"] = final_timings
+            yield chunk
+            return
+        try:
+            record = json.loads(raw)
+            (choice,) = record["choices"]
+            delta = choice["delta"]
+            if not isinstance(delta, dict) or stopped:
+                raise ValueError
+            reason = choice.get("finish_reason")
+            if delta.get("function_call"):
+                raise StreamError("Unexpected legacy Qwen 4 tool call")
+            calls = delta.get("tool_calls")
+            if calls is not None:
+                if not isinstance(calls, list) or (calls and not allowed_tools):
+                    raise StreamError("Unexpected Qwen 4 tool calls")
+                for call in calls:
+                    if (
+                        not isinstance(call, dict)
+                        or call.get("type", "function") != "function"
+                        or type(call.get("index")) is not int
+                        or not isinstance(call.get("function"), dict)
+                        or "index" in call["function"]
+                        or not isinstance(call["function"].get("arguments", ""), str)
+                    ):
+                        raise StreamError("Invalid Qwen 4 tool fragment")
+                pending.add({"tool_calls": calls})
+            if reason == "length":
+                raise StreamError("Qwen 4 reached its response limit. Try a shorter request.")
+            if reason not in (None, "stop", "tool_calls"):
+                raise StreamError("Qwen 4 did not finish its answer")
+            stopped = reason is not None
+            if stopped and (reason == "tool_calls") != bool(pending.calls):
+                raise StreamError("Qwen 4 tool stream ended inconsistently")
+            value = delta.get("content", "")
+            # llama.cpp opens a stream with an assistant role and no text.
+            if value is None and (calls is not None or delta.get("role") == "assistant"):
+                value = ""
+            if not isinstance(value, str):
+                raise ValueError
+        except (KeyError, ValueError, TypeError, RecursionError) as exc:
+            raise StreamError("Invalid Qwen 4 response") from exc
+        timings = record.get("timings")
+        if stopped:
+            final_timings = timings
+        if value or (timings is not None and not stopped):
+            chunk = {"message": {"role": "assistant", "content": value}, "done": False}
+            if timings is not None and not stopped:
+                chunk["timings"] = timings
+            yield chunk
+
+
+def _chat_messages(messages):
+    """Adapt stored Ollama tool history to llama.cpp's chat-completions format."""
+    result = []
+    outstanding = []
+    for pos, message in enumerate(messages):
+        item = dict(message)
+        if item["role"] != "tool":
+            outstanding.clear()
+        if item.get("tool_calls"):
+            calls = []
+            for index, call in enumerate(item["tool_calls"]):
+                func = call["function"]
+                call_id = f"call_{pos}_{index}"
+                outstanding.append((func["name"], call_id))
+                calls.append(
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": func["name"],
+                            "arguments": json.dumps(func["arguments"], ensure_ascii=False),
+                        },
+                    }
+                )
+            item["tool_calls"] = calls
+        if "tool_name" in item:
+            name = item["name"] = item.pop("tool_name")
+            for i, (called, call_id) in enumerate(outstanding):
+                if called == name:
+                    item["tool_call_id"] = call_id
+                    outstanding.pop(i)
+                    break
+        result.append(item)
+    return result
+
+
+class ModelTurn:
+    """Keep a private runner alive for the tool rounds of one inference turn."""
+
+    def __init__(self, cancel, *, context, response_tokens, timeout, model=MODEL):
+        self.cancel = cancel
+        self.model = model
+        self.context = context
+        self.response_tokens = response_tokens
+        self.timeout = timeout
+        self.deadline = None
+        self.address = None
+        self.window = 0
+        self.resources = ExitStack()
+        self.pressure = threading.Event()
+        self.process = None
+        self.progress = None
+        self.adaptive_timeout = False
+        self.adapter = None
+        self.compute = "local"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.resources.close()
+
+    def _validate(self):
+        if self.adapter and self.adapter.model != self.model:
+            raise StreamError("The adapter belongs to another Qwen 4 checkpoint")
+        if type(self.context) is not int or not 1 <= self.context <= MAX_CONTEXT:
+            raise StreamError(
+                f"Qwen 4 supports up to {MAX_CONTEXT:,} context tokens on this profile. "
+                "Choose a smaller context in Settings → Tokens."
+            )
+        if type(self.response_tokens) is not int or not 1 <= self.response_tokens < self.context:
+            raise StreamError(
+                "Choose a positive reply limit below the context size in Settings → Tokens."
+            )
+
+    @contextmanager
+    def _runner(self, startup_deadline):
+        self._validate()
+        window = self.window or self.context
+        installation = assets(self.model)
+        if installation is None:
+            raise StreamError("The verified local Qwen 4 model and runner are required")
+        gpu = gpu_snapshot()
+        self.cpu = cpu = gpu["state"] != "observed"
+        minimum_ram = CPU_MIN_RAM_GIB if cpu else MIN_RAM_GIB
+        if window > STANDARD_CONTEXT and not cpu:
+            minimum_ram = next(ram for ceiling, ram in LONG_WINDOWS if window <= ceiling)
+            if free_vram_mib(gpu) < LONG_MIN_FREE_MIB:
+                raise StreamError(
+                    f"Long Qwen 4 requests need {LONG_MIN_FREE_MIB:,} MiB of free GPU memory. "
+                    "Unload other models or shorten the chat."
+                )
+        if (memory_snapshot()["available_gib"] or 0) < minimum_ram:
+            suffix = " in CPU mode while NVIDIA is unavailable" if cpu else ""
+            raise StreamError(f"Qwen 4 needs at least {minimum_ram} GiB of available RAM{suffix}")
+        if cpu and window > CPU_MAX_CONTEXT:
+            raise StreamError(
+                f"NVIDIA is unavailable. Choose at most {CPU_MAX_CONTEXT:,} context tokens "
+                "in Settings → Tokens to use Qwen 4 in CPU mode."
+            )
+        # The draft head uses extra VRAM. Use the verified conventional path
+        # for longer contexts or when another process occupies GPU memory.
+        tested = window <= MTP_MAX_CONTEXT or window == 65536
+        # Only the standard decoder is verified with locally converted LoRA weights.
+        mtp = self.adapter is None and not cpu and tested and free_vram_mib(gpu) >= MTP_MIN_FREE_MIB
+        with tempfile.TemporaryDirectory(prefix="jarvis-q4-", dir="/tmp") as folder:
+            address = Path(folder) / "chat.sock"
+            args = [
+                "/usr/bin/setpriv",
+                "--pdeathsig",
+                "KILL",
+                "--",
+                *server_args(*installation, address, window, cpu=cpu, mtp=mtp, alias=self.model),
+            ]
+            if cpu:
+                args = [*CPU_SCOPE, *args]
+            else:
+                # b12977 gates *erase* on an existing slot directory. Use an
+                # empty, non-writable one in this runner's private directory.
+                # Keep slot monitoring off. JARVIS never issues save/restore.
+                slots = Path(folder) / "slots"
+                slots.mkdir(mode=0o500)
+                args.extend(["--no-slots", "--slot-save-path", str(slots)])
+            if self.adapter:
+                # Use only the bytes pinned during approval validation. The lab
+                # path can be replaced or moved without changing this launch.
+                adapter_path = Path(folder) / "adapter.gguf"
+                with adapter_path.open("xb") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(self.adapter.data)
+                args.extend(["--lora", str(adapter_path)])
+            env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            if cpu:
+                # systemd-run needs the logged-in user's bus, not the full process environment.
+                for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
+            process = subprocess.Popen(
+                args,
+                cwd=folder,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                umask=0o077,
+            )
+            self.process = process
+            finished = threading.Event()
+
+            def interrupt():
+                # Also stop the runner during a tool or approval wait.
+                next_check = 0
+                while not finished.wait(0.1):
+                    if window > STANDARD_CONTEXT and time.monotonic() >= next_check:
+                        next_check = time.monotonic() + 1
+                        available = memory_snapshot().get("available_gib")
+                        if available is not None and available < 6:
+                            self.pressure.set()
+                            process.kill()
+                            return
+                    deadline = self.deadline
+                    if self.cancel.is_set() or (
+                        deadline is not None and time.monotonic() >= deadline
+                    ):
+                        process.kill()
+                        return
+
+            watcher = threading.Thread(target=interrupt, daemon=True)
+            try:
+                watcher.start()
+                _wait_ready(
+                    process, address, self.cancel, min(startup_deadline, time.monotonic() + 120)
+                )
+                if self.adapter:
+                    _verify_adapter(address, adapter_path)
+                    adapter_path.unlink()
+                yield address
+            finally:
+                finished.set()
+                if watcher.ident is not None:
+                    watcher.join()
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    def clear_prompt(self):
+        """Keep weights only after the private, single-slot server confirms erasure."""
+        try:
+            with closing(UnixHTTP(self.address, 1)) as client:
+                client.request(
+                    "POST", "/slots/0?action=erase", b"{}", {"Content-Type": "application/json"}
+                )
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        return False
+                    raw = response.read(513)
+            if len(raw) > 512:
+                return False
+            ack = json.loads(raw)
+            return (
+                isinstance(ack, dict)
+                and set(ack) == {"id_slot", "n_erased"}
+                and type(ack["id_slot"]) is int
+                and ack["id_slot"] == 0
+                and type(ack["n_erased"]) is int
+                and ack["n_erased"] >= 0
+            )
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            return False
+
+    def _prompt_tokens(self, request):
+        # Ask the same local runner to render the actual template, including
+        # tool schemas. No model generation or tool execution occurs here.
+        def post(path, body):
+            with closing(UnixHTTP(self.address, 15)) as client:
+                client.request(
+                    "POST",
+                    path,
+                    json.dumps(body, ensure_ascii=False).encode(),
+                    {"Content-Type": "application/json"},
+                )
+                with client.getresponse() as response:
+                    raw = response.read(12 * 2**20 + 1)
+                    if response.status != 200 or len(raw) > 12 * 2**20:
+                        raise ValueError("Tokenizer unavailable")
+                    return json.loads(raw)
+
+        try:
+            prompt = post("/apply-template", request)["prompt"]
+            if not isinstance(prompt, str):
+                return None
+            tokens = post(
+                "/tokenize", {"content": prompt, "parse_special": True, "add_special": True}
+            )["tokens"]
+            return len(tokens) if isinstance(tokens, list) and tokens else None
+        except (
+            OSError,
+            http.client.HTTPException,
+            KeyError,
+            ValueError,
+            TypeError,
+            RecursionError,
+        ):
+            return None
+
+    def _grow(self, size, deadline):
+        if self.address is not None and size <= self.window:
+            return
+        if self.cancel.is_set():
+            raise Cancelled("Turn cancelled")
+        # Only replay the messages, never the actions. Release the previous
+        # model before allocating the next even when a tool returned a lot.
+        self.resources.close()
+        self.address = None
+        self.window = size
+        if self.progress:
+            self.progress("loading", size)
+        self.address = self.resources.enter_context(self._runner(deadline))
+
+    def _prepare_window(self, request, size, deadline):
+        needed = request_window(self.context, self.response_tokens, size, len(request["messages"]))
+        if self.context <= STANDARD_CONTEXT:
+            self._grow(needed, deadline)
+            return
+        # JSON and the full tool catalog can be many times larger in bytes
+        # than in tokens. Preserve the fast 16K path for short ordinary turns.
+        compact = size <= 24576 and self.response_tokens <= MTP_MAX_CONTEXT // 2
+        initial = MTP_MAX_CONTEXT if compact else needed
+        # Plain text, Unicode, and tools often encode to much less than one
+        # token per UTF-8 byte. Count with the resident tokenizer before growth.
+        if needed > 65536:
+            initial = min(needed, 65536 if size <= 131072 else 131072)
+        # Even a 16K resident window may fit a large JSON envelope. Measure
+        # before deciding to replace it at any size, including a tool return.
+        self._grow(self.window or initial, deadline)
+        if needed > self.window or size + self.response_tokens + 1024 >= self.context:
+            count = self._prompt_tokens(request)
+            if count is not None:
+                required = count + self.response_tokens
+                if required > self.context:
+                    raise StreamError(
+                        f"Qwen 4 needs {required:,} tokens including the reply. "
+                        "Shorten the input or lower the maximum response in Settings → Tokens."
+                    )
+                if required <= self.window:
+                    return
+                needed = min(self.context, 1 << (required + 127).bit_length())
+            self._grow(needed, deadline)
+
+    def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False):
+        if self.cancel.is_set():
+            raise Cancelled("Turn cancelled")
+        # Only JARVIS supplies schemas. llama.cpp's built-in agent stays disabled.
+        allowed_tools = {tool["function"]["name"] for tool in tools or []}
+        if required_tool is not None and required_tool not in allowed_tools:
+            raise StreamError("The requested Qwen 4 tool is unavailable for this turn")
+        request = {
+            "model": self.model,
+            "messages": _chat_messages(messages),
+            "stream": True,
+            "timings_per_token": True,
+            "max_tokens": self.response_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        # Independent agent work uses greedy decoding like the SSH worker.
+        # Normal Chat and Mira retain their previous sampling configuration.
+        if greedy:
+            request["temperature"] = 0
+        if self.adapter:
+            request["lora"] = [{"id": 0, "scale": 1}]
+        if tools:
+            request["tools"] = tools
+        if required_tool is not None:
+            # The named constraint selects one tool while keeping the rendered catalog
+            # stable for prompt-cache reuse when the tool result is added next round.
+            request.update(
+                tool_choice={"type": "function", "function": {"name": required_tool}},
+                temperature=0,
+            )
+            allowed_tools = {required_tool}
+        self._validate()
+        payload = json.dumps(request, ensure_ascii=False).encode()
+        timeout = self.timeout
+        if self.adaptive_timeout:
+            # Scale only the built-in budget. Keep explicit client deadlines.
+            estimate = min(self.context, len(payload) + self.response_tokens)
+            timeout = max(timeout, min(43200, estimate / 25 + self.response_tokens / 6))
+        deadline = time.monotonic() + timeout
+        self.deadline = deadline
+        try:
+            self._prepare_window(request, len(payload), deadline)
+            if self.progress:
+                self.progress("reading", self.window)
+            with closing(UnixHTTP(self.address, max(0.001, deadline - time.monotonic()))) as client:
+                client.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    payload,
+                    {"Content-Type": "application/json"},
+                )
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        raise StreamError(
+                            f"Qwen 4 rejected the chat request (HTTP {response.status}). Check the {self.window:,}-token request window and reply limit."
+                        )
+                    for chunk in _read_events(response, allowed_tools):
+                        if self.cancel.is_set():
+                            raise Cancelled("Turn cancelled")
+                        if (
+                            required_tool is not None
+                            and chunk["done"]
+                            and not chunk["message"].get("tool_calls")
+                        ):
+                            raise StreamError("Qwen 4 did not call the requested tool")
+                        yield chunk
+        except (OSError, http.client.HTTPException, StreamError) as exc:
+            if self.cancel.is_set():
+                raise Cancelled("Turn cancelled") from exc
+            if self.pressure.is_set():
+                raise StreamError(
+                    "Qwen 4 stopped to protect free RAM. Shorten the chat or close other apps."
+                ) from exc
+            if time.monotonic() >= deadline:
+                raise StreamError("Qwen 4 timed out while generating an answer") from exc
+            if isinstance(exc, StreamError):
+                raise
+            raise StreamError("Lost the local Qwen 4 connection") from exc
+        finally:
+            self.deadline = None
+
+
+def chat_stream(
+    messages,
+    cancel=None,
+    *,
+    tools=None,
+    context=8192,
+    response_tokens=2048,
+    timeout=300,
+    model=MODEL,
+    required_tool=None,
+):
+    with ModelTurn(
+        cancel or threading.Event(),
+        context=context,
+        response_tokens=response_tokens,
+        timeout=timeout,
+        model=model,
+    ) as turn:
+        yield from turn.chat_stream(messages, tools, required_tool=required_tool)

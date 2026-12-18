@@ -1,0 +1,151 @@
+"""Accumulate complete calls before any tool action is considered."""
+
+import json
+import sys
+from io import StringIO
+
+
+class StreamError(RuntimeError):
+    pass
+
+
+class Cancelled(StreamError):
+    pass
+
+
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate tool argument")
+        fields[key] = value
+    return fields
+
+
+def generation_stats(chunk):
+    """Read the provider's cumulative output count and decode speed, when available."""
+    timings = chunk.get("timings")
+    if isinstance(timings, dict):
+        count = timings.get("predicted_n")
+        duration = timings.get("predicted_ms")
+        scale = 1000
+        # llama.cpp b12977 counts the first output token in predicted_n but
+        # obtains it from the last prompt batch, before timed decode steps.
+        prefill_tokens = 1
+    elif chunk.get("done") is True:
+        count = chunk.get("eval_count")
+        duration = chunk.get("eval_duration")
+        scale = 1_000_000_000
+        prefill_tokens = 0
+    else:
+        return None
+    if (
+        type(count) is not int
+        or not prefill_tokens < count <= 2**53 - 1
+        or type(duration) not in (int, float)
+        or not 0 < duration <= sys.float_info.max
+    ):
+        return None
+    if isinstance(timings, dict) and "predicted_per_second" in timings:
+        rate = timings["predicted_per_second"]
+    else:
+        rate = (count - prefill_tokens) * scale / duration
+    if type(rate) not in (int, float) or not 0 < rate <= sys.float_info.max:
+        return None
+    return {"generated_tokens": count, "tokens_per_second": rate}
+
+
+class MessageAccumulator:
+    def __init__(self):
+        self._content = StringIO()
+        self._thinking = StringIO()
+        self.calls = {}
+        self.size = 0
+        self.fragments = 0
+
+    @property
+    def content(self):
+        return self._content.getvalue()
+
+    @property
+    def thinking(self):
+        return self._thinking.getvalue()
+
+    def add(self, message: dict) -> str:
+        if not isinstance(message, dict):
+            raise StreamError("Stream message must be an object")
+        content = message.get("content", "")
+        thinking = message.get("thinking", "")
+        if not isinstance(content, str) or not isinstance(thinking, str):
+            raise StreamError("Invalid streamed text")
+        # Charge actual UTF-8 text, not one JSON envelope for every token.
+        # Metadata and tool fragments remain bounded, including empty frames.
+        self.fragments += 1
+        if self.fragments > 65536:
+            raise StreamError("Too many model stream fragments")
+        self.size += len(content.encode()) + len(thinking.encode())
+        if message.keys() - {"content", "thinking", "role"}:
+            extra = {k: v for k, v in message.items() if k not in {"content", "thinking", "role"}}
+            if extra:
+                self.size += len(json.dumps(extra))
+        if self.size > 262144:
+            raise StreamError("Model response exceeds 256 KiB")
+        self._content.write(content)
+        self._thinking.write(thinking)
+        calls = message.get("tool_calls") or []
+        if not isinstance(calls, list):
+            raise StreamError("Invalid tool call list")
+        for call in calls:
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                raise StreamError("Invalid tool call")
+            function = call["function"]
+            index = function.get("index", call.get("index", len(self.calls)))
+            if type(index) is not int or not 0 <= index < 16:
+                raise StreamError("Invalid tool call index or too many calls")
+            target = self.calls.setdefault(index, {"name": "", "arguments": None})
+            name = function.get("name", "")
+            if not isinstance(name, str):
+                raise StreamError("Invalid tool name")
+            if name:
+                if target["name"] and target["name"] != name:
+                    raise StreamError("Tool name changed during streaming")
+                target["name"] = name
+            if "arguments" in function:
+                args = function["arguments"]
+                if isinstance(args, str):
+                    if target["arguments"] is None:
+                        target["arguments"] = ""
+                    if not isinstance(target["arguments"], str):
+                        raise StreamError("Mixed tool argument encodings")
+                    target["arguments"] += args
+                elif isinstance(args, dict):
+                    if target["arguments"] is None:
+                        target["arguments"] = {}
+                    if not isinstance(target["arguments"], dict):
+                        raise StreamError("Mixed tool argument encodings")
+                    for key, value in args.items():
+                        if key in target["arguments"] and target["arguments"][key] != value:
+                            raise StreamError("Tool arguments changed during streaming")
+                        target["arguments"][key] = value
+                else:
+                    raise StreamError("Tool arguments must be an object")
+        return content
+
+    def finish(self) -> dict:
+        message = {"role": "assistant", "content": self.content}
+        if self.thinking:
+            message["thinking"] = self.thinking
+        calls = []
+        for function in self.calls.values():
+            arguments = function["arguments"]
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments, object_pairs_hook=_unique_fields)
+                except (ValueError, RecursionError) as exc:
+                    raise StreamError("Incomplete or ambiguous tool arguments") from exc
+            if not function["name"] or not isinstance(arguments, dict):
+                raise StreamError("Incomplete tool call")
+            calls.append({"function": {"name": function["name"], "arguments": arguments}})
+        if calls:
+            message["tool_calls"] = calls
+        return message

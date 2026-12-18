@@ -1,0 +1,217 @@
+"""Conversation-balanced review pages. Every choice is bound to the displayed text."""
+
+import re
+
+from .instagram_people import InstagramPeople
+from .learning_dataset import _id, _record, _scope
+from .read_snapshot import snapshot
+
+# Keep the starter set short enough for manual review and a 64-token training pilot.
+SKIP = re.compile(r"(?:https?://|www\.|[@#]|\d{3}|[<>]|[^\x20-\x7e])", re.I)
+BATCH = 12
+
+
+def instagram_sample(dataset):
+    with snapshot(dataset.db) as (db, cache):
+        if "instagram.review" in cache:
+            examples = _read_sample(db, cache["instagram.review"])
+        else:
+            _, _, _, threads = InstagramPeople._coverage_index(db, cache)
+            examples = _select_sample(dataset, db, threads)
+            # Retain only source IDs and digests, never a private message or
+            # title. Any commit (including a review decision) expires the list.
+            cache["instagram.review"] = tuple(
+                (
+                    item["records"][0]["id"],
+                    item["records"][1]["id"],
+                    item["group"],
+                    item["revision"],
+                )
+                for item in examples
+            )
+    return {"candidates": examples, "conversations": len({e["group"] for e in examples})}
+
+
+def _read_sample(db, selection):
+    """Rehydrate at most 24 rows, only on the unchanged, pinned SQLite snapshot."""
+    if not selection:
+        return []
+    ids = [key for prompt, reply, _, _ in selection for key in (prompt, reply)]
+    marks = ",".join("?" for _ in ids)
+    records = {
+        row["id"]: row
+        for row in db.execute(
+            "SELECT id,platform,thread_id,author,substr(title,1,200) AS title,occurred_at,"
+            f"substr(content,1,801) AS text FROM import_records WHERE id IN ({marks})",
+            ids,
+        )
+    }
+    return [
+        {
+            "id": "style:" + reply,
+            "kind": "style",
+            "group": group,
+            "revision": revision,
+            "state": "pending",
+            "question": records[prompt]["text"].strip(),
+            "answer": records[reply]["text"].strip(),
+            "records": [_record(records[prompt]), _record(records[reply])],
+        }
+        for prompt, reply, group, revision in selection
+    ]
+
+
+def _select_sample(dataset, db, threads):
+    buckets = []
+    seen = set()
+    for thread in threads:
+        if len(thread) > 500:
+            continue
+        scope = {"platform": "instagram", "thread_id": thread}
+        page = dataset.candidates(scope, limit=30, _connection=db)
+        bucket = []
+        for example in page["candidates"]:
+            prompt, answer = example["question"], example["answer"]
+            if (
+                example["state"] != "pending"
+                or SKIP.search(prompt + answer)
+                or not 3 <= len(prompt.split()) <= 13
+                or not 3 <= len(answer.split()) <= 13
+                or len(prompt) + len(answer) > 100
+                or answer.casefold() in seen
+            ):
+                continue
+            seen.add(answer.casefold())
+            bucket.append(example)
+            if len(bucket) == 2:
+                break
+        if bucket:
+            buckets.append(bucket)
+        if len(buckets) >= 6 and sum(map(len, buckets)) >= BATCH:
+            break
+    return [b[i] for i in range(2) for b in buckets if i < len(b)][:BATCH]
+
+
+def approve_batch(dataset, items):
+    """All or nothing, including when another window has excluded a shown reply."""
+    if not isinstance(items, list) or not 1 <= len(items) <= BATCH:
+        raise ValueError("Select between one and twelve displayed examples")
+    seen, direct_threads = set(), {}
+    with dataset.db.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"record_id", "revision", "filters"}:
+                raise ValueError("Invalid review item")
+            record_id = _id(item["record_id"])
+            if record_id in seen or dataset._saved(db, "style:" + record_id):
+                raise ValueError("A selection was repeated or already reviewed. Refresh the page.")
+            seen.add(record_id)
+            scope = _scope(item["filters"])
+            target = dataset._record(db, record_id, scope)
+            example = dataset._style(db, target, scope, direct_threads)
+            dataset._review(db, example, {"filters": scope}, item["revision"], "approve")
+    return {"approved": len(seen)}
+
+
+def new_conversations(dataset, platform, model=None, cursor=None):
+    """One pending reply per new conversation, keeping whole threads out of earlier trials."""
+    from . import qwen4, qwen4_dataset
+    from .learning_dataset import END, PREFIX, _digest
+
+    if platform not in ("instagram", "chatgpt") or (
+        model is not None and (not isinstance(model, str) or model not in qwen4.CHECKPOINTS)
+    ):
+        raise ValueError("Choose Instagram or ChatGPT and a supported checkpoint")
+    if cursor is not None and (
+        not isinstance(cursor, str) or not re.fullmatch("[0-9a-f]{64}", cursor)
+    ):
+        raise ValueError("Invalid conversation page")
+    # Walk a limited batch of source threads, then release SQLite before starting
+    # the offline tokenizer. A cursor refers to the last thread, never to a mutable offset.
+    choices, seen, skipped = [], set(), 0
+    with snapshot(dataset.db, "style-discovery") as (db, cache):
+        reviewed = {
+            row[0]
+            for row in db.execute(
+                """SELECT DISTINCT json_extract(value,'$.group') FROM app_settings
+            WHERE name>=? AND name<? AND json_extract(value,'$.state')='approved'""",
+                (PREFIX, END),
+            )
+        }
+        if platform == "instagram":
+            if "threads" not in cache:
+                cache["threads"] = tuple(
+                    row["thread_id"]
+                    for row in InstagramPeople._coverage_rows(db)
+                    if row["category"] == "direct" and len(row["thread_id"]) <= 500
+                )
+            threads = cache["threads"]
+        else:
+            threads = [
+                r[0]
+                for r in db.execute(
+                    """SELECT DISTINCT thread_id FROM import_records INDEXED BY records_thread_time
+                WHERE platform='chatgpt' AND length(thread_id) BETWEEN 1 AND 500
+                ORDER BY thread_id"""
+                )
+            ]
+        groups = sorted((_digest([platform, t]), t) for t in threads)
+        eligible = [
+            (key, t)
+            for key, t in groups
+            if (not cursor or key > cursor) and "source:thread:" + key not in reviewed
+        ]
+        selected = eligible[:32]
+        last = None
+        for key, thread in selected:
+            last = key
+            page = dataset.candidates(
+                {"platform": platform, "thread_id": thread}, limit=24, _connection=db
+            )
+            bucket = []
+            for pair in page["candidates"]:
+                question, answer = pair["question"], pair["answer"]
+                if (
+                    pair["state"] != "pending"
+                    or len(question) + len(answer) > 160
+                    or re.search(r"https?://|www\.|[@#]|\d{3}|[<>]", question + " " + answer, re.I)
+                    or answer.casefold() in seen
+                ):
+                    continue
+                if db.execute(
+                    """SELECT 1 FROM import_records WHERE id IN (?,?) AND
+                    (coalesce(json_array_length(metadata,'$.attachments'),0)>0
+                     OR coalesce(json_extract(metadata,'$.non_text_parts'),0)>0)""",
+                    tuple(record["id"] for record in pair["records"]),
+                ).fetchone():
+                    continue
+                bucket.append(pair)
+            if bucket:
+                # Alternate concise, Unicode and conversational turns without requiring
+                # an English word count. The user still reviews every actual exchange.
+                goal = len(choices) % 3
+
+                def rank(example, goal=goal):
+                    text = example["answer"]
+                    preferred = (len(text) <= 14, not text.isascii(), len(text.split()) >= 4)[goal]
+                    return (not preferred, abs(len(text) - (8, 18, 36)[goal]))
+
+                choice = min(bucket, key=rank)
+                choices.append(choice)
+                seen.add(choice["answer"].casefold())
+                if len(choices) == BATCH:
+                    break
+    fit = qwen4_dataset.trial_fit(model, choices, []) if model and choices else None
+    if fit:
+        for pair, n in zip(choices, fit["lengths"], strict=True):
+            pair["tokens"] = n
+            if n > fit["limit"]:
+                skipped += 1
+    return {
+        "candidates": choices,
+        "conversations": len(choices),
+        "already_covered": len(reviewed),
+        "token_limit": fit["limit"] if fit else None,
+        "over_limit": skipped,
+        "next_cursor": last if last and eligible[-1][0] != last else None,
+    }

@@ -1,0 +1,268 @@
+"""Saved chat preferences, token budgets and read-only model availability."""
+
+from dataclasses import replace
+
+from . import qwen4
+from .model_tiers import TIERS
+from .ollama import OllamaClient
+from .routing import MODEL_POLICIES, QWEN_POLICIES, installed_name
+from .runtime import gpu_snapshot, memory_snapshot, public_provider_error
+
+CONTEXT_TOKEN_MIN = 1024
+CONTEXT_TOKEN_MAX = 131072
+RESPONSE_TOKEN_MIN = 128
+RESPONSE_TOKEN_MAX = 32768
+
+TOKEN_RECOMMENDATIONS = (
+    {
+        "id": "entry",
+        "label": "Entry-level · up to 8 GiB RAM",
+        "context_tokens": 4096,
+        "response_tokens": 512,
+    },
+    {
+        "id": "everyday",
+        "label": "Everyday · 8–16 GiB RAM",
+        "context_tokens": 8192,
+        "response_tokens": 1024,
+    },
+    {
+        "id": "roomy",
+        "label": "Roomy · 16–32 GiB RAM",
+        "context_tokens": 16384,
+        "response_tokens": 2048,
+    },
+    {
+        "id": "high-memory",
+        "label": "High-memory · 32+ GiB RAM",
+        "context_tokens": 32768,
+        "response_tokens": 4096,
+    },
+)
+
+
+def read_policy(db):
+    with db.connect() as connection:
+        row = connection.execute(
+            "SELECT value FROM app_settings WHERE name='chat_model_policy'"
+        ).fetchone()
+    return row[0] if row and row[0] in MODEL_POLICIES else "classic"
+
+
+def save_policy(db, policy):
+    if not isinstance(policy, str) or policy not in MODEL_POLICIES:
+        raise ValueError("Choose a model policy listed in Settings")
+    with db.connect() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO app_settings (name,value) VALUES ('chat_model_policy',?)",
+            (policy,),
+        )
+
+
+def validate_token_budget(context_tokens, response_tokens, *, native=False):
+    ceiling = qwen4.MAX_CONTEXT if native else CONTEXT_TOKEN_MAX
+    if type(context_tokens) is not int or not CONTEXT_TOKEN_MIN <= context_tokens <= ceiling:
+        raise ValueError(f"Context tokens must be an integer from {CONTEXT_TOKEN_MIN} to {ceiling}")
+    if (
+        type(response_tokens) is not int
+        or not RESPONSE_TOKEN_MIN <= response_tokens <= RESPONSE_TOKEN_MAX
+    ):
+        raise ValueError(
+            f"Response tokens must be an integer from {RESPONSE_TOKEN_MIN} to {RESPONSE_TOKEN_MAX}"
+        )
+    if response_tokens >= context_tokens:
+        raise ValueError("Response tokens must be lower than context tokens")
+    return {"context_tokens": context_tokens, "response_tokens": response_tokens}
+
+
+def read_token_budget(db, context_default, response_default, *, native=False):
+    with db.connect() as connection:
+        rows = connection.execute(
+            "SELECT name,value FROM app_settings WHERE name IN "
+            "('context_tokens','response_tokens','qwen4_context_tokens','qwen4_response_tokens')"
+        ).fetchall()
+    values = {row[0]: row[1] for row in rows}
+    if native and "qwen4_context_tokens" in values and "qwen4_response_tokens" in values:
+        try:
+            return validate_token_budget(
+                int(values["qwen4_context_tokens"]),
+                int(values["qwen4_response_tokens"]),
+                native=True,
+            )
+        except ValueError:
+            pass  # An invalid override falls back to the shared allocation.
+    try:
+        context_tokens = int(values.get("context_tokens", context_default))
+        response_tokens = int(values.get("response_tokens", response_default))
+        return validate_token_budget(context_tokens, response_tokens)
+    except (TypeError, ValueError):
+        if not values:
+            raise
+        # Keep Settings reachable if an older or interrupted installation saved bad values.
+        return validate_token_budget(context_default, response_default)
+
+
+def save_token_budget(db, context_tokens, response_tokens, *, native=False):
+    prefix = "qwen4_" if native else ""
+    budget = validate_token_budget(context_tokens, response_tokens, native=native)
+    with db.connect() as connection:
+        connection.executemany(
+            "INSERT INTO app_settings(name,value) VALUES (?,?) "
+            "ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
+            (
+                (prefix + "context_tokens", str(context_tokens)),
+                (prefix + "response_tokens", str(response_tokens)),
+            ),
+        )
+    return budget
+
+
+def context_characters(budget, defaults):
+    context_tokens = budget["context_tokens"]
+    response_tokens = budget["response_tokens"]
+    default_context_tokens, default_context_chars = defaults
+    return max(
+        1,
+        min(
+            round(default_context_chars * context_tokens / max(1, default_context_tokens)),
+            3 * (context_tokens - response_tokens),
+        ),
+    )
+
+
+def prompt_limit(budget, defaults):
+    # Bound the initial user message to leave room for the system, evidence
+    # and at least one complete tool exchange. Older budgets keep their cap.
+    chars = context_characters(budget, defaults)
+    return min(
+        budget["context_tokens"] if budget["context_tokens"] > qwen4.STANDARD_CONTEXT else 8000,
+        chars // 2,
+    )
+
+
+def native_default(agent, policy):
+    if agent.settings.auto_route:
+        return policy in QWEN_POLICIES
+    return bool(qwen4.canonical_model(agent.settings.chat_model))
+
+
+def token_profiles(agent, policy):
+    shared = read_token_budget(
+        agent.database, agent.token_budget_defaults[0], agent.response_default
+    )
+    native = read_token_budget(
+        agent.database, shared["context_tokens"], shared["response_tokens"], native=True
+    )
+    return {
+        "qwen4_budget": native,
+        "native_default": native_default(agent, policy),
+        "prompt_limits": {
+            "shared": prompt_limit(shared, agent.token_budget_defaults),
+            "qwen4": prompt_limit(native, agent.token_budget_defaults),
+        },
+    }
+
+
+def apply_token_budget(agent, budget, defaults):
+    context_tokens = budget["context_tokens"]
+    response_tokens = budget["response_tokens"]
+    context_chars = context_characters(budget, defaults)
+    agent.settings = replace(
+        agent.settings,
+        context_tokens=context_tokens,
+        response_tokens=response_tokens,
+        context_chars=context_chars,
+    )
+    if isinstance(agent.ollama, OllamaClient):
+        agent.ollama.context_tokens = context_tokens
+        agent.ollama.response_tokens = response_tokens
+
+
+def _token_recommendation(memory_gib, vram_gib):
+    if memory_gib is None:
+        return None
+    if memory_gib < 8:
+        index = 0
+    elif memory_gib < 16:
+        index = 1
+    elif memory_gib < 32:
+        index = 2
+    else:
+        index = 3
+    if vram_gib is not None and vram_gib < 8:
+        index = min(index, 2)
+    return TOKEN_RECOMMENDATIONS[index]["id"]
+
+
+def snapshot(agent, *, gpu=None):
+    provider = agent.ollama
+    if isinstance(provider, OllamaClient):
+        provider = OllamaClient(agent.settings.ollama_url, timeout=3)
+    error = None
+    try:
+        installed = provider.models()
+    except Exception as exc:
+        installed = qwen4.installed_models() if isinstance(provider, OllamaClient) else []
+        error = public_provider_error(exc)
+    memory = memory_snapshot()
+    available = memory["available_gib"] or 0
+    if gpu is None:
+        gpu = gpu_snapshot()
+    devices = [
+        {
+            "name": device["name"],
+            "vram_gib": round(device["total_vram_bytes"] / 1024**3, 1),
+        }
+        for device in gpu["devices"]
+    ]
+    vram_gib = sum(device["vram_gib"] for device in devices) if devices else None
+    budget = {
+        "context_tokens": agent.settings.context_tokens,
+        "response_tokens": agent.settings.response_tokens,
+    }
+    profiles = []
+    for tier, profile in TIERS.items():
+        found = installed_name(profile["model"], installed)
+        profiles.append(
+            {
+                "id": tier,
+                **profile,
+                "installed": bool(found),
+                "ram_ready": available >= profile["minimum_ram_gib"],
+                "capacity_feasible": memory["total_gib"] >= profile["minimum_ram_gib"]
+                if memory["total_gib"] is not None
+                else None,
+            }
+        )
+    policy = read_policy(agent.database)
+    return {
+        "policy": policy,
+        **token_profiles(agent, policy),
+        "policies": MODEL_POLICIES,
+        "profiles": profiles,
+        "models": installed,
+        "available_memory_gib": round(available, 1),
+        "total_memory_gib": memory["total_gib"],
+        "memory": memory,
+        "hardware": {
+            "total_memory_gib": memory["total_gib"],
+            "available_memory_gib": memory["available_gib"],
+            "gpus": devices,
+            "gpu_state": gpu["state"],
+        },
+        "token_budget": budget,
+        "qwen4_context_max": qwen4.context_capacity(memory, gpu),
+        "qwen4_limit": qwen4.MAX_CONTEXT,
+        "qwen4_windows": qwen4.LONG_WINDOWS,
+        "token_limits": {
+            "context_min": CONTEXT_TOKEN_MIN,
+            "context_max": CONTEXT_TOKEN_MAX,
+            "response_min": RESPONSE_TOKEN_MIN,
+            "response_max": RESPONSE_TOKEN_MAX,
+        },
+        "token_recommendations": TOKEN_RECOMMENDATIONS,
+        "recommended_tokens": _token_recommendation(memory["total_gib"], vram_gib),
+        "context_tokens": budget["context_tokens"],
+        "automatic_routing_enabled": agent.settings.auto_route,
+        "ollama_error": error,
+    }

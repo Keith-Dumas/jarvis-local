@@ -1,0 +1,412 @@
+"""Discover explicitly enrolled, expiring workers without scanning the LAN."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import math
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .streaming import Cancelled
+
+MAX_WORKERS = 8
+HEALTH_TTL = 8
+MAX_RETRY_SECONDS = 60
+NAME = re.compile(r"[a-z][a-z0-9_-]{0,25}")
+PROFILES = {
+    "nine": "Qwen3.5 9B Q4",
+    "coder": "Qwen3-Coder 30B A3B",
+    "dell": "Qwen3-Coder 30B A3B CPU",
+    "cpu": "Qwen3.5 9B Q4 CPU",
+}
+SUBNETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def valid_name(name):
+    return (
+        isinstance(name, str)
+        and NAME.fullmatch(name)
+        and name not in ("iphone", "local", "laptop", "auto")
+    )
+
+
+def check_target(target):
+    if not isinstance(target, str) or not re.fullmatch(
+        r"[a-z_][a-z0-9_-]{0,31}@[0-9.]{7,15}", target
+    ):
+        raise ValueError("Use a trusted user and private IPv4 address")
+    host = ipaddress.IPv4Address(target.split("@")[1])
+    if not any(host in net for net in SUBNETS):
+        raise ValueError("Agents must be on your private network")
+    return target
+
+
+def private(path, folder=False):
+    info = path.lstat()
+    expected = stat.S_ISDIR if folder else stat.S_ISREG
+    if (
+        not expected(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+        or (not folder and (info.st_nlink != 1 or info.st_size > 8192))
+    ):
+        raise ValueError("Check private agent file permissions")
+    # A re-enrollment or key rotation must invalidate even an identical JSON profile.
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
+def _stamp(root, name):
+    if not valid_name(name):
+        raise ValueError("Unknown agent")
+    private(root, True)
+    return private(root / (name + ".json")), private(root / (name + ".key"))
+
+
+def load(root, name, *, with_stamp=False):
+    stamp = _stamp(root, name)
+    item = json.loads((root / (name + ".json")).read_text())
+    if (
+        not isinstance(item, dict)
+        or set(item) != {"id", "target", "label", "expires", "enabled", "profile"}
+        or item["id"] != name
+        or type(item["expires"]) is not int
+        or not 0 < item["expires"] < 4102444800
+        or type(item["enabled"]) is not bool
+        or item["profile"] not in PROFILES
+        or not isinstance(item["label"], str)
+        or not 1 <= len(item["label"]) <= 80
+        or not item["label"].isprintable()
+    ):
+        raise ValueError("Invalid agent registration")
+    check_target(item["target"])
+    return (item, stamp) if with_stamp else item
+
+
+def save(root, item):
+    private(root, True)
+    if not valid_name(item.get("id")):
+        raise ValueError("Invalid agent name")
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
+        json.dump(item, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, root / (item["id"] + ".json"))
+
+
+def exchange(root, item, request, cancel, timeout):
+    if not item["enabled"] or item["expires"] <= time.time():
+        raise ValueError("Worker disabled or expired")
+    if cancel.is_set():
+        raise Cancelled("Agent task stopped")
+    raw = json.dumps(request, ensure_ascii=False).encode()
+    if len(raw) > 100000:
+        raise ValueError("Task too large")
+    args = [
+        "/usr/bin/ssh",
+        "-F",
+        "/dev/null",
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oUpdateHostKeys=no",
+        "-oConnectTimeout=4",
+        "-oIdentitiesOnly=yes",
+        "-oIdentityAgent=none",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        "-oServerAliveInterval=10",
+        "-oServerAliveCountMax=2",
+        "-i",
+        str(root / (item["id"] + ".key")),
+        check_target(item["target"]),
+    ]
+    # Cap untrusted replies before allocating memory. The key enforces a fixed bridge command.
+    with subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+    ) as proc:
+        import selectors
+
+        response = bytearray()
+        remaining = memoryview(raw)
+        end = time.monotonic() + timeout
+        try:
+            with selectors.DefaultSelector() as poll:
+                poll.register(proc.stdin, selectors.EVENT_WRITE)
+                poll.register(proc.stdout, selectors.EVENT_READ)
+                eof = False
+                while not eof:
+                    if cancel.is_set():
+                        raise Cancelled("Agent task stopped")
+                    if time.monotonic() > end or time.time() >= item["expires"]:
+                        raise ValueError("Worker timed out or expired")
+                    for event, _ in poll.select(0.15):
+                        if event.fileobj == proc.stdin:
+                            remaining = remaining[os.write(proc.stdin.fileno(), remaining[:4096]) :]
+                            if not remaining:
+                                poll.unregister(proc.stdin)
+                                proc.stdin.close()
+                        else:
+                            chunk = os.read(proc.stdout.fileno(), 8192)
+                            if not chunk:
+                                eof = True
+                                break
+                            response.extend(chunk)
+                            if len(response) > 100000:
+                                raise ValueError("Worker response too large")
+            if proc.wait(timeout=2) != 0:
+                raise ValueError("SSH connection failed")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        value = json.loads(response)
+        if not isinstance(value, dict) or value.get("error"):
+            raise ValueError("Worker unavailable or response incomplete")
+        return value, len(raw), len(response)
+
+
+class Registry:
+    def __init__(self, settings):
+        self.root = settings.home / "agents.d"
+        self.lock = threading.Lock()
+        self.cache = {}
+        self.pending = {}
+
+    def _read(self, name, *, with_stamp=False):
+        try:
+            return load(self.root, name, with_stamp=with_stamp)
+        except (ValueError, TypeError, RecursionError, OSError, KeyError):
+            raise ValueError("Unknown or invalid agent registration") from None
+
+    def _snapshots(self):
+        if not self.root.is_dir():
+            return []
+        rows = []
+        for path in sorted(self.root.glob("*.json")):
+            try:
+                rows.append(self._read(path.stem, with_stamp=True))
+            except ValueError:
+                continue
+            if len(rows) >= MAX_WORKERS:
+                break
+        return rows
+
+    def registrations(self):
+        return [item for item, _ in self._snapshots()]
+
+    def configure(self, name, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Use a boolean for enabled")
+        with self.lock:
+            item = self._read(name)
+            if enabled and item["expires"] <= time.time():
+                raise ValueError("This registration has expired")
+            save(self.root, dict(item, enabled=enabled))
+            self.cache.pop(name, None)
+
+    @staticmethod
+    def _row(item):
+        name = item["id"]
+        expired = item["expires"] <= time.time()
+        row = dict(
+            id=name,
+            label=item["label"],
+            kind="ssh",
+            model=PROFILES[item["profile"]],
+            capabilities=[],
+            online=False,
+            enabled=item["enabled"] and not expired,
+            busy=False,
+            expires_at=datetime.fromtimestamp(item["expires"], timezone.utc).isoformat(),
+            reason="",
+        )
+        if not row["enabled"]:
+            return dict(row, reason="Expired" if expired else "Paused")
+        return row
+
+    def _current(self, item, stamp):
+        try:
+            return item["expires"] > time.time() and _stamp(self.root, item["id"]) == stamp
+        except (OSError, ValueError):
+            return False
+
+    def _health(self, item):
+        row = self._row(item)
+        try:
+            result, _, _ = exchange(self.root, item, {"type": "health"}, threading.Event(), 6)
+            caps = result["capabilities"]
+            if (
+                type(result["version"]) is not int
+                or result["version"] != 1
+                or type(result["expires"]) is not int
+                or result["profile"] != item["profile"]
+                or result["model"] != row["model"]
+                or result["expires"] != item["expires"]
+                or type(caps) is not list
+                or not 0 < len(caps) <= 5
+                or any(
+                    c not in ("coding", "review", "reasoning", "summarize", "text") for c in caps
+                )
+            ):
+                raise ValueError
+            row.update(online=True, capabilities=caps)
+        except (
+            ValueError,
+            OSError,
+            TypeError,
+            KeyError,
+            RecursionError,
+            subprocess.SubprocessError,
+        ):
+            row["reason"] = "Waiting for the registered worker. Reconnect checks are automatic."
+        return row
+
+    def _refresh(self, item, stamp):
+        name = item["id"]
+        try:
+            if not self._current(item, stamp):
+                return self._changed(item)
+            row = self._health(item)
+            with self.lock:
+                if not self._current(item, stamp):
+                    return self._changed(item)
+                if name not in self.cache and len(self.cache) >= MAX_WORKERS:
+                    self.cache.pop(next(iter(self.cache)))
+                previous = self.cache.get(name)
+                same = previous is not None and previous[0] == stamp
+                if row["online"]:
+                    row["last_success"] = datetime.now(timezone.utc).isoformat()
+                else:
+                    # Never carry history across a key or registration change.
+                    prior = previous[2] if same else {}
+                    row["last_success"] = prior.get("last_success")
+                    row["retry_seconds"] = min(
+                        MAX_RETRY_SECONDS, max(HEALTH_TTL, 2 * prior.get("retry_seconds", 0))
+                    )
+                self.cache[name] = (stamp, time.monotonic(), row)
+            return row
+        finally:
+            with self.lock:
+                self.pending.pop((name, stamp), None)
+
+    def _schedule(self, pool, item, stamp, fresh):
+        if not item["enabled"] or item["expires"] <= time.time():
+            return self._row(item)
+        name = item["id"]
+        key = name, stamp
+        with self.lock:
+            # Share one live check across the browser, CLI and task preflight.
+            if key in self.pending:
+                return self.pending[key]
+            cached = self.cache.get(name)
+            if (
+                not fresh
+                and cached
+                and cached[0] == stamp
+                and time.monotonic() - cached[1] < cached[2].get("retry_seconds", HEALTH_TTL)
+            ):
+                return cached[2]
+            if len(self.pending) >= MAX_WORKERS:
+                return dict(
+                    self._row(item), reason="Checking other registrations. Refresh shortly."
+                )
+            future = pool.submit(self._refresh, item, stamp)
+            self.pending[key] = future
+            return future
+
+    @staticmethod
+    def _changed(item):
+        row = Registry._row(item)
+        return dict(
+            row, enabled=False, reason=row["reason"] or "Registration changed. Refresh devices."
+        )
+
+    def _rows(self, snapshots, fresh=False):
+        if not snapshots:
+            return []
+        # ThreadPoolExecutor creates threads only for submitted work. A warm read
+        # never schedules a worker, and a quiet registry owns no background threads.
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            checks = [self._schedule(pool, item, stamp, fresh) for item, stamp in snapshots]
+            live = [check for check in checks if isinstance(check, Future)]
+            if live:
+                wait(live)
+        rows = []
+        for (item, stamp), check in zip(snapshots, checks, strict=True):
+            row = check.result() if isinstance(check, Future) else check
+            # A slower peer may have held up this entire response. Do not publish
+            # a previously ready agent after its permission or lease has changed.
+            if row["enabled"] and not self._current(item, stamp):
+                row = self._changed(item)
+            rows.append(dict(row, capabilities=list(row["capabilities"])))
+        return rows
+
+    def probe(self, item, fresh=False):
+        current, stamp = self._read(item["id"], with_stamp=True)
+        if current != item:
+            return self._changed(item)
+        return self._rows([(current, stamp)], fresh=fresh)[0]
+
+    def describe(self, names=None):
+        """Probe only selected IDs, within the same capped roster shown in the UI."""
+        snapshots = self._snapshots()
+        if names is not None:
+            selected = set(names)
+            snapshots = [pair for pair in snapshots if pair[0]["id"] in selected]
+        return self._rows(snapshots)
+
+    def ask(self, name, prompt, cancel, limit=1024):
+        item, stamp = self._read(name, with_stamp=True)
+        if not self._rows([(item, stamp)])[0]["online"]:
+            raise ValueError("Worker unavailable")
+        if self._read(name, with_stamp=True) != (item, stamp) or item["expires"] <= time.time():
+            raise ValueError("Worker unavailable")
+        try:
+            value, tx, rx = exchange(
+                self.root, item, dict(type="ask", prompt=prompt, limit=limit), cancel, 440
+            )
+            text = value["answer"]
+            if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+                raise ValueError
+            text.encode()
+            speed = value.get("tokens_per_second")
+            if (
+                type(speed) not in (int, float)
+                or not math.isfinite(speed)
+                or not 0 < speed < 100000
+            ):
+                speed = None
+            result = dict(answer=text, tokens_per_second=speed, request_bytes=tx, response_bytes=rx)
+            for source, field, cap in (
+                ("tokens", "generated_tokens", limit),
+                ("prompt_tokens", "prompt_tokens", 8192),
+            ):
+                count = value.get(source)
+                if type(count) is int and 0 < count <= cap:
+                    result[field] = count
+            return result
+        except Cancelled:
+            raise
+        except (
+            ValueError,
+            OSError,
+            TypeError,
+            KeyError,
+            RecursionError,
+            subprocess.SubprocessError,
+        ):
+            with self.lock:
+                self.cache.pop(name, None)
+            raise ValueError("Worker disconnected or did not finish its answer") from None

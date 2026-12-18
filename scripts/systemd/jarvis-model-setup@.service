@@ -1,0 +1,14 @@
+[Unit]
+Description=Install JARVIS %i model tier
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/Desktop/jarvis-local
+ExecStart=%h/Desktop/jarvis-local/.venv/bin/python %h/Desktop/jarvis-local/scripts/setup_model_tiers.py %i
+Restart=on-failure
+RestartSec=60
+UMask=0077
+
+[Install]
+WantedBy=default.target

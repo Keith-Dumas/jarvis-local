@@ -1,0 +1,495 @@
+'use strict';
+// Navigation owns visibility only. Workflow DOM, drafts and approval state stay
+// with their original controllers; no private content is copied or stored here.
+const workspaceViews=['home','chat','library','projects','memory','learning','activity','settings'];
+let workspaceView='home';
+let workspaceReady=false;
+let sourcesVisible=false;
+let homeRequest=0;
+const workspaceNav=node('nav',undefined,'workspace-nav');
+workspaceNav.id='workspace-nav';workspaceNav.setAttribute('aria-label','Workspace');
+const workspaceButtons=new Map();
+const existingTabs=new Map(Array.from(document.querySelectorAll('[data-tab]')).map(button=>[button.dataset.tab,button]));
+const navAdapters={library:'imports',memory:'memory',activity:'activity'};
+const closeMenu=node('button','Close navigation','quiet mobile');closeMenu.id='close-menu';
+$('sidebar').insertBefore(closeMenu,$('sidebar').firstChild);
+$('new-chat').after(workspaceNav);
+$('new-chat').replaceChildren(uiIcon('plus'),node('span','New conversation'));
+$('menu').replaceChildren(uiIcon('menu',21));
+$('lock').prepend(uiIcon('lock',15));
+$('send').replaceChildren(uiIcon('up',21));
+for(const mark of document.querySelectorAll('.mark'))mark.replaceChildren(uiIcon('logo',30));
+document.querySelector('.brand').onclick=event=>{
+  if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();
+  selectWorkspace('home');
+};
+for(const view of workspaceViews){
+  const button=view==='home'?openHome:navAdapters[view]?existingTabs.get(navAdapters[view]):node('button');
+  button.textContent=view[0].toUpperCase()+view.slice(1);
+  button.prepend(uiIcon(view,19));
+  button.className='workspace-link';button.type='button';button.dataset.view=view;
+  button.removeAttribute('role');button.removeAttribute('aria-selected');
+  button.onclick=()=>selectWorkspace(view);
+  workspaceButtons.set(view,button);workspaceNav.append(button);
+}
+const conversationLabel=$('sidebar').querySelector('.section-label');
+conversationLabel.id='conversation-label';
+// Move each panel once. Navigation never replaces an editor or its review token.
+$('library-view').append($('imports'));
+$('memory-view').append($('memory'));
+$('activity-view').append($('activity'));
+$('imports').hidden=false;$('memory').hidden=false;$('activity').hidden=false;
+for(const panel of [$('imports'),$('memory'),$('activity')])panel.classList.add('workspace-panel');
+$('home-view').append(homeDialog);homeDialog.classList.add('home-workspace');
+homeDialog.addEventListener('close',()=>{if(workspaceView==='home')selectWorkspace('chat',{focus:false});});
+
+function workspaceAction(label,fn){const button=node('button',label,'quiet');button.type='button';button.onclick=safely(fn);return button;}
+// Controllers retain their original nodes and drafts in dedicated subviews.
+const workspaceSections={};
+function createWorkspaceSections(view,items){
+  const bar=$(view+'-tools');bar.classList.add('workspace-subnav');bar.setAttribute('role','tablist');bar.setAttribute('aria-label',view[0].toUpperCase()+view.slice(1)+' sections');
+  const group={selected:items[0][0],panels:new Map(),buttons:new Map()};workspaceSections[view]=group;
+  for(const [id,label,existing] of items){
+    const button=existing||node('button');button.textContent=label;button.type='button';button.className='quiet';button.id=existing?.id||view+'-tab-'+id;button.setAttribute('role','tab');button.setAttribute('aria-controls',view+'-section-'+id);
+    const panel=node('section',undefined,'workspace-section');panel.id=view+'-section-'+id;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',button.id);
+    group.buttons.set(id,button);group.panels.set(id,panel);bar.append(button);$(view+'-view').append(panel);
+    button.onclick=()=>selectWorkspaceSection(view,id);
+    button.onkeydown=event=>{const keys=Array.from(group.buttons.keys());let index=keys.indexOf(id);if(event.key==='ArrowRight')index=(index+1)%keys.length;else if(event.key==='ArrowLeft')index=(index+keys.length-1)%keys.length;else if(event.key==='Home')index=0;else if(event.key==='End')index=keys.length-1;else return;event.preventDefault();if(selectWorkspaceSection(view,keys[index],{focus:false}))group.buttons.get(keys[index]).focus();};
+  }
+  syncWorkspaceSections(view);return group.panels;
+}
+function syncWorkspaceSections(view){const group=workspaceSections[view];for(const [id,panel] of group.panels){panel.hidden=id!==group.selected;const button=group.buttons.get(id);button.setAttribute('aria-selected',String(id===group.selected));button.tabIndex=id===group.selected?0:-1;}}
+function refreshWorkspaceSection(view){
+  const section=workspaceSections[view]?.selected;
+  if(view==='library'){
+    if(section==='search')return Promise.all([loadProjectChoices(),loadRecordProjects(),refreshImports()]).then(()=>updateKnowledgeFilters());
+    if(section==='imports')return refreshImports();
+    if(section==='organizer')return inboxOrganizer.open();
+    if(section==='instagram')return instagramPeople.open();
+    if(section==='images')return window.jarvisOcr.open(false);
+    if(section==='notes')return refreshContinuity(true);
+  }
+  if(view==='memory'){
+    if(section==='approved')return memories();
+    if(section==='review')return refreshProposals();
+    if(section==='accounts')return Promise.all([refreshAuthors(),refreshContinuity(true)]);
+    if(section==='history')return refreshContinuity(true);
+  }
+  if(view==='activity')return section==='audit'?audit():refreshContinuity(true);
+  if(view==='settings'){if(section==='models')return refreshModelControls();if(section==='tokens')return refreshTokenSettings();if(section==='tools')return refreshToolCatalog();if(section==='runtime')return refreshRuntime();if(section==='recovery')return refreshRecovery();}
+  if(view==='projects')return window.jarvisProjects.open(false);
+  return Promise.resolve();
+}
+function selectWorkspaceSection(view,id,{refresh=true,focus=true,historyEntry=true}={}){
+  const group=workspaceSections[view];if(!group?.panels.has(id))return false;
+  if(!selectWorkspace(view,{focus:false,refresh:false,historyEntry:false}))return false;
+  if(group.selected!==id)$('workspace-view').scrollTop=0;
+  group.selected=id;syncWorkspaceSections(view);
+  if(workspaceReady&&historyEntry&&(history.state?.jarvisView!==view||history.state?.section!==id)){
+    history.pushState({jarvisView:view,section:id},'','/');
+  }
+  if(focus)group.buttons.get(id).focus({preventScroll:true});
+  if(workspaceReady&&refresh)Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
+  return true;
+}
+function selectLibrarySection(id,options){return selectWorkspaceSection('library',id,options);}
+function selectMemorySection(id,options){return selectWorkspaceSection('memory',id,options);}
+function selectActivitySection(id,options){return selectWorkspaceSection('activity',id,options);}
+const librarySections=createWorkspaceSections('library',[['search','Search',openContinuity],['imports','Imports'],['organizer','Inbox organizer'],['instagram','Instagram people'],['images','Images / PDFs',$('open-ocr')],['notes','Notes']]);
+librarySections.get('search').append(node('h3','Search your shared evidence'),node('p','Find indexed excerpts with attribution, or browse current records below. Filters apply to the form they belong to.','muted'),searchKnowledge,activeKnowledgeFilters,knowledgeResults,$('record-browser'));
+$('record-browser').open=true;
+librarySections.get('imports').append($('imports'));
+librarySections.get('organizer').append(inboxOrganizer.panel);
+librarySections.get('instagram').append(instagramPeople.panel);
+$('inbox-path').after(workspaceAction('Open inbox organizer',()=>selectLibrarySection('organizer')));
+$('imports').append(workspaceAction('Review memory suggestions',()=>selectMemorySection('review')));
+librarySections.get('images').append(window.jarvisOcr.element);
+librarySections.get('notes').append(summarySection);summarySection.open=true;
+const memorySections=createWorkspaceSections('memory',[['approved','Approved facts'],['review','Review queue'],['accounts','Accounts'],['history','History']]);
+memorySections.get('approved').append($('memory'));$('memory').append(profileSection);profileSection.open=true;
+const proposalHeading=$('proposal-status').previousElementSibling.previousElementSibling;
+const proposalIntro=$('proposal-status').previousElementSibling;
+memorySections.get('review').append(proposalHeading,proposalIntro,$('proposal-status'),proposalSearch,proposalCount,$('import-proposals'),proposalPages);
+memorySections.get('accounts').append(node('h3','Your imported accounts'),node('p','Confirm which sender is you. This enables suggestions; each fact still needs review.','muted'),ownerAliasForm,$('account-matching'),identityList);$('account-matching').open=true;
+memorySections.get('history').append(profileHistory);
+const activitySections=createWorkspaceSections('activity',[['jobs','Background jobs'],['audit','Tool audit']]);
+const processingScope=node('p','','active-filters');processingScope.id='processing-scope';jobSection.insertBefore(processingScope,jobSection.children[1]);
+function updateProcessingScope(){const scope=knowledgeScope();processingScope.textContent='Indexing and memory discovery use the Library search scope: '+(scope.query?'words “'+scope.query+'” · ':'')+(activeKnowledgeFilters.textContent||'Scope: whole library');}
+jobSection.insertBefore(workspaceAction('Change search scope',()=>selectLibrarySection('search')),processingScope.nextSibling);
+activitySections.get('jobs').append(jobSection);activitySections.get('audit').append($('activity'));
+$('workspace-notice').after(continuityNotice);
+continuity.remove();
+function showKnowledge(section){
+  if(section===profileSection)selectMemorySection('approved');else if(section===summarySection)selectLibrarySection('notes');else if(section===jobSection)selectActivitySection('jobs');else selectLibrarySection('search');
+  return refreshContinuity(true).catch(error=>{continuityNotice.textContent=error.message;});
+}
+$('projects-view').querySelector('.adapter-card').remove();
+$('projects-view').append(window.jarvisProjects.element);openProjects.remove();
+const settingsSections=createWorkspaceSections('settings',[['runtime','Runtime'],['models','Models'],['tokens','Tokens'],['tools','Tools'],['phone','iPhone'],['recovery','Recovery']]);
+settingsSections.get('phone').append(phonePanel);
+settingsSections.get('runtime').append(runtimePanel);settingsSections.get('models').append(modelsDialog);settingsSections.get('tokens').append(tokenSettings);settingsSections.get('tools').append(toolCatalog);settingsSections.get('recovery').append(recoveryPanel);$('settings-view').append($('settings-files'));openModels.remove();
+// The source controller remains the canonical renderer in a shared detail area.
+const sourceButton=existingTabs.get('evidence');
+sourceButton.textContent='Conversation sources';sourceButton.className='quiet';sourceButton.removeAttribute('role');sourceButton.removeAttribute('aria-selected');
+sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();}};
+document.querySelector('#chat-view .header-actions').append(sourceButton);
+document.querySelector('.tabs').remove();
+const contextClose=node('button','Close sources','quiet');contextClose.id='context-close';contextClose.onclick=()=>{sourcesVisible=false;syncWorkspace();sourceButton.focus();};
+document.querySelector('.inspector-head').append(contextClose);
+document.querySelector('.inspector').setAttribute('aria-label','Conversation sources');
+const sourceInspector=document.querySelector('.inspector');
+const sourcesSheet=node('dialog');sourcesSheet.className='detail-sheet sources-sheet';sourcesSheet.setAttribute('aria-label','Conversation sources');document.body.append(sourcesSheet);
+sourcesSheet.addEventListener('cancel',event=>{event.preventDefault();sourcesVisible=false;syncWorkspace();sourceButton.focus();});
+sourcesSheet.addEventListener('close',()=>{if(sourcesSheet.dataset.layoutClose){delete sourcesSheet.dataset.layoutClose;return;}sourcesVisible=false;syncWorkspace();sourceButton.focus();});
+for(const dialog of [$('record-dialog'),evidenceDialog,briefDialog])dialog.classList.add('detail-sheet');
+
+function setWorkspaceMenu(open){
+  open=open&&matchMedia('(max-width:760px)').matches;
+  $('sidebar').classList.toggle('open',open);$('menu').setAttribute('aria-expanded',String(open));
+  document.querySelector('.workspace-shell').inert=open;
+  if(open){$('sidebar').setAttribute('role','dialog');$('sidebar').setAttribute('aria-modal','true');$('sidebar').setAttribute('aria-label','Workspace navigation');}
+  else{$('sidebar').removeAttribute('role');$('sidebar').removeAttribute('aria-modal');$('sidebar').removeAttribute('aria-label');}
+  if(open)closeMenu.focus();
+}
+$('menu').onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening navigation.');return;}setWorkspaceMenu(!$('sidebar').classList.contains('open'));};
+closeMenu.onclick=()=>{setWorkspaceMenu(false);$('menu').focus();};
+document.addEventListener('keydown',event=>{
+  if(event.key==='Tab'&&sourcesSheet.open){
+    const controls=Array.from(sourcesSheet.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary')).filter(element=>element.checkVisibility());
+    const first=controls[0],last=controls.at(-1);
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+  }
+  if(event.key==='Tab'&&$('sidebar').classList.contains('open')){
+    const buttons=Array.from($('sidebar').querySelectorAll('button:not(:disabled),a[href]')).filter(element=>element.checkVisibility());
+    const first=buttons[0],last=buttons.at(-1);
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+  }
+  if(event.key!=='Escape'||document.querySelector('dialog:modal'))return;
+  if($('sidebar').classList.contains('open')){setWorkspaceMenu(false);$('menu').focus();event.preventDefault();}
+  else if(sourcesVisible){sourcesVisible=false;syncWorkspace();sourceButton.focus();event.preventDefault();}
+});
+function syncWorkspace(){
+  $('shell').dataset.view=workspaceView;
+  const title=workspaceView[0].toUpperCase()+workspaceView.slice(1);
+  $('view-label').replaceChildren(uiIcon(workspaceView,18),document.createTextNode(title));
+  $('chat-view').hidden=workspaceView!=='chat';$('workspace-view').hidden=workspaceView==='chat';
+  for(const view of workspaceViews.filter(view=>view!=='chat'))$(view+'-view').hidden=view!==workspaceView;
+  for(const [view,button] of workspaceButtons){
+    button.classList.toggle('active',view===workspaceView);
+    if(view===workspaceView)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+  }
+  $('conversations').hidden=workspaceView!=='chat';conversationLabel.hidden=workspaceView!=='chat';
+  const shown=workspaceView==='chat'&&sourcesVisible;
+  const sheet=shown&&matchMedia('(max-width:1180px)').matches;
+  if(sheet){if(sourceInspector.parentElement!==sourcesSheet)sourcesSheet.append(sourceInspector);sourceInspector.hidden=false;if(!sourcesSheet.open)sourcesSheet.showModal();}
+  else{if(sourcesSheet.open){sourcesSheet.dataset.layoutClose='true';sourcesSheet.close();}if(sourceInspector.parentElement!==document.querySelector('.content-area'))document.querySelector('.content-area').append(sourceInspector);sourceInspector.hidden=!shown;}
+  document.querySelector('.content-area').classList.toggle('with-sources',shown&&!sheet);
+  sourceButton.setAttribute('aria-expanded',String(sourcesVisible));
+}
+function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
+  if(!workspaceViews.includes(view))return false;
+  if(state.busy&&view!==workspaceView){notice('Finish or stop the current turn before changing views.');$('notice').scrollIntoView({block:'nearest'});return false;}
+  const changed=workspaceView!==view;if(changed){$('workspace-view').scrollTop=0;$('workspace-notice').textContent='';continuityNotice.textContent='';}workspaceView=view;syncWorkspace();setWorkspaceMenu(false);
+  if(workspaceReady&&historyEntry&&(changed||!history.state?.jarvisView))history.pushState({jarvisView:view,section:workspaceSections[view]?.selected},'','/');
+  if(!workspaceReady){if(focus)$('view-label').focus({preventScroll:true});return true;}
+  if(view==='home'){
+    if(!homeDialog.open)homeDialog.show();
+    const request=++homeRequest;
+    refreshHome().catch(error=>{if(request===homeRequest)homeNotice.textContent=error.message;});
+  }
+  if(refresh&&workspaceSections[view])Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
+  if(refresh&&view==='learning')openLearning().catch(error=>notice(error.message));
+  if(refresh&&view==='projects')Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
+  if(view==='settings')$('settings-paths').textContent='Workspace: '+$('workspace').textContent+' · Inbox: '+(state.inbox||$('inbox-path').textContent||'Open Library to load the inbox location.');
+  if(focus)$('view-label').focus({preventScroll:true});
+  return true;
+}
+function workspaceBusyChanged(busy){
+  if(busy){sourcesVisible=false;syncWorkspace();setWorkspaceMenu(false);}
+  $('help-button').hidden=busy;
+  if(busy&&$('getting-started').open)$('getting-started').close();
+  $('active-turn').hidden=!busy;
+  $('active-turn').textContent=state.approval?'Approval needed · return to chat':'Return to active chat';
+}
+$('active-turn').onclick=()=>{selectWorkspace('chat',{focus:false});(state.approval?$('deny'):$('stop')).focus();};
+window.addEventListener('popstate',()=>{
+  const view=history.state?.jarvisView;
+  const section=history.state?.section;
+  const opened=workspaceSections[view]?.panels.has(section)
+    ? selectWorkspaceSection(view,section,{historyEntry:false})
+    : selectWorkspace(workspaceViews.includes(view)?view:'home',{historyEntry:false});
+  if(!opened)history.pushState({jarvisView:workspaceView,section:workspaceSections[workspaceView]?.selected},'','/');
+});
+function initializeWorkspace(){
+  if(workspaceReady)return;workspaceReady=true;
+  // Initial data can arrive after the user has already chosen a destination.
+  history.replaceState({jarvisView:workspaceView},'','/');selectWorkspace(workspaceView,{focus:false,historyEntry:false});
+}
+window.addEventListener('jarvis-ready',initializeWorkspace);
+if(!$('shell').hidden)initializeWorkspace();
+let workspaceTheme='dark';
+try{const saved=localStorage.getItem('jarvis-theme');if(['dark','light'].includes(saved))workspaceTheme=saved;}catch{}
+function applyWorkspaceTheme(){
+  document.documentElement.dataset.theme=workspaceTheme;
+  $('theme-toggle').replaceChildren(uiIcon(workspaceTheme==='dark'?'sun':'moon',19));
+  $('theme-toggle').title=workspaceTheme==='dark'?'Light theme':'Dark theme';
+  $('theme-toggle').setAttribute('aria-label','Switch to '+(workspaceTheme==='dark'?'light':'dark')+' theme');
+}
+$('theme-toggle').onclick=()=>{workspaceTheme=workspaceTheme==='dark'?'light':'dark';applyWorkspaceTheme();try{localStorage.setItem('jarvis-theme',workspaceTheme);}catch{}};
+applyWorkspaceTheme();syncWorkspace();
+window.addEventListener('resize',()=>{if(!matchMedia('(max-width:760px)').matches)setWorkspaceMenu(false);syncWorkspace();});
+
+// Build navigation from the actual tabs. Quick find never executes model tools,
+// reads the user's records or opens a second modal over an approval.
+function installQuickFind(){
+  const button=node('button',undefined,'quiet');
+  button.id='quick-find';
+  button.setAttribute('aria-label','Quick find');
+  button.setAttribute('aria-keyshortcuts','Control+k Meta+k');
+  button.append(uiIcon('search',16),node('span','Quick find'),node('kbd','Ctrl K'));
+  $('theme-toggle').before(button);
+  const dialog=node('dialog');
+  dialog.id='quick-dialog';
+  dialog.setAttribute('aria-label','Quick find');
+  const field=node('div',undefined,'quick-field');
+  const input=node('input');
+  input.type='text';
+  input.autocomplete='off';
+  input.placeholder='Find a page or setting…';
+  input.setAttribute('aria-label','Find a page or setting');
+  input.setAttribute('role','combobox');
+  input.setAttribute('aria-autocomplete','list');
+  input.setAttribute('aria-controls','quick-options');
+  input.setAttribute('aria-expanded','true');
+  const close=iconButton('Close quick find','close',()=>dialog.close());
+  field.append(uiIcon('search',20),input,close);
+  const options=node('div');
+  options.id='quick-options';
+  options.setAttribute('role','listbox');
+  options.setAttribute('aria-label','Destinations');
+  const status=node('div',undefined,'muted');
+  status.setAttribute('role','status');
+  dialog.append(field,options,status);
+  document.body.append(dialog);
+  const aliases={
+    organizer:'sort files inbox ingestion',instagram:'contacts senders',images:'ocr',
+    review:'proposals suggestions',accounts:'aliases identities',audit:'history',
+    models:'qwen inference unload',tokens:'tps context speed limits',
+    recovery:'backups restore',learning:'training adapters examples feedback',
+    runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
+    agents:'worker1 coding delegate team peer review parallel worker second pc laptop',
+    phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads',
+    guide:'guide tips troubleshoot',mira:'mira call voice companion microphone speak',
+  };
+  const all=[];
+  for(const [view,nav] of workspaceButtons){
+    const title=nav.textContent;
+    all.push({view,title,group:'',run:()=>selectWorkspace(view)});
+    if(view==='home'){
+      all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
+      all.push({view:'agents',id:'agents',title:'Agents',group:'Settings · Runtime',run:()=>$('open-agents').click()});
+      all.push({view:'voice',id:'mira',title:'Call Mira',group:'Help',run:()=>openMiraGuide()});
+    }
+    for(const [id,tab] of workspaceSections[view]?.buttons||[]){
+      all.push({view,id,title:tab.textContent,group:title,run:()=>selectWorkspaceSection(view,id)});
+    }
+  }
+  let selected=0,matches=[];
+  function highlight(index){
+    const total=matches.length;
+    if(!total)return;
+    options.children[selected]?.setAttribute('aria-selected','false');
+    selected=(index+total)%total;
+    const row=options.children[selected];
+    row.setAttribute('aria-selected','true');
+    input.setAttribute('aria-activedescendant',row.id);
+    row.scrollIntoView({block:'nearest'});
+  }
+  function choose(item){
+    if(!item||state.busy)return;
+    dialog.close();
+    item.run();
+  }
+  function filter(){
+    const words=input.value.trim().toLowerCase().split(/\s+/);
+    matches=all.filter(item=>{
+      const label=[item.title,item.group,aliases[item.id||item.view]].join(' ').toLowerCase();
+      return words.every(word=>label.includes(word));
+    });
+    options.replaceChildren();
+    input.removeAttribute('aria-activedescendant');
+    matches.forEach((item,i)=>{
+      const row=node('div');
+      row.setAttribute('role','option');
+      row.setAttribute('aria-selected','false');
+      row.id='quick-option-'+i;
+      row.append(uiIcon(item.view),node('span',item.title),node('small',item.group));
+      row.onclick=()=>choose(item);
+      options.append(row);
+    });
+    status.textContent=matches.length?'↑ ↓ to navigate · Enter to open · Esc to close':'No matching pages. Try “Tokens” or “Inbox”.';
+    highlight(0);
+  }
+  function open(){
+    if($('shell').hidden||state.busy||document.querySelector('dialog:modal'))return;
+    setWorkspaceMenu(false);
+    input.value='';
+    dialog.showModal();
+    filter();
+    input.focus();
+  }
+  button.onclick=open;
+  input.oninput=filter;
+  input.onkeydown=event=>{
+    if(event.isComposing)return;
+    if(event.key==='ArrowDown')highlight(selected+1);
+    else if(event.key==='ArrowUp')highlight(selected-1);
+    else if(event.key==='Enter')choose(matches[selected]);
+    else return;
+    event.preventDefault();
+  };
+  document.addEventListener('keydown',event=>{
+    if(!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=='k'||event.altKey||$('shell').hidden)return;
+    event.preventDefault();
+    if(dialog.open)dialog.close();
+    else if(!event.repeat){
+      if($('getting-started').open)$('getting-started').close();
+      open();
+    }
+  });
+}
+let openMiraGuide;
+installQuickFind();
+
+// Help follows the same navigation rules as Quick find. Opening a topic never
+// starts a scan, changes a setting, submits a message or approves an action.
+function installGettingStarted(){
+  const button=workspaceAction('',open);
+  button.id='help-button';
+  button.title='Getting started (?)';
+  button.setAttribute('aria-label','Help');
+  button.setAttribute('aria-keyshortcuts','?');
+  button.setAttribute('aria-haspopup','dialog');
+  button.hidden=state.busy;
+  const symbol=node('span','?');
+  symbol.setAttribute('aria-hidden','true');
+  button.append(symbol,node('span','Help'));
+  $('theme-toggle').before(button);
+
+  const dialog=node('dialog');
+  dialog.id='getting-started';
+  dialog.setAttribute('aria-labelledby','guide-title');
+  const header=node('div',undefined,'guide-header');
+  const title=node('h2','Getting started');
+  title.id='guide-title';
+  const close=iconButton('Close help','close',()=>dialog.close());
+  header.append(title,close);
+  const topics=node('div',undefined,'guide-topics');
+  const find=workspaceAction('Find a page',()=>{dialog.close();$('quick-find').click();});
+  find.className='text-action';
+  find.prepend(uiIcon('search',16));
+  find.append(node('kbd','Ctrl K'));
+  const footer=node('div',undefined,'guide-footer');
+  footer.append(find,node('span','Esc to close','muted'));
+  dialog.append(header,topics,footer);
+  document.body.append(dialog);
+
+  function link(label,view,id){
+    return workspaceAction(label,()=>{
+      dialog.close();
+      if(id)selectWorkspaceSection(view,id);
+      else selectWorkspace(view);
+    });
+  }
+  function topic(icon,label,description,...actions){
+    const section=node('details');
+    section.name='jarvis-guide';
+    const summary=node('summary');
+    summary.append(uiIcon(icon),node('span',label),uiIcon('next',16));
+    const body=node('div',undefined,'guide-body');
+    body.append(typeof description==='string'?node('p',description):description);
+    if(actions.length){
+      const links=node('div',undefined,'guide-links');
+      links.append(...actions);
+      body.append(links);
+    }
+    section.append(summary,body);
+    topics.append(section);
+    return section;
+  }
+
+  const example='What do you remember about me? Show the sources for each fact.';
+  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen loads on send. Use Load to prepare it early or Unload to release memory. It can stay ready for up to 30 idle minutes.');
+  const sample=node('span','“'+example+'”','guide-example');
+  chat.append(sample);
+  const start=workspaceAction('',()=>{
+    dialog.close();
+    if(!selectWorkspace('chat',{focus:false}))return;
+    const prompt=$('prompt');
+    if(!sample.hidden&&!prompt.value&&!state.transcriptLoading){
+      prompt.value=example;
+      prompt.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    prompt.focus();
+  });
+  start.className='primary';
+  const first=topic('chat','Start a chat',chat,start);
+  topic('settings','Choose a model and token limits',
+    'Set your default in Models. In Tokens, choose Qwen 4 or the shared default. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
+    link('Model settings','settings','models'),link('Adjust tokens','settings','tokens'));
+  const inbox=node('code');
+  const imports=node('p','Drop exports or documents into ');
+  imports.append(inbox,'. Check Imports for progress or choose Scan inbox now. Search finds indexed text. The organizer lets you preview file moves and undo them later.');
+  topic('inbox','Import, organize and search files',imports,
+    link('Check imports','library','imports'),link('Organize inbox','library','organizer'),link('Search library','library','search'));
+  topic('lock','Review tool requests',
+    'Ask for an action in Chat. When an approval appears, check the tool, file path and arguments. Select Allow this action only if they match your request. Otherwise select Deny. Activity shows the outcome.',
+    link('Available tools','settings','tools'),link('View tool audit','activity','audit'));
+  topic('memory','Save memories and train a model',
+    'Confirm your sender names in Accounts. Review suggested facts before keeping them across chats. For training, open Learning, choose the model and inspect each example before approving a dataset. Importing files alone does not train a model.',
+    link('Check accounts','memory','accounts'),link('Review facts','memory','review'),link('Open Learning','learning'));
+  const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
+  topic('agents','Use agents for coding or a second opinion',
+    'Choose a device to send a separate task. For a second opinion, choose Review a draft and tick Include in task. That device will see your task and the laptop’s draft. Parallel answers lets each device start independently. Check the recipients next to Run task.',
+    agentsLink,link('Check devices','settings','runtime'));
+  topic('projects','Continue a project',
+    'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',
+    link('Open projects','projects'));
+  topic('phone','Run a task on iPhone',
+    'First get a reply inside OnDevice. Go back to Studio home → Local API Server → Start. Keep the phone unlocked. In JARVIS, choose Private network or USB and select Check server. Compare the full TLS public-key pin in OnDevice → Connection → OpenAI before entering the phone key. Test a sample. Authorize for one hour to use the phone in Agents. Private Wi-Fi supports manual tests only.',
+    link('Open iPhone settings','settings','phone'));
+  const miraTopic=topic('voice','Call Mira',
+    'Open Mira — Local Companion from the desktop. In Call settings, check the conversation model, voice and JARVIS inbox access. Choose Use the JARVIS model if offered. Select Call Mira and allow microphone access to speak. Hang up ends the call.',
+    workspaceAction('Launch companion',()=>{dialog.close(); if(selectWorkspace('home')) launchMira();}));
+  openMiraGuide=()=>{
+    open();
+    if(!dialog.open)return;
+    miraTopic.open=true;
+    miraTopic.querySelector('summary').focus();
+  };
+  topic('activity','Troubleshoot and back up',
+    'If replies stall, stop the turn. Check Runtime for available memory and unload unused models. Check background jobs for indexing progress. Use Recovery to back up JARVIS and keep your original exports separately.',
+    link('Check runtime','settings','runtime'),link('View jobs','activity','jobs'),link('Backup options','settings','recovery'));
+
+  function open(){
+    if($('shell').hidden||state.busy||state.approval||document.querySelector('dialog:modal'))return;
+    setWorkspaceMenu(false);
+    sample.hidden=!!$('prompt').value||state.transcriptLoading;
+    start.textContent=!sample.hidden?'Put example in chat':$('prompt').value?'Return to draft':'Go to chat';
+    inbox.textContent=state.inbox||$('inbox-path').textContent||'the folder shown in Imports';
+    first.open=true;
+    dialog.showModal();
+    topics.scrollTop=0;
+    close.focus();
+  }
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='?'||event.ctrlKey||event.metaKey||event.altKey||event.repeat||event.isComposing||event.defaultPrevented)return;
+    if(event.target.isContentEditable||event.target.closest('input,select,textarea,[role="textbox"]'))return;
+    if(dialog.open)dialog.close();
+    else open();
+  });
+}
+installGettingStarted();

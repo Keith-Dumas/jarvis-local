@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import sqlite3
+from contextlib import nullcontext
+from time import monotonic
+from typing import Any
+
+from .database import Database
+from .knowledge import conversation_attribution, filters_sql, lexical, named_selection, neighbors
+from .ollama import OllamaClient, OllamaError
+from .search_query import SearchLimit
+from .semantic import search as semantic_search
+
+
+def cosine_similarity(left: list[float], right: list[float]) -> float:
+    if len(left) != len(right) or not left:
+        return -1.0
+    dot = sum(a * b for a, b in zip(left, right))
+    norm_left = math.sqrt(sum(a * a for a in left))
+    norm_right = math.sqrt(sum(b * b for b in right))
+    if not norm_left or not norm_right:
+        return -1.0
+    return dot / (norm_left * norm_right)
+
+
+TEXT_SECONDS = 1.25
+SEMANTIC_SECONDS = 2.0
+CONTEXT_SECONDS = 0.5
+
+
+class _SearchRead:
+    """One consistent read for ranking, identity and surrounding messages."""
+
+    def __init__(self, database, connection):
+        self._fts_query = database._fts_query
+        self.connection = connection
+        self.deadline = monotonic() + TEXT_SECONDS
+        connection.execute("PRAGMA busy_timeout=250")
+        connection.set_progress_handler(lambda: int(monotonic() >= self.deadline), 1000)
+        if not connection.in_transaction:
+            connection.execute("BEGIN")
+
+    def connect(self):
+        return nullcontext(self.connection)
+
+
+def _temporary(exc):
+    return (getattr(exc, "sqlite_errorcode", 0) & 255) in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_INTERRUPT,
+    )
+
+
+class Retriever:
+    def __init__(self, database: Database, ollama: OllamaClient, embed_model: str):
+        self.database = database
+        self.ollama = ollama
+        self.embed_model = embed_model
+
+    def search(
+        self, query: str, limit: int = 5, filters=None, include_context=True, semantic=True
+    ) -> list[dict[str, Any]]:
+        if (
+            not isinstance(query, str)
+            or len(query) > 4000
+            or type(limit) is not int
+            or not 1 <= limit <= 50
+        ):
+            raise ValueError("Invalid search query or limit")
+        filters_sql(filters)
+        try:
+            with self.database.connect() as connection:
+                read = _SearchRead(self.database, connection)
+                return self._search(read, query, limit, filters, include_context, semantic)
+        except sqlite3.OperationalError as exc:
+            if not _temporary(exc):
+                raise
+            raise SearchLimit() from exc
+
+    def _search(self, read, query, limit, filters, include_context, semantic):
+        candidates: dict[int, dict[str, Any]] = {}
+        matches = lexical(read, query, max(limit * 2, 8), filters)
+        fallback = False
+        if not matches and filters and filters.get("project_id"):
+            matches = lexical(read, "", max(limit * 2, 8), filters)
+            fallback = True
+        for rank, item in enumerate(matches):
+            result = dict(item)
+            result["score"] = 1.0 / (rank + 1)
+            result["match"] = "project_context" if fallback else "lexical"
+            candidates[int(item["id"])] = result
+
+        limited = any(item.get("search_limited") for item in matches)
+        read.deadline = monotonic() + SEMANTIC_SECONDS
+        try:
+            vector_items = (
+                semantic_search(
+                    read,
+                    self.ollama,
+                    self.embed_model,
+                    query,
+                    max(limit * 2, 8),
+                    filters,
+                    deadline=read.deadline,
+                )
+                if semantic and query.strip()
+                else []
+            )
+            for rank, item in enumerate(vector_items[: max(limit * 2, 8)]):
+                item_id = int(item["id"])
+                semantic_score = item["semantic_score"]
+                if not math.isfinite(semantic_score) or semantic_score < 0.35:
+                    continue
+                if item_id in candidates:
+                    candidates[item_id]["score"] += max(0.0, semantic_score)
+                    candidates[item_id]["match"] = "hybrid"
+                else:
+                    result = {key: value for key, value in item.items() if key != "embedding"}
+                    result["score"] = max(0.0, semantic_score)
+                    result["match"] = "semantic"
+                    candidates[item_id] = result
+        except (OllamaError, IndexError):
+            pass
+        except (SearchLimit, sqlite3.OperationalError) as exc:
+            if isinstance(exc, sqlite3.OperationalError) and not _temporary(exc):
+                raise
+            if not candidates:
+                raise
+            limited = True
+
+        read.deadline = monotonic() + CONTEXT_SECONDS
+        ranked = sorted(candidates.values(), key=lambda item: item["score"], reverse=True)
+        ranked = named_selection(ranked, query)
+        results = self._sources(ranked[:limit])
+        conversations = {}
+        for item in results:
+            if limited:
+                item["search_limited"] = True
+            item["author_is_self"] = bool(item.get("author_is_self"))
+            if item.get("kind") == "message" and item.get("thread_id"):
+                key = (item["platform"], item["thread_id"])
+                if key not in conversations:
+                    conversations[key] = conversation_attribution(
+                        read, *key, project_id=(filters or {}).get("project_id")
+                    )
+                item["conversation"] = conversations[key]
+        if include_context:
+            for item in results:
+                item["context"] = (
+                    neighbors(
+                        read,
+                        item["record_id"],
+                        project_id=(filters or {}).get("project_id"),
+                    )
+                    if item.get("record_id")
+                    else []
+                )
+        return results
+
+    @staticmethod
+    def _sources(items):
+        for item in items:
+            identity = f"{item['path']}:{item.get('sha256', '')}:{item['ordinal']}:{item['text']}"
+            item["source_id"] = "K" + hashlib.sha256(identity.encode()).hexdigest()[:16]
+            item["line_basis"] = (
+                "normalized imported record (includes attribution header)"
+                if item.get("record_id")
+                else "extracted PDF text"
+                if item.get("mime_type") == "application/pdf"
+                else "source text"
+            )
+        return items

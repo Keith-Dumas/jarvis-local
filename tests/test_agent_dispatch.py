@@ -1,0 +1,261 @@
+"""Synthetic agent tasks. No SSH, phone, model, or user data is accessed."""
+
+import json
+import threading
+import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import test_release
+
+from jarvis import agent_nodes, agent_requests, agents
+
+PROPOSAL = r""" {
+  "\u0072equest" : {
+    "arguments": {"path":"only-for-review.txt"},
+    "name": "read_file"
+  }
+} """
+
+
+class DispatchTests(test_release.Fixture):
+    def setUp(self):
+        super().setUp()
+        app = SimpleNamespace(
+            agent=self.agent,
+            token="browser-token",
+            companion_token="companion-token",
+            agent_token="client-token",
+            active=False,
+            loading=False,
+            learning=Mock(),
+            lock=threading.Lock(),
+            executor=Mock(),
+        )
+        self.team = agents.Team(app)
+        self.addCleanup(self.team.stop)
+        self.registry = self.team.registry
+        self.registry.root.mkdir(mode=0o700)
+        self.add_peer("cedar")
+        self.add_peer("spruce")
+        self.replies = {"cedar": "Peer answer", "spruce": "Second answer"}
+        self.local = ["Draft", "Combined"]
+        self.sent = []
+        self.prompts = []
+        self.exchange = self.enterContext(
+            patch.object(agent_nodes, "exchange", side_effect=self.respond)
+        )
+        self.phone = self.enterContext(
+            patch.object(
+                agents.phone_agent,
+                "describe",
+                return_value=dict(id="iphone", kind="phone", enabled=True, online=True, busy=False),
+            )
+        )
+        self.phone_ask = self.enterContext(
+            patch.object(agents.phone_agent, "ask", return_value=dict(answer="Mobile answer"))
+        )
+        self.enterContext(patch.object(agents, "coordinator", self.coordinator))
+        for owner, field in [
+            (agents.qwen4, "assets"),
+            (agents.coder, "assets"),
+            (agents.coder, "download_status"),
+            (self.tools, "execute"),
+        ]:
+            self.enterContext(patch.object(owner, field, side_effect=AssertionError))
+
+    def add_peer(self, name):
+        (self.registry.root / f"{name}.key").touch(mode=0o600)
+        agent_nodes.save(
+            self.registry.root,
+            dict(
+                id=name,
+                label=name,
+                target="fixture@192.168.0.1",
+                enabled=True,
+                profile="nine",
+                expires=int(time.time()) + 300,
+            ),
+        )
+
+    def respond(self, root, item, request, cancel, timeout):
+        name = item["id"]
+        self.sent.append((name, request["type"]))
+        if request["type"] == "health":
+            return (
+                dict(
+                    version=1,
+                    profile="nine",
+                    model=agent_nodes.PROFILES["nine"],
+                    capabilities=["review"],
+                    expires=item["expires"],
+                ),
+                0,
+                0,
+            )
+        return dict(answer=self.replies[name]), 0, 0
+
+    @contextmanager
+    def coordinator(self, app, job, cancel):
+        def ask(prompt):
+            self.prompts.append(prompt)
+            if len(self.prompts) == 2:
+                self.during_synthesis = self.team.get(job)
+            return dict(answer=self.local[len(self.prompts) - 1])
+
+        yield ask
+
+    def task(self, mode="delegate", peers=("cedar",), tools=False, client=False):
+        job = self.team.start("Synthetic task", mode, list(peers), tools, client=client)
+        # Dispatch after start releases the job lock, as the real executor does.
+        fn, *args = self.team.app.executor.submit.call_args.args
+        fn(*args)
+        return self.team.get(job["id"], client)
+
+    def test_waiter_wakes_on_completion_and_is_scoped(self):
+        job = self.team.start("Example", "delegate", ["cedar"], client=True)
+        key = job["id"]
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.team.wait(key)
+        results = []
+        thread = threading.Thread(target=lambda: results.append(self.team.wait(key, True)))
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline and True not in self.team.waiting:
+            time.sleep(0.001)
+        self.assertIn(True, self.team.waiting)
+        self.assertEqual(self.team.wait(key, True)["status"], "running")
+        fn, *args = self.team.app.executor.submit.call_args.args
+        fn(*args)
+        thread.join(0.6)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0]["status"], "done")
+        self.assertFalse(self.team.waiting)
+        self.assertNotIn("_finished", results[0])
+
+    def test_rejected_submit_does_not_leave_team_permanently_busy(self):
+        self.team.app.executor.submit.side_effect = RuntimeError("executor shutdown")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.team.start("Example", "delegate", ["cedar"])
+        self.assertIsNone(self.team.running)
+        self.team.app.executor.submit.side_effect = None
+        self.assertEqual(self.task()["status"], "done")
+
+    def test_worker_counts_are_bounded(self):
+        self.registry.describe(["cedar"])
+        for generated, inputs, expected in [
+            (12, 123, True),
+            (1025, 8193, False),
+            (True, False, False),
+            (-1, 0, False),
+        ]:
+            self.exchange.side_effect = None
+            self.exchange.return_value = (
+                dict(answer="OK", tokens=generated, prompt_tokens=inputs),
+                1,
+                2,
+            )
+            row = self.registry.ask("cedar", "Example", threading.Event())
+            self.assertEqual(row.get("generated_tokens"), generated if expected else None)
+            self.assertEqual(row.get("prompt_tokens"), inputs if expected else None)
+
+    def test_laptop_and_selected_pc_never_probe_unselected_devices(self):
+        self.assertEqual(self.task("solo", ())["answer"], "Draft")
+        self.exchange.assert_not_called()
+        self.assertEqual(self.task(client=True)["answer"], "Peer answer")
+        self.assertEqual(self.sent, [("cedar", "health"), ("cedar", "ask")])
+        self.phone.assert_not_called()
+        self.phone_ask.assert_not_called()
+
+    def test_phone_does_not_touch_ssh_roster_and_busy_phone_fails_closed(self):
+        with patch.object(self.registry, "describe", side_effect=AssertionError):
+            self.phone.return_value["busy"] = True
+            with self.assertRaises(ValueError):
+                self.task(peers=["iphone"])
+            self.phone_ask.assert_not_called()
+            self.phone.return_value["busy"] = False
+            self.assertEqual(self.task(peers=["iphone"])["answer"], "Mobile answer")
+        self.exchange.assert_not_called()
+
+    def test_unselectable_ids_cannot_bypass_registration_cap_or_pause(self):
+        for i in range(agent_nodes.MAX_WORKERS - 1):
+            self.add_peer(f"zulu{i}")
+        self.registry.configure("cedar", False)
+        for peer in ("cedar", "local", "missing", f"zulu{agent_nodes.MAX_WORKERS - 2}"):
+            with self.subTest(peer=peer), self.assertRaises(ValueError):
+                self.task(peers=[peer])
+        self.exchange.assert_not_called()
+        self.phone.assert_not_called()
+
+    def test_proposal_reaches_browser_only_after_synthesis(self):
+        self.replies["cedar"] = PROPOSAL
+        result = self.task("parallel", ["cedar", "spruce"], tools=True)
+        self.assertEqual(result["answer"], "Combined")
+        self.assertIn("Second answer", self.prompts[1])
+        self.assertNotIn("only-for-review", self.prompts[1])
+        self.assertNotIn("only-for-review", json.dumps(self.during_synthesis))
+        self.assertEqual(self.during_synthesis["requests"], [])
+        self.assertNotIn("only-for-review", json.dumps(result["results"]))
+        (ticket,) = result["requests"]
+        self.assertEqual(ticket["status"], "pending")
+        self.assertEqual(ticket["arguments"], {"path": "only-for-review.txt"})
+        self.assertEqual(self.team.decision(result["id"], ticket["id"], False)["status"], "denied")
+
+    def test_delegate_never_passes_proposals_off_as_answers(self):
+        self.replies["cedar"] = PROPOSAL
+        for client in (True, False):
+            result = self.task(client=client)
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["requests"], [])
+            self.assertNotIn("only-for-review", json.dumps(result))
+        result = self.task(tools=True)
+        self.assertEqual(result["status"], "done")
+        self.assertFalse(result["answer"])
+        self.assertEqual(len(result["requests"]), 1)
+        self.assertNotIn("only-for-review", json.dumps(result["results"]))
+
+    def test_embedded_or_invalid_proposals_never_become_candidates(self):
+        for text in (
+            '{"answer":"hello",' + PROPOSAL.split("{", 1)[1],
+            '{"request":null,' + PROPOSAL.split("{", 1)[1],
+            '{"nested":' + PROPOSAL + "}",
+            "[" + PROPOSAL + "]",
+            "See this example\n" + PROPOSAL,
+            "~~~json\n" + PROPOSAL + "\n~~~",
+            PROPOSAL + " trailing",
+            PROPOSAL.rstrip()[:-1],
+            PROPOSAL.replace("read_file", "delete_file"),
+            '{"request":null}',
+        ):
+            with self.subTest(text=text):
+                self.replies["cedar"] = text
+                self.prompts.clear()
+                result = self.task("review", tools=True)
+                self.assertEqual(result["answer"], "Draft")
+                self.assertEqual(result["requests"], [])
+                self.assertNotIn("only-for-review", json.dumps(result))
+                self.assertEqual(self.prompts, ["Synthetic task"])
+        self.assertNotIn("only-for-review", json.dumps(self.db.recent_audit()))
+
+    def test_coordinator_cannot_use_review_or_synthesis_to_propose_actions(self):
+        self.local = [PROPOSAL]
+        self.assertEqual(self.task("review", tools=True)["status"], "error")
+        self.assertEqual(self.sent, [("cedar", "health")])
+        self.prompts.clear()
+        self.local = ["Draft", PROPOSAL]
+        result = self.task("parallel", tools=True)
+        self.assertEqual(result["answer"], "Draft")
+        self.assertEqual(result["requests"], [])
+        self.assertNotIn("only-for-review", json.dumps(result))
+
+    def test_ordinary_json_and_discussion_remain_eligible(self):
+        for reply in (
+            '{"answer":"request received"}',
+            "Check the request body.",
+            "if (a) { b(); }",
+        ):
+            self.assertIsNone(agent_requests.parse_proposal(reply))
+            self.replies["cedar"] = reply
+            self.assertEqual(self.task()["answer"], reply)

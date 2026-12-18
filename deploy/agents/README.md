@@ -1,0 +1,250 @@
+# Add or retire an independent JARVIS worker
+
+The laptop stays in charge. In **Settings → Runtime → Agents**, choose **Laptop only**
+for everyday use. A registered PC can answer a selected prompt or review a laptop
+draft. Keep workspace actions off during setup. No library, inbox, model server port,
+shared GPU pool, or RPC tunnel is needed.
+
+The scripts here prepare files offline. They never connect, run
+models, edit SSH settings or start services.
+
+Use the existing **`cpu`** profile for the first trial. It selects Qwen3.5 9B Q4
+(`nine.gguf`), zero GPU layers, six inference threads, one 8,192-token slot and a
+1,536-token reply ceiling. Its advertised roles are review and reasoning. The
+bundle caps CPU time at three cores, sets memory high at 11 GiB and hard-limits
+memory to 14 GiB with service swap disabled. A quota limits CPU time, while the
+server will still request six threads. Leave the legacy `dell` and `coder` profiles
+alone. Both select the old 30B weights.
+
+## 1. Confirm the machine and check resources
+
+- Agree on a private IPv4 address, non-admin Linux account, dates and authorized
+  tasks. Use one dedicated account per worker, with a separate ordinary maintenance
+  login that you can verify. Do not reuse a login key as the worker key.
+- Compare the host's Ed25519 fingerprint at its physical console
+  (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) with the laptop's SSH
+  prompt for **that exact IP**. Trust it only after a match. Keep strict host key
+  checking on afterwards. Stop on a mismatch. No address guessing or discovery scan.
+- Verify both clocks in UTC. Keep a maintenance session open through any key edit.
+  Confirm a second normal login works. Use an existing OpenSSH configuration
+  supporting `restrict`, forced commands and UTC `expiry-time`. Pause for approval
+  if administrative setup is needed. Never weaken the server configuration.
+- Copy just `preflight.py` to the trusted PC. Run `python3 -I preflight.py` there
+  as the worker user. It reads CPU flags shared by all listed processors, available
+  threads, host RAM, free space near the install location, and PCI display drivers.
+  Exit 1 means review the warnings. The 12 GiB RAM and storage margins are initial
+  estimates. Check any tighter cgroup limits, disk quota and separate build space.
+  A listed display driver says nothing about measured inference acceleration.
+
+## 2. Stage on the laptop
+
+Run Bash blocks in order in a private shell for each host. Stop on any error.
+Choose a different lowercase ID for each worker, up to eight registered PCs.
+The registry path below is the default. Use the active JARVIS data directory if
+customized. Check the agent list for duplicate targets before creating a key.
+
+```bash
+set -euo pipefail
+umask 077
+# Run from the project root.
+peer=worker1
+read -rp 'Verified user@private-IPv4: ' target
+read -rp 'Agreed end in UTC (YYYY-MM-DDTHH:MM:SSZ): ' until_utc
+registry="$HOME/.local/share/jarvis/agents.d"
+mkdir -p -m 700 "$registry"
+[[ -O "$registry" && ! -L "$registry" && $(stat -c %a "$registry") == 700 ]]
+for part in json key; do
+  [[ ! -e "$registry/$peer.$part" && ! -L "$registry/$peer.$part" ]]
+done
+stage=$(mktemp -d "$HOME/.local/share/jarvis-worker.XXXXXXXX")
+printf 'Keep this private staging directory for retirement: %s\n' "$stage"
+ssh-keygen -q -t ed25519 -N '' -C "jarvis-$peer" -f "$stage/$peer.key"
+python3 -I deploy/agents/prepare.py --id "$peer" --target "$target" \
+  --until "$until_utc" --public-key "$stage/$peer.key.pub" --out "$stage/kit"
+ssh-keygen -lf "$stage/$peer.key.pub"
+sha256sum "$stage/kit/worker/SHA256SUMS"
+```
+
+The unattended key stays private on the laptop. Compare its fingerprint against
+`kit/deployment.manifest.json`. Send **only `kit/worker/`** over the verified
+maintenance connection to a fresh, private worker folder. Keep the prepared
+`$peer.json`, key, and manifest on the laptop. Only the registration belongs in
+`agents.d` alongside its dedicated private key. Never copy the entire kit there.
+
+Record the host fingerprint, actual staging paths, installed hashes, backups,
+expiration and unit state in the private manifest as you complete each step.
+Change `planned` to `installed` only after verification. Remove any unused
+entries. Record only changes made for this worker. Reuse an existing deployment
+after checking identity and hashes. A rerun against an existing path stops safely.
+
+## 3. Install privately on the worker
+
+Check the transferred `SHA256SUMS` digest against the laptop, then check the
+payload. Use a CPU-only, Linux-compatible `llama-server` matching this worker's
+flags. The old RPC build script produces a different executable. Never reuse the
+CUDA binary from a different host. For a local build, use the previously verified llama.cpp
+b12977 source on the worker, confirming archive SHA-256
+`1c4ba891dd2411e1f09cf1b3c914439a272a0aaffd13f7314a1e1aea1b1e2f8d` before
+unpacking. With existing build tools and a fresh build directory, run from the
+source directory.
+
+```bash
+cmake -S . -B build-worker -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_RPC=OFF -DGGML_CUDA=OFF -DGGML_BACKEND_DL=OFF -DBUILD_SHARED_LIBS=OFF \
+  -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_OPENSSL=OFF
+cmake --build build-worker --target llama-server --parallel 2
+build-worker/bin/llama-server --version
+```
+
+Copy the agreed 9B GGUF from a trusted, complete source. Compare both the model
+and runtime against known-good SHA-256 values before starting. Keep runtime
+dependencies local to the machine. Use absolute paths below. If the unit, an
+override or the installation directory already exists, inventory and back it up
+privately first. Do not overwrite a deployment. Do not mount Windows drives.
+
+```bash
+set -euo pipefail
+umask 077
+read -rp 'Absolute path to the transferred worker directory: ' kit
+read -rp 'Absolute path to the verified CPU llama-server: ' binary
+read -rp 'Absolute path to the verified nine.gguf: ' model
+(cd "$kit" && sha256sum SHA256SUMS && sha256sum -c SHA256SUMS)
+root="$HOME/.local/share/jarvis-agent"
+units="$HOME/.config/systemd/user"
+unit=jarvis-agent.service
+mkdir -p "$HOME/.local/share" "$units"
+for path in "$root" "$units/$unit" "$units/$unit.d"; do
+  [[ ! -e "$path" && ! -L "$path" ]]
+done
+mkdir -m 700 "$root" "$units/$unit.d"
+mkdir -m 700 "$root"/{run,runtime,models}
+install -m 600 "$kit/worker.py" "$kit/profile" "$root/"
+install -m 700 "$binary" "$root/runtime/llama-server"
+install -m 600 "$model" "$root/models/nine.gguf"
+install -m 600 "$kit/$unit" "$units/$unit"
+install -m 600 "$kit/limits.conf" "$units/$unit.d/"
+sha256sum "$root/runtime/llama-server" "$root/models/nine.gguf"
+systemctl --user daemon-reload
+systemctl --user start "$unit"
+systemctl --user show "$unit" -p ActiveState -p MemoryCurrent -p CPUQuotaPerSecUSec
+```
+
+After the model loads, run the local bridge check. Expect protocol 1, `cpu`,
+Qwen3.5 9B Q4 CPU and the agreed epoch. Check for a private Unix socket and
+no new TCP listener. If sandbox setup fails, inspect user-unit status and
+dependencies. Keep protections intact. Do not enable old RPC or tunneling.
+
+```bash
+test -S "$root/run/model.sock"
+printf '%s\n' '{"type":"health"}' | /usr/bin/python3 -I "$root/worker.py" request
+ss -ltnp
+```
+
+## 4. Authorize one key and verify
+
+On the worker, use an existing, owner-only, ordinary `authorized_keys` file. Stop
+if it is managed centrally, linked, missing, lacks its final newline or has
+unusual ACLs. For a new account arrange ordinary maintenance access separately.
+Permit no concurrent edits. Back up the **current** file, build a candidate,
+and check it before replacing the file. The check accepts a single exact line
+with no other changes. Inspect the forced command and deadline yourself too.
+
+```bash
+auth="$HOME/.ssh/authorized_keys"
+[[ -f "$auth" && -O "$auth" && ! -L "$auth" && $(stat -c %h "$auth") == 1 ]]
+edit=$(mktemp -d "$HOME/.ssh/jarvis-edit.XXXXXXXX")
+cp -p "$auth" "$edit/before"
+cat "$edit/before" "$kit/authorized_key" > "$edit/after"
+python3 -I "$kit/check_key.py" "$edit/before" "$edit/after" "$kit/authorized_key"
+cmp "$edit/before" "$auth"
+mv -T "$edit/after" "$auth"
+```
+
+Test normal access from a second maintenance login. On the laptop, move the key
+and install the **paused** registration last. Confirm the key is still restricted
+by checking a health request with a harmless, ignored remote command. Only the
+health JSON should return. If a shell marker appears, immediately revoke the key
+using section 5. Do not enable the worker.
+
+```bash
+mv -n "$stage/$peer.key" "$registry/$peer.key"
+[[ ! -e "$stage/$peer.key" ]]
+cp -n "$stage/kit/$peer.json" "$registry/$peer.json"
+cmp "$stage/kit/$peer.json" "$registry/$peer.json"
+worker_ssh=(ssh -F /dev/null -T -oBatchMode=yes -oStrictHostKeyChecking=yes
+  -oUpdateHostKeys=no -oConnectTimeout=4 -oIdentitiesOnly=yes -oIdentityAgent=none
+  -oClearAllForwardings=yes -oForwardAgent=no -i "$registry/$peer.key" "$target")
+printf '%s\n' '{"type":"health"}' | "${worker_ssh[@]}" 'echo UNRESTRICTED'
+```
+
+After a successful test use **Settings → Runtime → Agents → Enable**. Check the
+model, roles, expiry and **Ready** status. In **One remote agent** mode send only
+a synthetic prompt. Repeat with **Laptop only**, recording accuracy, wall time,
+token rate and worker memory. Test disconnect, reconnect and disable with no
+private tasks. Verify that a cancelled task has actually stopped before retrying.
+Enable startup at user login with `systemctl --user enable jarvis-agent.service`
+only for the agreed period. No lingering changes are required. Without an active
+user manager, this login-based service may stop after logout.
+
+## 5. Pause, revoke and retire
+
+1. **Disable** the PC in Agents. Finish or cancel outstanding work from its
+   submitting client. Check for a remaining job before proceeding. Disabling
+   scheduling cannot recall text already sent or terminate a remote process.
+2. Keep the ordinary maintenance login open. Check its normal access again.
+   Back up the latest authorization file and remove **only** the exact worker
+   line from a candidate on the worker. Use the same `auth`, `kit`, `units` and
+   `unit` variables as above. Keep editing exclusive. If an older worker lacks
+   a staged line, first match the dedicated public key fingerprint against its
+   current forced authorization. Preserve the exact matched line privately.
+   Stop on uncertainty or multiple matches.
+
+```bash
+[[ -f "$auth" && -O "$auth" && ! -L "$auth" && $(stat -c %h "$auth") == 1 ]]
+edit=$(mktemp -d "$HOME/.ssh/jarvis-revoke.XXXXXXXX")
+cp -p "$auth" "$edit/before"
+cp "$edit/before" "$edit/after"
+# Delete only the identified authorization from this temporary copy.
+nano "$edit/after"
+python3 -I "$kit/check_key.py" "$edit/after" "$edit/before" "$kit/authorized_key"
+cmp "$edit/before" "$auth"
+mv -T "$edit/after" "$auth"
+systemctl --user disable --now "$unit"
+systemctl --user show "$unit" -p ActiveState -p MainPID
+```
+
+3. Confirm inactive, PID zero, no model process for the worker and no socket.
+   Repeat the laptop health check above with the exact dedicated key. Require
+   **authentication denied** and a successful ordinary login to the same host.
+   An offline machine, timeout or JSON error cannot prove revocation. Existing
+   SSH sessions may outlive a key edit. Confirm they drained. Leave RPC and the
+   laptop tunnel inactive and disabled or absent.
+4. On the laptop move only `$registry/$peer.json` and `$registry/$peer.key`
+   out of the registry into a fresh private archive under `$stage`. Keep the
+   private key mode 0600. On the worker archive only the manifest's unit and
+   drop-in after comparing hashes, then run `systemctl --user daemon-reload`.
+   Retain weights, private backups, normal login keys, other workers and all
+   personal files. Mark the manifest retired. A second run should verify the
+   already-absent entries and skip moves. Never restore a whole authorization
+   file from backup.
+5. Refresh Agents. The retired ID should disappear. Check a laptop-only response
+   and any remaining peers. For rollback before expiry, re-add just the exact
+   reviewed line to the latest file, restore only the recorded unit and drop-in,
+   reload the manager, and repeat paused verification. Restoring a registration
+   needs the matching key and current consent. A changed host or expired grant
+   needs a fresh enrollment and key.
+
+**Expiry limits** — The registry and bridge reject expired tasks, the model
+supervisor checks its deadline about once per second, and OpenSSH checks the
+key's expiration at authentication. Clock drift matters. These controls leave
+files, keys and unit enablement in place. Existing sessions and already-sent
+data still need review. Complete manual retirement even after expiry.
+
+## Offline verification
+
+From the repository root run
+`PYTHONPATH=src:tests .venv/bin/python -m unittest test_agent_kit test_agent_status_perf`.
+These tests cover synthetic hardware and storage, a paused registration, multiple
+peers, protocol mismatch, timeout boundaries, disabled and removed identities,
+duplicate-key protection and preservation of unrelated lines. They do not
+exercise a live SSH daemon, systemd or worker inference.

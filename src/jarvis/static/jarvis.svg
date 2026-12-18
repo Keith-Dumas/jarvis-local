@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="JARVIS Local">
+  <defs>
+    <linearGradient id="surface" x2=".72" y2="1">
+      <stop stop-color="#719bff"/>
+      <stop offset=".54" stop-color="#4865ff"/>
+      <stop offset="1" stop-color="#5241db"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="118" height="118" rx="30" fill="url(#surface)" stroke="#889fff" stroke-width="2"/>
+  <path transform="translate(4 4) scale(5)" d="M4 8 12 3l8 5v8l-8 5-8-5v-4l8 5 4-2.5V9.8M8 10.5l4-2.4v5"
+        fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

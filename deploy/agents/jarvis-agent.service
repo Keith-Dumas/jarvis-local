@@ -1,0 +1,33 @@
+[Unit]
+Description=JARVIS temporary independent inference agent
+StartLimitIntervalSec=180
+StartLimitBurst=4
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/share/jarvis-agent/worker.py serve
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=12
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+BindReadOnlyPaths=%h/.local/share/jarvis-agent
+BindPaths=%h/.local/share/jarvis-agent/run
+InaccessiblePaths=-/run/user/%U
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+LockPersonality=yes
+LimitCORE=0
+CPUQuota=650%
+MemoryHigh=18G
+MemoryMax=20G
+MemorySwapMax=0
+TasksMax=160
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

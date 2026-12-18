@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify installed JARVIS model tiers on this laptop
+
+[Service]
+Type=exec
+WorkingDirectory=%h/Desktop/jarvis-local
+ExecStart=%h/Desktop/jarvis-local/.venv/bin/python %h/Desktop/jarvis-local/scripts/verify_installed_tiers.py --watch
+Restart=on-abnormal
+RestartSec=60
+UMask=0077
+
+[Install]
+WantedBy=default.target
