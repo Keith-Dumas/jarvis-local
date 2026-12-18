@@ -126,7 +126,12 @@ They use disposable credentials, an ephemeral loopback port and fake workers.
 
 ## Use the browser instead
 
-Open **Home → Use agents**. **Laptop only** keeps a task local. A shortcut
+Open **Agents** in the sidebar or choose **Home → Use agents**.
+**Manage PCs** opens **Settings → Computers** for the registered Linux
+workers. **iPhone setup** opens the separate phone controls. Agent clients
+cannot read or change the browser-only registration inventory.
+
+**Laptop only** keeps a task local. A shortcut
 selects one available machine without submitting your text. **Auto · pick one**
 starts local. Check devices you allow, choose the task type and goal, then
 read the recipient beside **Run task**. The form selects one device using

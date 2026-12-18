@@ -193,8 +193,12 @@ def verify(tmp, provider):
             status["ollama_error"] and Path(status["inbox"]) == home / "JarvisInbox", "Wrong inbox"
         )
         check(Path(status["workspace"]) == home / "JarvisWorkspace", "Wrong workspace")
-        for path in ("/", "/style.css", "/app.js", "/operations.js"):
+        for path in ("/", "/style.css", "/app.js", "/operations.js", "/computers.js"):
             check(get(path, False), "Missing web asset")
+        check(
+            get("/api/agents/inventory") == {"limit": 8, "pcs": [], "issues": []},
+            "Unexpected PC registrations on new installation",
+        )
         sample = home / "JarvisInbox" / "sample.txt"
         sample.write_text("The sample garden contains silvermaple flowers.\n")
         run(jarvis, "inbox", "scan")

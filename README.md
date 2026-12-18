@@ -1,4 +1,4 @@
-# JARVIS Local 2.0
+# JARVIS Local 2.0.1
 
 JARVIS is a single-user assistant for Linux. Search your own archives,
 check answers against the original records, and keep reviewed memories
@@ -14,12 +14,36 @@ available across conversations and local models.
    memories separately. Ask a question with a distinctive search term and
    check the cited source before relying on an answer.
 
+## Try the archive demo
+
+After installation, run this from the project directory.
+
+```sh
+.venv/bin/python scripts/demo_archive.py
+```
+
+The demo imports two fictional Instagram messages into a temporary library,
+renames the ZIP and checks that the second scan creates no duplicate.
+It searches for “Fernlight” and shows who asked the question, who replied
+and the exact JSON location for the answer. The demo runs offline, needs no
+model and removes its temporary library on exit.
+
+## Find your way around
+
+| To do this | Open |
+| --- | --- |
+| Ask your local model a question | **Chat** |
+| Search a ZIP and see who said what | **Library → Search** |
+| Confirm your identity and review proposed facts | **Memory → Accounts** and **Review queue** |
+| Inspect training examples before approving a dataset | **Learning** |
+| Send a separate task to one or more devices | **Agents** |
+| Verify, enable or pause a registered PC | **Settings → Computers** |
+| Authorize a phone for one hour | **Settings → iPhone** |
+
 ## Optional features
 
 - [Extract text from selected PDF pages](OCR.md).
 - [Prepare a reviewed dataset and check an adapter](TRAINING.md).
-
-
 - [Connect an iPhone](PHONE_AGENT.md) with a verified public-key pin and a
   time-limited grant. Keep your phone API key private.
 - [Prepare a temporary PC](deploy/agents/README.md) for independent tasks.
@@ -28,7 +52,9 @@ available across conversations and local models.
   Agents can give incorrect answers. Review the suggested change and test
   it before applying it.
 
-The laptop works by itself. Keep **Laptop only** selected for private tasks.
+Regular chat works with a local Ollama model. **Laptop only** tasks and
+multi-device synthesis require the separate native Qwen 4 SC117 setup.
+A ready remote device can work independently. Only add trusted devices.
 Review and parallel modes share task text with the selected devices. Review
 also sends the first draft. Check the recipient label before submitting.
 

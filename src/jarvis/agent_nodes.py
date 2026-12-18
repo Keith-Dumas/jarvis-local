@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -35,7 +36,7 @@ def valid_name(name):
     return (
         isinstance(name, str)
         and NAME.fullmatch(name)
-        and name not in ("iphone", "local", "laptop", "auto")
+        and name not in ("iphone", "local", "laptop", "auto", "synthesis")
     )
 
 
@@ -62,6 +63,11 @@ def private(path, folder=False):
         raise ValueError("Check private agent file permissions")
     # A re-enrollment or key rotation must invalidate even an identical JSON profile.
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
+def revision(name, stamp):
+    """Opaque version of both the registration and its authentication key."""
+    return hashlib.sha256(repr((name, stamp)).encode()).hexdigest()
 
 
 def _stamp(root, name):
@@ -350,7 +356,13 @@ class Registry:
             # a previously ready agent after its permission or lease has changed.
             if row["enabled"] and not self._current(item, stamp):
                 row = self._changed(item)
-            rows.append(dict(row, capabilities=list(row["capabilities"])))
+            rows.append(
+                dict(
+                    row,
+                    capabilities=list(row["capabilities"]),
+                    revision=revision(item["id"], stamp),
+                )
+            )
         return rows
 
     def probe(self, item, fresh=False):

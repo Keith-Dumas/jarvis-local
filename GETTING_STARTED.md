@@ -24,7 +24,7 @@ python3 -m venv .venv
 .venv/bin/jarvis --version
 ```
 
-Expect `2.0.0`. If Python cannot create the environment, install the
+Expect `2.0.1`. If Python cannot create the environment, install the
 `venv` package matching your Python version through your Linux distribution.
 Run later commands from the same project folder. In a new terminal, repeat
 any environment settings you chose.
@@ -117,7 +117,30 @@ the source behind the answer. Model quality and tool support vary.
 JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
 ```
 
-## 5. Keep control of your data
+## 5. Choose an agent
+
+Select **Agents** in the sidebar. **Devices** shows the model, availability
+and capabilities of each registered device. **Refresh** updates the roster.
+The app checks for changes while this page is visible and idle. Choose a
+ready device, use **Try an example**, read the recipient and select **Run task**.
+The task box is separate from chat. No other computer is required for normal chat.
+
+- **Laptop only** and multi-agent synthesis need the native Qwen 4 SC117
+  profile. If you only installed Ollama, start in **Chat** instead.
+- **Manage PCs** opens **Settings → Computers**. First use the
+  [Linux worker kit](deploy/agents/README.md) on a trusted PC. JARVIS discovers
+  up to eight registrations locally. It does not scan the network.
+  Choose **Check** to verify the worker without sending a task. **Enable**
+  verifies it again before making it available. **Pause** blocks new tasks.
+  To retire a PC, follow the removal guide in the kit.
+- **iPhone setup** opens **Settings → iPhone**. Follow the
+  [phone guide](PHONE_AGENT.md). Authorization lasts up to an hour and ends
+  if the JARVIS service restarts.
+- A ready PC or phone can answer a separate task in **One remote agent**
+  mode without loading the laptop model. Coding clients use a
+  [restricted API](AGENT_CLIENT.md) and cannot approve actions or manage PCs.
+
+## 6. Keep control of your data
 
 - Review each proposed action before approving it. To restrict chat tools,
   launch with `JARVIS_TOOL_POLICY=read-only`. This setting does not disable

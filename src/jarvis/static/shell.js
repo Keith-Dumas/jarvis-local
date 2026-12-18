@@ -1,7 +1,7 @@
 'use strict';
 // Navigation owns visibility only. Workflow DOM, drafts and approval state stay
 // with their original controllers; no private content is copied or stored here.
-const workspaceViews=['home','chat','library','projects','memory','learning','activity','settings'];
+const workspaceViews=['home','chat','agents','library','projects','memory','learning','activity','settings'];
 let workspaceView='home';
 let workspaceReady=false;
 let sourcesVisible=false;
@@ -77,7 +77,7 @@ function refreshWorkspaceSection(view){
     if(section==='history')return refreshContinuity(true);
   }
   if(view==='activity')return section==='audit'?audit():refreshContinuity(true);
-  if(view==='settings'){if(section==='models')return refreshModelControls();if(section==='tokens')return refreshTokenSettings();if(section==='tools')return refreshToolCatalog();if(section==='runtime')return refreshRuntime();if(section==='recovery')return refreshRecovery();}
+  if(view==='settings'){if(section==='models')return refreshModelControls();if(section==='tokens')return refreshTokenSettings();if(section==='tools')return refreshToolCatalog();if(section==='runtime')return refreshRuntime();if(section==='computers'&&typeof refreshComputers==='function')return refreshComputers();if(section==='recovery')return refreshRecovery();}
   if(view==='projects')return window.jarvisProjects.open(false);
   return Promise.resolve();
 }
@@ -126,8 +126,10 @@ function showKnowledge(section){
 }
 $('projects-view').querySelector('.adapter-card').remove();
 $('projects-view').append(window.jarvisProjects.element);openProjects.remove();
-const settingsSections=createWorkspaceSections('settings',[['runtime','Runtime'],['models','Models'],['tokens','Tokens'],['tools','Tools'],['phone','iPhone'],['recovery','Recovery']]);
+const settingsSections=createWorkspaceSections('settings',[['runtime','Runtime'],['models','Models'],['tokens','Tokens'],['tools','Tools'],['computers','Computers'],['phone','iPhone'],['recovery','Recovery']]);
 settingsSections.get('phone').append(phonePanel);
+settingsSections.get('computers').append(typeof computerPanel==='undefined'
+  ? node('p','Computer setup is unavailable. Restart JARVIS and reload this window.') : computerPanel);
 settingsSections.get('runtime').append(runtimePanel);settingsSections.get('models').append(modelsDialog);settingsSections.get('tokens').append(tokenSettings);settingsSections.get('tools').append(toolCatalog);settingsSections.get('recovery').append(recoveryPanel);$('settings-view').append($('settings-files'));openModels.remove();
 // The source controller remains the canonical renderer in a shared detail area.
 const sourceButton=existingTabs.get('evidence');
@@ -201,6 +203,7 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
     refreshHome().catch(error=>{if(request===homeRequest)homeNotice.textContent=error.message;});
   }
   if(refresh&&workspaceSections[view])Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
+  if(refresh&&view==='agents')void refreshAgents();
   if(refresh&&view==='learning')openLearning().catch(error=>notice(error.message));
   if(refresh&&view==='projects')Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
   if(view==='settings')$('settings-paths').textContent='Workspace: '+$('workspace').textContent+' · Inbox: '+(state.inbox||$('inbox-path').textContent||'Open Library to load the inbox location.');
@@ -280,6 +283,7 @@ function installQuickFind(){
     models:'qwen inference unload',tokens:'tps context speed limits',
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
+    computers:'pair connect register pc verification ssh enable pause setup devices',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads',
     guide:'guide tips troubleshoot',mira:'mira call voice companion microphone speak',
@@ -287,10 +291,9 @@ function installQuickFind(){
   const all=[];
   for(const [view,nav] of workspaceButtons){
     const title=nav.textContent;
-    all.push({view,title,group:'',run:()=>selectWorkspace(view)});
+    all.push({view,title,group:'',run:()=>view==='agents' ? $('open-agents').click() : selectWorkspace(view)});
     if(view==='home'){
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
-      all.push({view:'agents',id:'agents',title:'Agents',group:'Settings · Runtime',run:()=>$('open-agents').click()});
       all.push({view:'voice',id:'mira',title:'Call Mira',group:'Help',run:()=>openMiraGuide()});
     }
     for(const [id,tab] of workspaceSections[view]?.buttons||[]){
@@ -454,7 +457,7 @@ function installGettingStarted(){
   const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
   topic('agents','Use agents for coding or a second opinion',
     'Choose a device to send a separate task. For a second opinion, choose Review a draft and tick Include in task. That device will see your task and the laptop’s draft. Parallel answers lets each device start independently. Check the recipients next to Run task.',
-    agentsLink,link('Check devices','settings','runtime'));
+    agentsLink,link('Manage computers','settings','computers'));
   topic('projects','Continue a project',
     'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',
     link('Open projects','projects'));

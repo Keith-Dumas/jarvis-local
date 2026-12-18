@@ -554,6 +554,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/instagram-people.js",
                 "/learning.js",
                 "/phone.js",
+                "/computers.js",
                 "/style.css",
             }:
                 filename = {
@@ -571,6 +572,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/instagram-people.js": "instagram-people.js",
                     "/learning.js": "learning.js",
                     "/phone.js": "phone.js",
+                    "/computers.js": "computers.js",
                     "/style.css": "style.css",
                 }[path]
                 raw = (Path(__file__).parent / "static" / filename).read_bytes()
@@ -589,6 +591,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/instagram-people.js": "text/javascript",
                     "/learning.js": "text/javascript",
                     "/phone.js": "text/javascript",
+                    "/computers.js": "text/javascript",
                     "/style.css": "text/css",
                 }[path]
                 self._headers(content_type=content_type + "; charset=utf-8", length=len(raw))

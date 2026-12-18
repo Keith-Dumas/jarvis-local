@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from urllib.parse import parse_qs, urlsplit
 
-from . import coder, phone_agent, qwen4
+from . import agent_inventory, coder, phone_agent, qwen4
 from .agent_nodes import Registry
 from .agent_requests import Requests, parse_proposal
 from .streaming import Cancelled, MessageAccumulator, StreamError, generation_stats
@@ -87,6 +87,7 @@ class Team:
     def __init__(self, app):
         self.app = app
         self.registry = Registry(app.agent.settings)
+        self.inventory = agent_inventory.Inventory(self)
         self.requests = Requests(app)
         self.lock = threading.RLock()
         self.jobs = {}
@@ -251,9 +252,20 @@ class Team:
                 raise ValueError("Stop the current task before changing workers")
             if name == "iphone":
                 phone_agent.configure(self.app, enabled)
-            else:
-                self.registry.configure(name, enabled)
-        return dict(ok=True)
+                return dict(ok=True)
+        # Older local browsers have no revision field. Check the current
+        # registration and use the same verification as the Computers screen.
+        for pc in self.inventory.snapshot()["pcs"]:
+            if name == pc["id"]:
+                self.inventory.update(
+                    dict(
+                        agent=name,
+                        action="enable" if enabled else "disable",
+                        revision=pc["revision"],
+                    )
+                )
+                return dict(ok=True)
+        raise ValueError("Choose a registered PC")
 
     def _run(self, job, prompt, mode, agents, allow_tools, cancel):
         start = time.monotonic()
@@ -423,6 +435,10 @@ def route(handler, method, path):
         raise PermissionError("Browser approval required")
     if method == "GET" and path == "/api/agents" and not query:
         handler._json(team.status(client))
+    elif path == "/api/agents/inventory" and not query and method == "GET":
+        handler._json(team.inventory.snapshot())
+    elif path == "/api/agents/inventory" and not query and method == "POST":
+        handler._json(team.inventory.update(handler._body(maximum=512)))
     elif method == "GET" and path == "/api/agents/job":
         params = parse_qs(query, keep_blank_values=True, max_num_fields=2)
         if (

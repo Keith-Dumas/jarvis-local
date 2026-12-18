@@ -1,20 +1,24 @@
 # Add or retire an independent JARVIS worker
 
-The laptop stays in charge. In **Settings → Runtime → Agents**, choose **Laptop only**
-for everyday use. A registered PC can answer a selected prompt or review a laptop
-draft. Keep workspace actions off during setup. No library, inbox, model server port,
-shared GPU pool, or RPC tunnel is needed.
+The laptop stays in charge. A registered PC can answer a selected prompt on
+its own or review a laptop draft. Keep workspace actions off during setup. The
+offline kit builds a paused registration. It never connects, installs software,
+edits SSH settings or starts a service. Workers need no access to the library
+or inbox, and expose no model server port.
 
-The scripts here prepare files offline. They never connect, run
-models, edit SSH settings or start services.
+## Choose the worker profile
 
-Use the existing **`cpu`** profile for the first trial. It selects Qwen3.5 9B Q4
-(`nine.gguf`), zero GPU layers, six inference threads, one 8,192-token slot and a
-1,536-token reply ceiling. Its advertised roles are review and reasoning. The
-bundle caps CPU time at three cores, sets memory high at 11 GiB and hard-limits
-memory to 14 GiB with service swap disabled. A quota limits CPU time, while the
-server will still request six threads. Leave the legacy `dell` and `coder` profiles
-alone. Both select the old 30B weights.
+| Stage with | Worker requirements | Model and roles |
+| --- | --- | --- |
+| `--profile cpu` (default) | Linux CPU build, zero GPU layers | Qwen3.5 9B Q4 CPU, review and reasoning |
+| `--profile nine` | NVIDIA GPU, compatible driver and CUDA build | Qwen3.5 9B Q4, review, reasoning and coding |
+
+Both use `models/nine.gguf`, six inference threads, one 8,192-token slot and a
+1,536-token reply ceiling. The kit limits CPU time to three cores, sets memory
+high at 11 GiB and hard-limits host memory to 14 GiB with service swap disabled.
+These limits do not cap VRAM. The `nine` profile requests full offload to CUDA0
+with automatic fitting off. Check available VRAM for both weights and context.
+Use `cpu` when unsure. The registration and worker must use the same profile.
 
 ## 1. Confirm the machine and check resources
 
@@ -48,6 +52,7 @@ set -euo pipefail
 umask 077
 # Run from the project root.
 peer=worker1
+profile=cpu  # Set to nine for a verified NVIDIA worker.
 read -rp 'Verified user@private-IPv4: ' target
 read -rp 'Agreed end in UTC (YYYY-MM-DDTHH:MM:SSZ): ' until_utc
 registry="$HOME/.local/share/jarvis/agents.d"
@@ -59,7 +64,7 @@ done
 stage=$(mktemp -d "$HOME/.local/share/jarvis-worker.XXXXXXXX")
 printf 'Keep this private staging directory for retirement: %s\n' "$stage"
 ssh-keygen -q -t ed25519 -N '' -C "jarvis-$peer" -f "$stage/$peer.key"
-python3 -I deploy/agents/prepare.py --id "$peer" --target "$target" \
+python3 -I deploy/agents/prepare.py --id "$peer" --profile "$profile" --target "$target" \
   --until "$until_utc" --public-key "$stage/$peer.key.pub" --out "$stage/kit"
 ssh-keygen -lf "$stage/$peer.key.pub"
 sha256sum "$stage/kit/worker/SHA256SUMS"
@@ -80,20 +85,22 @@ after checking identity and hashes. A rerun against an existing path stops safel
 ## 3. Install privately on the worker
 
 Check the transferred `SHA256SUMS` digest against the laptop, then check the
-payload. Use a CPU-only, Linux-compatible `llama-server` matching this worker's
-flags. The old RPC build script produces a different executable. Never reuse the
-CUDA binary from a different host. For a local build, use the previously verified llama.cpp
-b12977 source on the worker, confirming archive SHA-256
-`1c4ba891dd2411e1f09cf1b3c914439a272a0aaffd13f7314a1e1aea1b1e2f8d` before
-unpacking. With existing build tools and a fresh build directory, run from the
-source directory.
+payload. Use a Linux-compatible `llama-server` built for this worker. The old
+RPC script builds a different executable. The reference llama.cpp b12977 source
+archive had SHA-256
+`1c4ba891dd2411e1f09cf1b3c914439a272a0aaffd13f7314a1e1aea1b1e2f8d`.
+Verify the source and tools before building. From the source directory, use a
+fresh build directory. For `nine`, set `cuda=ON` below and verify that the
+CUDA toolkit supports your GPU. Confirm that `--list-devices` lists CUDA0.
 
 ```bash
+cuda=OFF  # Set to ON for the nine profile.
 cmake -S . -B build-worker -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
-  -DGGML_RPC=OFF -DGGML_CUDA=OFF -DGGML_BACKEND_DL=OFF -DBUILD_SHARED_LIBS=OFF \
+  -DGGML_RPC=OFF -DGGML_CUDA="$cuda" -DGGML_BACKEND_DL=OFF -DBUILD_SHARED_LIBS=OFF \
   -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_OPENSSL=OFF
 cmake --build build-worker --target llama-server --parallel 2
 build-worker/bin/llama-server --version
+build-worker/bin/llama-server --list-devices
 ```
 
 Copy the agreed 9B GGUF from a trusted, complete source. Compare both the model
@@ -106,7 +113,7 @@ privately first. Do not overwrite a deployment. Do not mount Windows drives.
 set -euo pipefail
 umask 077
 read -rp 'Absolute path to the transferred worker directory: ' kit
-read -rp 'Absolute path to the verified CPU llama-server: ' binary
+read -rp 'Absolute path to the verified llama-server: ' binary
 read -rp 'Absolute path to the verified nine.gguf: ' model
 (cd "$kit" && sha256sum SHA256SUMS && sha256sum -c SHA256SUMS)
 root="$HOME/.local/share/jarvis-agent"
@@ -129,10 +136,11 @@ systemctl --user start "$unit"
 systemctl --user show "$unit" -p ActiveState -p MemoryCurrent -p CPUQuotaPerSecUSec
 ```
 
-After the model loads, run the local bridge check. Expect protocol 1, `cpu`,
-Qwen3.5 9B Q4 CPU and the agreed epoch. Check for a private Unix socket and
-no new TCP listener. If sandbox setup fails, inspect user-unit status and
-dependencies. Keep protections intact. Do not enable old RPC or tunneling.
+After the model loads, run the local bridge check. Expect protocol 1, the chosen
+profile and model from the table above, and the agreed expiry epoch. Check for
+a private Unix socket and no new TCP listener. If sandbox setup fails, inspect
+user-unit status and dependencies. Keep protections intact. Leave RPC and
+tunneling disabled.
 
 ```bash
 test -S "$root/run/model.sock"
@@ -177,19 +185,29 @@ worker_ssh=(ssh -F /dev/null -T -oBatchMode=yes -oStrictHostKeyChecking=yes
 printf '%s\n' '{"type":"health"}' | "${worker_ssh[@]}" 'echo UNRESTRICTED'
 ```
 
-After a successful test use **Settings → Runtime → Agents → Enable**. Check the
-model, roles, expiry and **Ready** status. In **One remote agent** mode send only
-a synthetic prompt. Repeat with **Laptop only**, recording accuracy, wall time,
-token rate and worker memory. Test disconnect, reconnect and disable with no
-private tasks. Verify that a cancelled task has actually stopped before retrying.
+After a successful test, open **Settings → Computers**. Select **Refresh list**,
+then **Check** on the paused PC. Confirm its label, model and expiry. Choose
+**Enable** to verify it again and then **Open Agents**. The list uses local
+registrations only. A missing key, superseded registration, expired lease or
+failed health check must be fixed before enabling a worker.
+Check the model, roles, expiry and **Ready** status. Select **One remote agent**,
+choose the PC and send a synthetic prompt. This works without a laptop model.
+For `nine`, run `nvidia-smi -l 1` on the worker while it generates a longer
+answer. Check the `llama-server` process, VRAM use and GPU activity, then
+stop the monitor with Ctrl+C. Bridge health alone cannot verify acceleration.
+
+If the native laptop coordinator is available, repeat with **Laptop only**.
+Compare accuracy, wall time, token rate and worker memory. Test disconnect,
+reconnect and disable with no private tasks. Verify that a cancelled task has
+actually stopped before retrying.
 Enable startup at user login with `systemctl --user enable jarvis-agent.service`
 only for the agreed period. No lingering changes are required. Without an active
 user manager, this login-based service may stop after logout.
 
 ## 5. Pause, revoke and retire
 
-1. **Disable** the PC in Agents. Finish or cancel outstanding work from its
-   submitting client. Check for a remaining job before proceeding. Disabling
+1. Finish or cancel outstanding work from its submitting client. Choose
+   **Pause** in **Settings → Computers** or **Disable** in **Agents**. Check for a remaining job before proceeding. Disabling
    scheduling cannot recall text already sent or terminate a remote process.
 2. Keep the ordinary maintenance login open. Check its normal access again.
    Back up the latest authorization file and remove **only** the exact worker
@@ -244,7 +262,7 @@ data still need review. Complete manual retirement even after expiry.
 
 From the repository root run
 `PYTHONPATH=src:tests .venv/bin/python -m unittest test_agent_kit test_agent_status_perf`.
-These tests cover synthetic hardware and storage, a paused registration, multiple
-peers, protocol mismatch, timeout boundaries, disabled and removed identities,
-duplicate-key protection and preservation of unrelated lines. They do not
-exercise a live SSH daemon, systemd or worker inference.
+The tests check CPU and CUDA kit generation, paused registration, simulated
+runtime flags and health, multiple peers, protocol mismatch, timeout boundaries,
+disabled and removed identities, duplicate-key protection and preservation of
+unrelated lines. They do not exercise a live SSH daemon, systemd or GPU.

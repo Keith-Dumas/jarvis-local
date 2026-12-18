@@ -1,4 +1,4 @@
-"""Make a private offline CPU worker bundle from a dedicated *public* key.
+"""Make a private offline Qwen3.5 9B worker bundle from a dedicated *public* key.
 
 Does not connect, install files, edit SSH settings or generate private keys.
 """
@@ -15,15 +15,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
+PROFILES = ("cpu", "nine")
 NETWORKS = [ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
-def contents(name, target, expires, public):
+def contents(name, target, expires, public, *, profile="cpu"):
+    if profile not in PROFILES:
+        raise ValueError("Choose cpu or nine for the 9B worker")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,25}", name) or name in {
         "local",
         "laptop",
         "iphone",
         "auto",
+        "synthesis",
     }:
         raise ValueError("Choose a distinct lowercase worker ID")
     user, _, address = target.partition("@")
@@ -46,7 +50,7 @@ def contents(name, target, expires, public):
         f'restrict,expiry-time="{deadline}",command="{command}" ssh-ed25519 {key} jarvis-{name}\n'
     )
     registration = dict(
-        id=name, label=name, profile="cpu", enabled=False, target=target, expires=expires
+        id=name, label=name, profile=profile, enabled=False, target=target, expires=expires
     )
     fingerprint = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
     manifest = {
@@ -67,7 +71,7 @@ def contents(name, target, expires, public):
         "deployment.manifest.json": (json.dumps(manifest, indent=2) + "\n").encode(),
         f"{name}.json": (json.dumps(registration, indent=2) + "\n").encode(),
         "worker/authorized_key": authorization.encode(),
-        "worker/profile": f"cpu {expires}\n".encode(),
+        "worker/profile": f"{profile} {expires}\n".encode(),
         "worker/limits.conf": b"[Service]\nCPUQuota=300%\nMemoryHigh=11G\nMemoryMax=14G\n",
         "worker/check_key.py": (SOURCE / "check_key.py").read_bytes(),
         "worker/worker.py": (SOURCE / "worker.py").read_bytes(),
@@ -92,6 +96,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--id", required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default="cpu",
+        help="Qwen3.5 9B Q4 on CPU (cpu, default) or NVIDIA GPU (nine, requires CUDA)",
+    )
     parser.add_argument("--until", required=True, help="UTC YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument(
@@ -104,12 +114,17 @@ def main():
         if args.public_key.suffix != ".pub" or args.public_key.stat().st_size > 8192:
             raise ValueError("Expected a dedicated .pub file")
         files = contents(
-            args.id, args.target, int(deadline.timestamp()), args.public_key.read_text()
+            args.id,
+            args.target,
+            int(deadline.timestamp()),
+            args.public_key.read_text(),
+            profile=args.profile,
         )
         stage(args.out, files)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    print("Staged paused registration. Only the worker/ subdirectory goes to the worker.")
+    print(f"Staged paused Qwen3.5 9B registration for {args.id} (profile: {args.profile}).")
+    print("Only the worker/ subdirectory goes to the worker.")
 
 
 if __name__ == "__main__":

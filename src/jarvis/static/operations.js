@@ -4,7 +4,7 @@ const runtimePanel=node('section');runtimePanel.id='runtime-panel';
 const runtimeNotice=node('p','Refresh to inspect local resources.','notice');runtimeNotice.id='runtime-notice';runtimeNotice.setAttribute('role','status');
 const runtimeRefresh=node('button','Refresh runtime','quiet');runtimeRefresh.id='refresh-runtime';runtimeRefresh.type='button';
 const runtimeContent=node('div');runtimeContent.id='runtime-content';
-runtimePanel.append(node('h2','Runtime'),node('p','Delegate a task or check which resources are available on this computer.','muted'),runtimeNotice,runtimeRefresh,runtimeContent);
+runtimePanel.append(node('h2','Runtime'),node('p','Check which resources are available on this computer.','muted'),runtimeNotice,runtimeRefresh,runtimeContent);
 let runtimeRequest=0;
 function resourceGiB(value){return typeof value==='number'&&Number.isFinite(value)?(value/1024**3).toFixed(1)+' GiB':'Unavailable';}
 function runtimeValue(value,suffix=''){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(1)+suffix:'Unavailable';}
@@ -13,15 +13,15 @@ const refreshAgents = (() => {
   const root = node('section', undefined, 'overview-card');
   root.id = 'agent-panel';
   root.setAttribute('aria-labelledby', 'agent-heading');
-  const heading = node('h3', 'Agents');
+  const heading = node('h2', 'Agents');
   heading.id = 'agent-heading';
   const shortcut = node('button', 'Agents', 'quiet');
   shortcut.type = 'button';
   shortcut.id = 'open-agents';
-  shortcut.title = 'Open agent tasks in Settings → Runtime';
+  shortcut.title = 'Open the Agents workspace';
   $('rename').before(shortcut);
   shortcut.onclick = () => {
-    if (selectWorkspaceSection('settings', 'runtime', {focus:false})) {
+    if (selectWorkspace('agents', {focus:false})) {
       const target = awaiting() ? requests : root;
       target.scrollIntoView({block:'start'});
       (awaiting() ? requests : running() ? stop : prompt).focus({preventScroll:true});
@@ -87,8 +87,14 @@ const refreshAgents = (() => {
   roster.id = 'agent-roster';
   const rosterStatus = node('span', 'Checking devices…', 'muted');
   const title = node('div', undefined, 'agent-title');
-  title.append(heading, rosterStatus);
-  const subhead = node('p', 'Choose a device, write a task, then select Run task. Your chat draft and inbox stay on this laptop.', 'muted');
+  rosterStatus.id='agent-status';
+  const setup = node('div',undefined,'agent-actions');
+  const phone = action('iPhone setup', () => selectWorkspaceSection('settings','phone'));
+  const computers = action('Manage PCs', () => selectWorkspaceSection('settings','computers'));
+  computers.id='manage-computers';
+  setup.append(computers,phone);
+  title.append(heading, setup);
+  const subhead = node('p', 'Choose a device and write a separate task. Your chat draft and inbox stay on this laptop.', 'muted');
   const quickDevices = node('div', undefined, 'agent-picks');
   quickDevices.setAttribute('role','group');
   quickDevices.setAttribute('aria-label','Run on one device');
@@ -118,10 +124,12 @@ const refreshAgents = (() => {
   fields.append(taskHeader,prompt,count,label('How to work', mode, 'mode'),mode,hint,autoBox,toolLabel,toolHint);
   const devices = node('div', undefined, 'agent-devices');
   const deviceTitle = node('h4', 'Devices');
-  const phone = action('iPhone setup', () => selectWorkspaceSection('settings','phone'));
+  const refreshButton = action('Refresh', () => refresh());
+  refreshButton.id='refresh-agents';
+  refreshButton.setAttribute('aria-label','Refresh devices');
   const deviceHeader = node('div', undefined, 'agent-title');
-  deviceHeader.append(deviceTitle, phone);
-  devices.append(deviceHeader, roster);
+  deviceHeader.append(deviceTitle, refreshButton);
+  devices.append(deviceHeader, rosterStatus, roster);
   const columns = node('div', undefined, 'agent-columns');
   columns.append(fields,devices);
   const run = node('button', 'Run task', 'primary');
@@ -134,7 +142,9 @@ const refreshAgents = (() => {
   stop.hidden = true;
   const controls = node('div', undefined, 'agent-actions');
   controls.append(run,stop,recipients);
-  form.append(columns, controls);
+  const reviewHint = node('small','Check code and factual claims before using an agent’s answer.','muted');
+  reviewHint.id='agent-review-hint';
+  form.append(columns, controls, reviewHint);
 
   const warning = status(), error = status(), progress = status();
   const requests = node('div'), reports = node('div'), download = node('div');
@@ -143,7 +153,8 @@ const refreshAgents = (() => {
   requests.tabIndex = -1;
   reports.id = 'agent-reports';
   root.append(title,subhead,quickDevices,warning,form,progress,error,requests,reports,download);
-  runtimeContent.before(root);
+  $('agents-view').append(root);
+  runtimeRefresh.after(action('Open agents', () => selectWorkspace('agents')));
   let agents = [], job = null, ready = false, sending = false;
   let version = 0, poll = 0, timer;
   let rosterKey, resultKey, requestKey, canWait=false;
@@ -156,7 +167,7 @@ const refreshAgents = (() => {
   rating.id='agent-rating';
   rating.hidden=true;
   reports.after(rating);
-  const profileKey = item => JSON.stringify([item.id,item.label,item.model,item.expires_at,category.value]);
+  const profileKey = item => JSON.stringify([item.id,item.label,item.model,item.expires_at,item.revision,category.value]);
   function chooseDevice(local, allowed, length) {
     const candidates=[];
     const quick=objective.value==='speed';
@@ -221,6 +232,7 @@ const refreshAgents = (() => {
     const local = agents.find(item => item.kind === 'local');
     const length = Array.from(prompt.value).length;
     autoBox.hidden=!automatic;
+    reviewHint.hidden=solo;
     category.disabled=objective.disabled=busy;
     preview=automatic ? chooseDevice(local,chosen,length) : null;
     const unavailable = local?.busy || (automatic ? !preview : (!delegate && !local?.online));
@@ -239,7 +251,7 @@ const refreshAgents = (() => {
       const id = button.dataset.device;
       const active = id === 'local' ? solo : delegate && chosen.some(item=>item.id===id);
       button.setAttribute('aria-pressed',String(active));
-      button.disabled = busy || !ready;
+      button.disabled = busy || !ready || (id==='local' && (!local?.online || local.busy));
     }
     tools.disabled = busy || solo || automatic;
     toolLabel.hidden = toolHint.hidden = solo || automatic;
@@ -258,7 +270,7 @@ const refreshAgents = (() => {
     recipients.textContent = running() ? 'Task in progress' :
       awaiting() ? 'Review outstanding requests before starting another task.' :
       !ready ? 'Waiting for device status' :
-      unavailable ? 'Laptop unavailable' :
+      unavailable ? (automatic && !preview ? 'No suitable device ready' : 'Laptop unavailable') :
       length>max ? 'Shorten the task to fit the selected device.' :
       toLaptop ? 'Laptop only' :
       automatic ? 'Only ' + preview.item.label :
@@ -276,7 +288,7 @@ const refreshAgents = (() => {
       const before = prior.find(item => item.id === id);
       const after = items.find(item => item.id === id);
       if (!before || !after || !eligible(after) || before.model !== after.model ||
-          before.label !== after.label || before.expires_at !== after.expires_at) selected.delete(id);
+          before.label !== after.label || before.revision !== after.revision || before.expires_at !== after.expires_at) selected.delete(id);
     }
     // A shortcut changes the selection only. It never submits a task or copies a chat.
     quickDevices.replaceChildren();
@@ -299,16 +311,21 @@ const refreshAgents = (() => {
       quickDevices.append(pick);
     }
     roster.replaceChildren();
-    const available = items.filter(eligible).length;
-    rosterStatus.textContent = available ? available + ' remote ' + (available === 1 ? 'agent ready' : 'agents ready') : 'Laptop only';
+    const available = items.filter(item=>item.online && item.enabled && !item.busy).length;
+    rosterStatus.textContent = available + ' of ' + items.length + ' ready';
     for (const item of items) {
       const card = node('article', undefined, 'agent-device');
       const row = node('div', undefined, 'agent-title');
-      const state = item.kind === 'phone' && !item.expires_at ? 'Setup needed' :
+      const state = item.reason === 'Expired' ? 'Expired' :
+        item.kind === 'local' && !item.online ? 'Model needed' :
+        item.kind === 'phone' && !item.expires_at ? 'Setup needed' :
         !item.enabled ? 'Disabled' : !item.online ? 'Offline' : item.busy ? 'Busy' : 'Ready';
       const flag = node('small', state, state === 'Ready' ? 'agent-ready' : 'muted');
       row.append(node('strong', item.label), flag);
       card.append(row);
+      if (item.kind==='local' && !item.online) {
+        card.append(node('small','Laptop tasks require the native Qwen 4 SC117 model. Chat can still use your other models.','muted'));
+      }
       const kind = {ssh:'SSH'}[item.kind];
       const model = [kind, item.model].filter(Boolean).join(' · ');
       if (model) card.append(node('small', model, 'muted'));
@@ -316,7 +333,7 @@ const refreshAgents = (() => {
       if (item.last_success) card.append(node('small','Last connected ' + new Date(item.last_success).toLocaleTimeString(),'muted'));
       if (item.retry_seconds) card.append(node('small','Retry interval ' + item.retry_seconds + ' s','muted'));
       if (item.expires_at) card.append(node('small', 'Expires ' + new Date(item.expires_at).toLocaleString(), 'muted'));
-      if (item.reason) card.append(node('small',item.reason,'conflict'));
+      if (item.reason && !['Paused','Expired'].includes(item.reason)) card.append(node('small',item.reason,'conflict'));
       const enrolled = item.kind !== 'phone' || item.expires_at;
       if (item.kind !== 'local' && enrolled && item.reason !== 'Expired') {
         const line = node('div',undefined,'agent-actions');
@@ -334,14 +351,16 @@ const refreshAgents = (() => {
           line.append(include);
         }
         const verb = item.enabled ? 'Disable' : 'Enable';
-        const toggle = action(verb, () => sendAction('configure', {agent:item.id,enabled:!item.enabled}));
+        const toggle = action(verb, () => item.kind==='ssh' && item.revision
+          ? sendAction('inventory', {agent:item.id,action:item.enabled?'disable':'enable',revision:item.revision})
+          : sendAction('configure', {agent:item.id,enabled:!item.enabled}));
         toggle.setAttribute('aria-label',verb + ' ' + item.label);
         line.append(toggle);
         card.append(line);
       }
       roster.append(card);
     }
-    if (!items.some(item => item.kind !== 'local')) roster.append(node('p','No remote agents registered. You can run a task here on the laptop.','muted'));
+    if (!items.some(item => item.kind !== 'local' && (item.kind!=='phone' || item.expires_at))) roster.append(node('p','No remote agents registered. Choose Manage PCs or iPhone setup to add a device.','muted'));
   }
 
   function renderDownload(data) {
@@ -470,9 +489,11 @@ const refreshAgents = (() => {
       if (ticket===poll) schedule();
     }
   }
-  async function refresh() {
+  async function refresh(entering=false) {
     if (!visible() || sending) return;
+    if (entering) { ready=false; sync(); }
     const ticket=++version;
+    root.setAttribute('aria-busy','true');
     try {
       const data = await api('agents');
       if (ticket!==version) return;
@@ -494,13 +515,14 @@ const refreshAgents = (() => {
       ready = false;
       warning.textContent = 'Device status unavailable. Earlier observations may be stale. ' + err.message;
     } finally {
-      if (ticket===version) sync();
+      if (ticket===version) { root.removeAttribute('aria-busy'); sync(); }
     }
   }
 
   async function sendAction(name,body,choice=null) {
     if (sending) return;
     sending=true;
+    root.removeAttribute('aria-busy');
     ++version;
     ++poll;
     clearTimeout(timer);
@@ -518,8 +540,8 @@ const refreshAgents = (() => {
     } finally {
       sending=false;
       sync();
-      if (name!=='configure' && job) await refreshJob(job.id);
-      if (name==='configure') await refresh();
+      if (name==='configure'||name==='inventory') await refresh();
+      else if (job) await refreshJob(job.id);
     }
   }
   category.onchange = objective.onchange = prompt.oninput = sync;
@@ -545,7 +567,7 @@ const refreshAgents = (() => {
     const ids = agents.filter(item=>!solo && selected.has(item.id) && eligible(item)).map(item=>item.id);
     void sendAction('run',{prompt:prompt.value,mode:mode.value,agents:ids,allow_tools:!solo && tools.checked});
   };
-  document.addEventListener('visibilitychange',()=>{if (visible()) void refresh();});
+  document.addEventListener('visibilitychange',()=>{if (visible()) void refresh(true);});
   // A missed worker can come back without reopening the panel. Refresh
   // only while it is on screen, and never move focus off a device control.
   let healthTimer;
@@ -554,15 +576,14 @@ const refreshAgents = (() => {
     if(entries.some(entry=>entry.isIntersecting)) healthTimer=setInterval(()=>{
       if(visible() && !sending && !running() && !awaiting() &&
           !roster.contains(document.activeElement) && !quickDevices.contains(document.activeElement) &&
-          (!ready || agents.some(a=>a.kind!=='local' && a.enabled && !a.online))) void refresh();
+          !root.hasAttribute('aria-busy')) void refresh();
     },15000);
   }).observe(root);
   sync();
-  return refresh;
+  return () => refresh(true);
 })();
 
 async function refreshRuntime(){
- void refreshAgents();
  const request=++runtimeRequest;runtimeNotice.textContent='Checking local resource observations…';let data;
  try{data=await api('runtime');}catch(error){if(request!==runtimeRequest)return;runtimeNotice.textContent='Runtime could not be refreshed. Earlier observations may be stale. '+error.message;return;}if(request!==runtimeRequest)return;
  runtimeNotice.textContent='Observed '+new Date(data.observed_at).toLocaleString()+'. Values can change before your next request.';

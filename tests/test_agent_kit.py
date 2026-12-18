@@ -4,6 +4,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -96,6 +97,73 @@ class KitTests(unittest.TestCase):
         with patch.object(worker, "ROOT", remote):
             self.assertEqual(worker.config(), ("cpu", self.expires))
         self.assertEqual(worker.PROFILES["cpu"][:2], (nodes.PROFILES["cpu"], 0))
+
+    def test_cli_cpu_default_and_gpu_kit_match_registration_runtime_and_health(self):
+        public = self.root / "fixture.pub"
+        public.write_text(PUBLIC)
+        deadline = datetime.fromtimestamp(self.expires, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for options, profile, device, layers in [
+            ([], "cpu", "none", "0"),
+            (["--profile", "cpu"], "cpu", "none", "0"),
+            (["--profile", "nine"], "nine", "CUDA0", "99"),
+        ]:
+            with self.subTest(options=options):
+                bundle = self.root / ("explicit-" + profile if options else "default")
+                argv = [
+                    "prepare.py",
+                    "--id",
+                    "worker1",
+                    "--target",
+                    TARGET,
+                    "--until",
+                    deadline,
+                    "--public-key",
+                    str(public),
+                    "--out",
+                    str(bundle),
+                    *options,
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(prepare.os, "umask"),
+                    patch("builtins.print"),
+                ):
+                    prepare.main()
+                remote = bundle / "worker"
+                registration = json.loads((bundle / "worker1.json").read_text())
+                manifest = json.loads((bundle / "deployment.manifest.json").read_text())
+                self.assertEqual(manifest["registration"], registration)
+                self.assertEqual(registration["profile"], profile)
+                self.assertFalse(registration["enabled"])
+                self.assertEqual((remote / "profile").read_text(), f"{profile} {self.expires}\n")
+                with (
+                    patch.object(worker, "ROOT", remote),
+                    patch.object(worker, "SOCKET", remote / "model.sock"),
+                    patch.object(worker, "call", return_value={"status": "ok"}),
+                    patch.object(worker.subprocess, "Popen") as launch,
+                ):
+                    health = worker.answer({"type": "health"})
+                    self.assertEqual(health["profile"], registration["profile"])
+                    self.assertEqual(health["model"], nodes.PROFILES[profile])
+                    self.assertEqual(health["expires"], registration["expires"])
+                    launch.return_value.poll.return_value = None
+                    with patch.object(
+                        worker.time, "time", side_effect=[self.expires - 1, self.expires]
+                    ):
+                        worker.serve()
+                    args = launch.call_args.args[0]
+                    self.assertEqual(args[args.index("-m") + 1], str(remote / "models/nine.gguf"))
+                    self.assertEqual(args[args.index("--device") + 1], device)
+                    self.assertEqual(args[args.index("-ngl") + 1], layers)
+
+    def test_never_stage_other_models_or_reserved_output_ids(self):
+        for profile in ("coder", "dell", "gpu", "nine\ncpu", ""):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                prepare.contents("worker1", TARGET, self.expires, PUBLIC, profile=profile)
+        for name in ("local", "laptop", "auto", "iphone", "synthesis"):
+            self.assertFalse(nodes.valid_name(name))
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                prepare.contents(name, TARGET, self.expires, PUBLIC)
 
     def test_no_public_hosts_invalid_id_key_or_expiry(self):
         for name, target, expires, key in [

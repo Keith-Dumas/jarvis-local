@@ -892,3 +892,46 @@ kbd { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 1
 #phone-probe-status { font-size:14px; line-height:1.5; margin:8px 0; }
 #phone-key-label { margin:12px 0; }
 #phone-agent { margin-top:14px !important; }
+
+/* Tasks and connection settings share a layout, but never a submission form. */
+#agents-view, #computer-panel { min-width: 0; overflow-wrap: anywhere; }
+#agent-panel { margin-top: 0; padding: clamp(14px, 3vw, 32px); }
+#agent-panel > .agent-title h2, #computer-heading { margin: 0; letter-spacing: -.025em; }
+#agent-panel > .muted { margin-top: 10px; }
+#agent-panel .agent-picks { margin: 18px 0; }
+#agent-panel .agent-picks button { border: 1px solid var(--line); border-radius: 20px; padding: 8px 15px; }
+#agent-panel .agent-picks button[aria-pressed=true] { border-color: var(--accent); }
+#agent-panel .agent-fields textarea { min-height: 150px; line-height: 1.55; }
+#agent-length { display: block; text-align: right; margin-top: 5px; }
+#agent-panel .agent-devices { background: var(--bg); padding: 16px 18px; border: 1px solid var(--line); border-radius: 16px; }
+#agent-panel .agent-columns { align-items: start; }
+#agent-panel .agent-device { padding-top: 14px; margin-top: 14px; }
+#agent-panel .agent-device .agent-title { margin-bottom: 3px; }
+#agent-panel .agent-device strong { font-size: .94rem; }
+#agent-panel .agent-ready { display: inline-flex; gap: 6px; align-items: center; }
+#agent-panel .agent-ready::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+#agent-status { font-size: .85rem; }
+#agent-panel[aria-busy] #refresh-agents { color: var(--accent); }
+#agent-panel .notice:empty { display: none; }
+#agent-panel form > .agent-actions { border-top: 1px solid var(--line); padding-top: 18px; }
+#agent-recipients { font-size: .9rem; }
+#agent-panel .agent-download:not(:empty) { background: none; border: none; padding: 0; }
+#computer-list { display: grid; gap: 12px; margin: 18px 0; }
+.computer-title, .computer-actions, .computer-device { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.computer-title, .computer-device { justify-content: space-between; }
+#computer-panel button { margin: 0; }
+.computer-device { background: var(--bg); padding: 16px; border-radius: 12px; border: 1px solid var(--line); }
+.computer-info { min-width: 0; flex: 1 1 240px; }
+#computer-panel .computer-info h3 { margin: 0 0 6px; font-size: 1rem; }
+#computer-panel .computer-info p { margin: 3px 0; font-size: .9rem; }
+.computer-device[data-state=enabled] h3 { color: var(--mint); }
+.computer-device[data-state=expired] h3 { color: var(--attention); }
+#computer-setup { margin: 20px 0; border-top: 1px solid var(--line); padding-top: 16px; }
+#computer-setup summary { color: var(--accent); cursor: pointer; font-weight: 600; }
+.computer-steps { padding-left: 20px; max-width: 70ch; }
+.computer-steps li { margin: 8px 0; line-height: 1.6; }
+@media (max-width: 560px) {
+  #agent-panel .agent-devices, .computer-device { padding: 12px; }
+  #agent-panel form > .agent-actions { align-items: stretch; flex-direction: column-reverse; text-align: center; gap: 12px; }
+  #agent-panel .agent-actions, #agent-panel .agent-title { gap: 8px; }
+}

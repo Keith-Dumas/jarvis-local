@@ -207,7 +207,14 @@ class NodeWebTests(test_qwen_warm.WarmWebFixture):
     def test_registration_permissions_pause_and_expiry(self):
         self.api("agents/configure", dict(agent="peer", enabled=False))
         self.api("agents/run", self.task, 400)
+        self.exchange.assert_not_called()
         self.api("agents/configure", dict(agent="peer", enabled=True))
+        # An explicit enable verifies the worker once. Paused, unsafe and
+        # expired registrations must not generate any traffic.
+        self.exchange.assert_called_once()
+        self.assertEqual(self.exchange.call_args.args[2], {"type": "health"})
+        self.assertFalse(self.sent)
+        self.exchange.reset_mock()
         self.key.chmod(0o644)
         self.api("agents/run", self.task, 400)
         self.key.chmod(0o600)
