@@ -113,6 +113,66 @@ class DispatchTests(test_release.Fixture):
         fn(*args)
         return self.team.get(job["id"], client)
 
+    def test_deadline_validation_and_expired_queue_never_starts_work(self):
+        for limit in (9, -1, 1801, 0.5, None, True, "30"):
+            with self.assertRaises(ValueError):
+                self.team.start("Test", "solo", [], deadline_s=limit)
+        task = self.team.start("Example", "delegate", ["cedar"], deadline_s=60)
+        job = self.team.get(task["id"])
+        self.assertEqual(job["deadline_s"], 60)
+        self.assertIn("remaining_s", job)
+        self.team.running["_end"] = time.monotonic() - 1
+        fn, *args = self.team.app.executor.submit.call_args.args
+        fn(*args)
+        job = self.team.get(task["id"])
+        self.assertEqual(job["stage"], "Time limit reached")
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(self.sent, [("cedar", "health")])
+        self.assertFalse(job["requests"])
+        self.assertIsNone(self.team.running)
+
+    def test_deadline_cannot_publish_late_proposal_or_cancel_next_job(self):
+        def too_late(*args, **kwargs):
+            self.team.running["_end"] = 0
+            return {"answer": PROPOSAL}
+
+        with patch.object(self.registry, "ask", side_effect=too_late):
+            result = self.task(tools=True)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertFalse(result["requests"])
+        self.assertFalse(result["results"])
+        self.assertEqual(self.task()["answer"], "Peer answer")
+
+    def test_watchdog_drops_late_reply_but_keeps_earlier_results(self):
+        # Fire the watchdog during peer inference, after the draft completed.
+        with patch.object(agents.threading, "Timer") as timer:
+
+            def after_timeout(name, prompt, cancel):
+                timer.call_args.args[1]()
+                return {"answer": "Too late"}
+
+            with patch.object(self.registry, "ask", side_effect=after_timeout):
+                job = self.task("review")
+        timer.return_value.start.assert_called_once()
+        timer.return_value.cancel.assert_called_once()
+        self.assertEqual(job["stage"], "Time limit reached")
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual([r["answer"] for r in job["results"]], ["Draft"])
+        self.assertFalse(job["answer"])
+        self.assertFalse(job["requests"])
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_manual_stop_cannot_publish_a_late_worker_error(self):
+        def stopped(name, prompt, cancel):
+            self.team.interrupt(self.team.running["id"])
+            raise ValueError("Connection closed")
+
+        with patch.object(self.registry, "ask", side_effect=stopped):
+            job = self.task()
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(job["stage"], "Stopped")
+        self.assertFalse(job["results"])
+
     def test_waiter_wakes_on_completion_and_is_scoped(self):
         job = self.team.start("Example", "delegate", ["cedar"], client=True)
         key = job["id"]

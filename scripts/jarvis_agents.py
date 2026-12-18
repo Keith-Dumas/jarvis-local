@@ -42,6 +42,7 @@ def parse_args(argv):
     run.add_argument(
         "--agent", action="append", default=[], help="Explicit remote ID. Repeat for peers."
     )
+    run.add_argument("--deadline", type=int, help="Cancel task after 10–1800 seconds. Default 900.")
     for name, help_text in (
         ("job", "Read a single job snapshot."),
         ("wait", "Poll for a terminal result without resubmitting."),
@@ -59,6 +60,8 @@ def parse_args(argv):
     if args.action == "wait" and not 1 <= args.timeout <= 3600:
         raise ValueError("Choose a wait timeout from 1 to 3600 seconds.")
     if args.action == "run":
+        if args.deadline is not None and not 10 <= args.deadline <= 1800:
+            raise ValueError("Choose a task deadline from 10 to 1800 seconds.")
         peers = args.agent
         if (
             (args.mode == "solo") != (not peers)
@@ -149,9 +152,10 @@ def execute(args):
             raise ValueError("Send UTF-8 text.") from None
         if not prompt.strip() or len(prompt) > 12000:
             raise ValueError("Send 1–12,000 characters of task text on standard input.")
-        data = request(
-            "/run", dict(prompt=prompt, mode=args.mode, agents=args.agent, allow_tools=False)
-        )
+        payload = dict(prompt=prompt, mode=args.mode, agents=args.agent, allow_tools=False)
+        if args.deadline is not None:
+            payload["deadline_s"] = args.deadline
+        data = request("/run", payload)
         if not isinstance(data.get("id"), str) or not JOB_ID.fullmatch(data["id"]):
             raise ClientError("Invalid job ID in reply. Check status before retrying.")
         return {"id": data["id"]}, 0

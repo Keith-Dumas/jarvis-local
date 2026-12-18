@@ -162,3 +162,50 @@ class ComparisonTests(test_instagram_people.InstagramFixture):
                 (json.dumps(["your_instagram_activity/messages/"]),),
             )
         self.assertFalse(compare(self.db)["matches"])
+
+    def test_interior_alias_overlap_in_long_thread_has_no_edge_support(self):
+        # The export begins and ends well outside the overlapping period.
+        outside = [
+            {
+                "sender_name": "Other participant",
+                "timestamp_ms": 1700000000000 + i * 1000,
+                "content": "Non-overlapping note",
+            }
+            for i in (*range(-150, -70), *range(70, 151))
+        ]
+        self.export("Robin", "first", extras=outside)
+        self.export("Renamed", "second")
+        with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("archive access")):
+            (match,) = compare(self.db)["matches"]
+        self.assertEqual(match["matching_events"], 4)
+        self.assertEqual(match["candidate"], "Renamed")
+        self.assertFalse(self.imports.store.record(match["candidate_record"])["author_is_self"])
+
+    def test_mixed_label_exports_do_not_corroborate_themselves_across_events(self):
+        def extra(label):
+            return [
+                {
+                    "sender_name": label,
+                    "timestamp_ms": 1700001000000 + i * 1000,
+                    "content": f"Second synthetic example {i}",
+                }
+                for i in range(4)
+            ]
+
+        self.export("Robin", "first", extras=extra("Other"))
+        self.export("Other", "second", extras=extra("Robin"))
+        self.assertEqual(compare(self.db)["matches"], [])
+
+    def test_spacing_and_case_alone_are_not_independent_overlap_evidence(self):
+        variants = [
+            "A synthetic private example",
+            "A SYNTHETIC PRIVATE EXAMPLE",
+            "A  synthetic private example",
+        ]
+        for i, label in enumerate(("Robin", "New")):
+            messages = [
+                {"sender_name": label, "timestamp_ms": 1700000000000 + n * 1000, "content": value}
+                for n, value in enumerate(variants)
+            ]
+            self.export(label, str(i), count=0, extras=messages)
+        self.assertEqual(compare(self.db)["matches"], [])

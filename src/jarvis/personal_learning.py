@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -42,6 +43,22 @@ def usable_text(value, limit):
         and "\0" not in value
         and not any(0xD800 <= ord(char) <= 0xDFFF for char in value)
     )
+
+
+def _activation_block(report):
+    """Keep unscored single-group trials distinguishable from failed comparisons."""
+    before = report.get("heldout_loss_before")
+    after = report.get("heldout_loss_after")
+    if before is None and after is None and not report.get("heldout_message_ids"):
+        return None
+    if any(
+        type(value) not in (int, float) or value < 0 or not math.isfinite(value)
+        for value in (before, after)
+    ):
+        raise ValueError("Invalid held-out loss")
+    if after > before:
+        return "Held-out loss increased. Keep the base model and review the training examples."
+    return None
 
 
 class PersonalLearning:
@@ -180,13 +197,14 @@ class PersonalLearning:
         }
 
     @contextmanager
-    def _model_lock(self):
+    def _model_lock(self, *, evict=True):
         with open(str(self.db.path) + ".agent.lock", "a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise ValueError("A local model is busy. Try again when it finishes.") from exc
-            release_idle(self.db.path)
+            if evict:
+                release_idle(self.db.path)
             yield lock.fileno()
 
     def _run(self, action, request, directory, fd, *, cancel=None, progress=None):
@@ -319,6 +337,7 @@ class PersonalLearning:
                 manifest = {
                     "id": run_id,
                     "state": "candidate",
+                    "activation_block": _activation_block(report),
                     "model": model,
                     "created_at": utc_now(),
                     "digest": digest,
@@ -359,8 +378,12 @@ class PersonalLearning:
                 record["report"], self.profile(model)
             ):
                 raise ValueError
-            return {**record, "model": model}
-        except (ValueError, OSError, KeyError, TypeError):
+            return {
+                **record,
+                "model": model,
+                "activation_block": _activation_block(record["report"]),
+            }
+        except (ValueError, OSError, KeyError, TypeError, OverflowError):
             raise ValueError("Invalid local adapter metadata") from None
 
     @staticmethod
@@ -427,10 +450,26 @@ class PersonalLearning:
                     runs.append(self._manifest(path.name))
                 except ValueError:
                     continue
-        return {"available": self.available, "models": self.models(), "runs": runs, **selection}
+        blocked = False
+        if selection["active"]:
+            try:
+                blocked = bool(self._manifest(selection["active"])["activation_block"])
+            except ValueError:
+                blocked = True
+            if blocked:
+                selection["active"] = None
+        return {
+            "available": self.available,
+            "models": self.models(),
+            "runs": runs,
+            "blocked": blocked,
+            **selection,
+        }
 
     def activate(self, run_id):
         run = self._manifest(run_id)
+        if run["activation_block"]:
+            raise ValueError("Activation blocked. " + run["activation_block"])
         self._verify_files(self._directory(run_id), run["report"])
         with self.db.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -447,6 +486,8 @@ class PersonalLearning:
             previous = selected["previous"]
             if previous is not None:
                 run = self._manifest(previous)
+                if run["activation_block"]:
+                    return self._save_selection(c, None, selected["active"])
                 self._verify_files(self._directory(previous), run["report"])
                 self._validate_examples(c, run)
             return self._save_selection(c, previous, selected["active"])
@@ -468,6 +509,8 @@ class PersonalLearning:
                     if not run_id:
                         raise ValueError("Select an adapter or choose the base model")
                     run = self._manifest(run_id)
+                    if id is None and run["activation_block"]:
+                        raise ValueError("Activation blocked. " + run["activation_block"])
                     self._validate_examples(c, run)
                 model = run["model"]
                 directory = self._directory(run_id)

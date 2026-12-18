@@ -10,6 +10,7 @@ from heapq import nlargest
 
 from . import qwen4, qwen4_compare, qwen4_trial
 from .personal_learning import PersonalLearning, fingerprint
+from .warm_runner import release_idle
 
 _SETTING = "qwen4_chat_adapter:"
 _RUN = re.compile(r"jarvis-reviewed\.[A-Za-z0-9_-]{1,64}")
@@ -92,14 +93,32 @@ def _validate_report(report, manifest, checkpoint):
     return qwen4_trial.summary(report, manifest)
 
 
-def _candidate(learner, model, run, *, include_evaluation=False):
+def _activation_block(summary, evaluation, work):
+    """Only a verified comparison can mark a previous pass as a regression."""
+    if summary["after"] > summary["before"]:
+        return "Held-out loss increased. Keep the base model and review the training examples."
+    if summary.get("style_after", 0) > summary.get("style_before", 0):
+        return "Held-out writing style loss increased. Review the selected replies."
+    if evaluation is None:
+        # A failed integrity check must not downgrade to an untested trial.
+        try:
+            (work / "candidate/evaluation.json").lstat()
+        except FileNotFoundError:
+            return None
+        return "The stored writing and tool checks could not be verified. Run them again."
+    if evaluation["regressions"]:
+        return "The adapter failed checks that the base model passed. Review the regressions."
+    return None
+
+
+def _candidate(learner, model, run, *, metadata_only=False):
     try:
         if not _RUN.fullmatch(run):
             return None
         work = qwen4_trial.LAB / run
         # Reconstruct the original train/holdout split from live approvals and
         # verify the model revision, quantization, permissions and adapter digest.
-        manifest, data, _ = qwen4_compare.load_trial(learner, work)
+        manifest, data, _ = qwen4_compare.load_trial(learner, work, header_only=metadata_only)
         if manifest["mode"] != "reviewed" or manifest["model"] != model:
             return None
         assets = qwen4.assets(model)
@@ -117,9 +136,11 @@ def _candidate(learner, model, run, *, include_evaluation=False):
             "digest": manifest["digest"],
             "adapter_sha256": manifest["adapter_sha256"],
         }
-        if include_evaluation:
-            details["evaluation"] = qwen4_compare.read_evaluation(work, manifest)
-        return ChatAdapter(ident, model, data), details, manifest
+        evaluation = qwen4_compare.read_evaluation(work, manifest)
+        details["evaluation"] = evaluation
+        details["activation_block"] = _activation_block(summary, evaluation, work)
+        adapter = None if metadata_only else ChatAdapter(ident, model, data)
+        return adapter, details, manifest
     except _INVALID:
         return None
 
@@ -132,17 +153,21 @@ def _catalog(learner, model):
             runs.append(ref["run"])
     candidates = []
     saved = {}
+    usable = set()
     for run in runs:
-        result = _candidate(learner, model, run, include_evaluation=True)
+        result = _candidate(learner, model, run, metadata_only=True)
         if result:
-            adapter, details, _ = result
-            saved[adapter.id] = {"id": adapter.id, "run": run}
+            _, details, _ = result
+            ident = details["id"]
+            saved[ident] = {"id": ident, "run": run}
             candidates.append(details)
+            if not details["activation_block"]:
+                usable.add(ident)
     return {
         "model": model,
-        "active": active["id"] if active and active["id"] in saved else None,
-        "previous": previous["id"] if previous and previous["id"] in saved else None,
-        "blocked": broken or bool(active and active["id"] not in saved),
+        "active": active["id"] if active and active["id"] in usable else None,
+        "previous": previous["id"] if previous and previous["id"] in usable else None,
+        "blocked": broken or bool(active and active["id"] not in usable),
         "candidates": candidates,
     }, saved
 
@@ -156,23 +181,20 @@ def _switch(learner, model, ident, *, restore=False):
     _model(model)
     if ident is not None and (not isinstance(ident, str) or not _ID.fullmatch(ident)):
         raise ValueError("Select a reviewed Qwen 4 chat adapter")
-    # Avoid evicting a resident runner on a duplicate press.
-    if not restore:
-        active, _, broken = _selection(learner.db, model)
-        if (active and active["id"]) == ident and not broken:
-            info = status(learner, model)
-            if not info["blocked"]:
-                return info
-    # Serializes manual changes with chat, preloads and training. The shared
-    # lock evicts idle runners even when the selection changes via another app.
-    with learner._model_lock():
+    # Serialize with chat, preloads and training. Rejecting an adapter or
+    # re-selecting the same version must not evict the current runner.
+    with learner._model_lock(evict=False):
         info, saved = _catalog(learner, model)
         if restore:
             ident = info["previous"]
         if ident is not None and ident not in saved:
             raise ValueError("Refresh Learning and select a still-approved adapter for this model")
+        for row in info["candidates"]:
+            if row["id"] == ident and row["activation_block"]:
+                raise ValueError("Activation blocked. " + row["activation_block"])
         if ident == info["active"] and not info["blocked"]:
             return info
+        release_idle(learner.db.path)
         prior = info["active"]
         value = {"active": saved.get(ident), "previous": saved.get(prior)}
         with learner.db.connect() as c:
@@ -219,6 +241,6 @@ def current(agent, model):
         return None, broken
     learner = PersonalLearning(agent.settings, agent.database)
     result = _candidate(learner, model, active["run"])
-    if not result or active["id"] != result[0].id:
+    if not result or active["id"] != result[0].id or result[1]["activation_block"]:
         return None, True
     return result[0], False

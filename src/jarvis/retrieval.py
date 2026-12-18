@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import sqlite3
 from contextlib import nullcontext
 from time import monotonic
@@ -28,6 +29,33 @@ def cosine_similarity(left: list[float], right: list[float]) -> float:
 TEXT_SECONDS = 1.25
 SEMANTIC_SECONDS = 2.0
 CONTEXT_SECONDS = 0.5
+
+
+# Only narrow direct first-person questions. A mention of Instagram as a
+# topic, quoted text or a question about another person is not a scope.
+_PLATFORM = r"(?:on|in|from|to) (?:my )?(instagram|chatgpt)(?: (?:messages|chats|export))?"
+_OWNER_TOPIC = re.compile(
+    rf"what did i (?:(?:say|write|ask|post|mention|tell you)(?: {_PLATFORM})?|(?:ask|tell) (chatgpt)) "
+    rf"(?:about|regarding) (.+?)(?: {_PLATFORM})?",
+    flags=re.I,
+)
+
+
+def owner_question(query):
+    """Return a topic and optional source platform for explicit self recall."""
+    if len(query) > 4000 or "\n" in query:
+        return None
+    normalized = " ".join(query.split()).rstrip("?.!").strip()
+    if "?" in normalized:
+        return None
+    match = _OWNER_TOPIC.fullmatch(normalized)
+    if not match:
+        return None
+    before, direct, topic, after = match.groups()
+    before = before or direct
+    if before and after:
+        return None
+    return topic, (before or after or "").lower()
 
 
 class _SearchRead:
@@ -61,30 +89,54 @@ class Retriever:
         self.embed_model = embed_model
 
     def search(
-        self, query: str, limit: int = 5, filters=None, include_context=True, semantic=True
+        self,
+        query: str,
+        limit: int = 5,
+        filters=None,
+        include_context=True,
+        semantic=True,
+        *,
+        owner_only=False,
     ) -> list[dict[str, Any]]:
         if (
-            not isinstance(query, str)
+            type(owner_only) is not bool
+            or not isinstance(query, str)
             or len(query) > 4000
             or type(limit) is not int
             or not 1 <= limit <= 50
         ):
             raise ValueError("Invalid search query or limit")
         filters_sql(filters)
+        scope = owner_question(query)
+        if scope:
+            query, platform = scope
+            if platform:
+                if (filters or {}).get("platform") not in (None, "", platform):
+                    return []
+                filters = {**(filters or {}), "platform": platform}
+            owner_only = True
+        if owner_only:
+            # This path seeks attributable words. Similarity, arbitrary project
+            # context and adjacent replies can all introduce the wrong speaker.
+            if not query.strip():
+                return []
+            semantic = include_context = False
         try:
             with self.database.connect() as connection:
                 read = _SearchRead(self.database, connection)
-                return self._search(read, query, limit, filters, include_context, semantic)
+                return self._search(
+                    read, query, limit, filters, include_context, semantic, owner_only
+                )
         except sqlite3.OperationalError as exc:
             if not _temporary(exc):
                 raise
             raise SearchLimit() from exc
 
-    def _search(self, read, query, limit, filters, include_context, semantic):
+    def _search(self, read, query, limit, filters, include_context, semantic, owner_only):
         candidates: dict[int, dict[str, Any]] = {}
-        matches = lexical(read, query, max(limit * 2, 8), filters)
+        matches = lexical(read, query, max(limit * 2, 8), filters, owner_only=owner_only)
         fallback = False
-        if not matches and filters and filters.get("project_id"):
+        if not matches and not owner_only and filters and filters.get("project_id"):
             matches = lexical(read, "", max(limit * 2, 8), filters)
             fallback = True
         for rank, item in enumerate(matches):

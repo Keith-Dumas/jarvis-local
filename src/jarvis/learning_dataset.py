@@ -328,9 +328,12 @@ class LearningDataset:
         ):
             raise Ineligible("no_context", "The preceding message has no distinct sender")
         question = _text(previous["text"])
+        if target["platform"] in ("chatgpt", "instagram") and (
+            target["has_media"] or previous["has_media"]
+        ):
+            raise Ineligible("has_media", "Choose text-only messages without attachments")
         if target["platform"] == "chatgpt" and (
             target["role"] != "user" or previous["role"] != "assistant"
-            or target["has_media"] or previous["has_media"]
         ):
             raise Ineligible("no_context", "Choose an unambiguous text reply to GPT")
         if target["platform"] == "instagram":

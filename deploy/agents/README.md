@@ -6,6 +6,19 @@ offline kit builds a paused registration. It never connects, installs software,
 edits SSH settings or starts a service. Workers need no access to the library
 or inbox, and expose no model server port.
 
+## Before you start
+
+Complete the [Linux installation](../../GETTING_STARTED.md) on the computer
+running JARVIS. The app installer is separate from this optional worker kit.
+Keep the application, inbox, library and client credentials on the main
+computer. A PC needs its own runtime and compatible weights. A phone uses the
+[foreground iPhone connection](../../PHONE_AGENT.md) instead of this kit.
+
+Use the main computer's **Agents → Manage PCs** screen to check and enable
+a registration after setup. The app reads local registrations without
+scanning the network. Start with **One remote agent** to test only the PC.
+You can also use the [local coding client](../../AGENT_CLIENT.md).
+
 ## Choose the worker profile
 
 | Stage with | Worker requirements | Model and roles |
@@ -195,6 +208,13 @@ choose the PC and send a synthetic prompt. This works without a laptop model.
 For `nine`, run `nvidia-smi -l 1` on the worker while it generates a longer
 answer. Check the `llama-server` process, VRAM use and GPU activity, then
 stop the monitor with Ctrl+C. Bridge health alone cannot verify acceleration.
+
+For a short check open **Time limit**, choose **2 min** and select
+**Try an example → Run task**. The default is 15 minutes per job. The
+[client](../../AGENT_CLIENT.md) accepts `run --deadline 120` for the same
+test, with a range of 10–1800 seconds and a default of 900. On expiry JARVIS
+requests cancellation. Check the worker is idle before retrying. Job limits
+do not renew a registration or extend the worker's own request limits.
 
 If the native laptop coordinator is available, repeat with **Laptop only**.
 Compare accuracy, wall time, token rate and worker memory. Test disconnect,

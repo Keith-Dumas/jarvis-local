@@ -20,15 +20,48 @@ from jarvis.personal_learning import PersonalLearning
 from jarvis.streaming import Cancelled
 
 
-def private_bytes(path, limit):
+@contextmanager
+def _private_file(path, limit):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Expected a private local trial file")
-        data = file.read(limit + 1)
-    if not 0 < len(data) <= limit:
-        raise ValueError("Unexpected trial file size")
+        if not 0 < info.st_size <= limit:
+            raise ValueError("Unexpected trial file size")
+        yield file, info.st_size
+
+
+def private_bytes(path, limit):
+    with _private_file(path, limit) as (file, size):
+        data = file.read(size + 1)
+        if len(data) != size:
+            raise ValueError("Trial file changed while reading")
+        return data
+
+
+def _adapter_bytes(path, expected, *, header_only):
+    # Catalog previews need the 24-byte GGUF header and the digest, not a
+    # second in-memory copy of every adapter. Inference still pins all bytes.
+    limit = 16 * 2**20
+    if header_only:
+        with _private_file(path, limit) as (file, size):
+            data = file.read(24)
+            digest = hashlib.sha256(data)
+            size -= len(data)
+            while size:
+                chunk = file.read(min(size, 65536))
+                if not chunk:
+                    raise ValueError("Trial file changed while reading")
+                digest.update(chunk)
+                size -= len(chunk)
+            if file.read(1):
+                raise ValueError("Trial file changed while reading")
+    else:
+        data = private_bytes(path, limit)
+        digest = hashlib.sha256(data)
+    if digest.hexdigest() != expected:
+        raise ValueError("The candidate failed its SHA-256 verification")
     return data
 
 
@@ -44,7 +77,7 @@ def check_approvals(learner, manifest):
         raise ValueError("The reviewed dataset, checkpoint or held-out split changed")
 
 
-def load_trial(learner, work):
+def load_trial(learner, work, *, header_only=False):
     work = work.expanduser().absolute()
     folder = work / "candidate"
     if work.parent != run_local.LAB:
@@ -60,9 +93,9 @@ def load_trial(learner, work):
         raise ValueError("Choose a matching structure or reviewed trial directory")
     if not isinstance(model, str) or model not in qwen4.CHECKPOINTS:
         raise ValueError("Only known Qwen 4 checkpoints can be verified")
-    adapter = private_bytes(folder / "adapter-f16.gguf", 16 * 2**20)
-    if hashlib.sha256(adapter).hexdigest() != manifest.get("adapter_sha256"):
-        raise ValueError("The candidate failed its SHA-256 verification")
+    adapter = _adapter_bytes(
+        folder / "adapter-f16.gguf", manifest.get("adapter_sha256"), header_only=header_only
+    )
     if mode == "reviewed":
         check_approvals(learner, manifest)
         return manifest, adapter, []

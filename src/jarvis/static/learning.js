@@ -476,6 +476,9 @@ function trialDetails(result) {
     node('p', 'Held-out loss ' + result.before.toFixed(3) + ' → ' + result.after.toFixed(3) + '. Lower is better on these examples.'),
     node('small', result.directory));
   addTrialMetrics(detail, result);
+  if (result.after > result.before || result.style_after > result.style_before) {
+    detail.append(node('p', 'Activation blocked. This trial predicted held-out replies less accurately. You can still compare answers and review the examples.', 'conflict'));
+  }
   return detail;
 }
 const trainingSetup = node('section', undefined, 'card learning-setup');
@@ -756,7 +759,7 @@ async function refreshLearningState() {
     idleThreshold.value = data.idle.minimum_new_examples;
     idleModel.value = data.idle.model;
   }
-  const adapterSignature = JSON.stringify([data.active, data.runs, displayedTrainingModels]);
+  const adapterSignature = JSON.stringify([data.active, data.blocked, data.runs, displayedTrainingModels]);
   compareForm.hidden = !data.active && !data.runs.some(run => run.report);
   compareButton.disabled = running || !data.runs.some(run => run.report);
   askAdapter.disabled = !data.active || running;
@@ -764,7 +767,8 @@ async function refreshLearningState() {
   displayedAdapters = adapterSignature;
   const selected = compareAdapter.value;
   compareAdapter.replaceChildren();
-  adapterResults.replaceChildren(node('p', data.active ? 'Active adapter ' + data.active : 'Original model is active.'));
+  adapterResults.replaceChildren(node('p', data.blocked ? 'The saved adapter is blocked. Choose another version or roll back.'
+    : data.active ? 'Active adapter ' + data.active : 'Original model is active.'));
   for (const run of data.runs) {
     if (!run.report) continue;
     const model = trainingModels.get(run.model);
@@ -779,8 +783,9 @@ async function refreshLearningState() {
     if (typeof run.report.heldout_loss_after === 'number') {
       card.append(node('p', 'Held-out loss ' + run.report.heldout_loss_before.toFixed(3) + ' → '
         + run.report.heldout_loss_after.toFixed(3) + ' · lower means the model better predicts these example answers.'));
-    }
-    if (run.id !== data.active) card.append(learningButton('Activate adapter', async () => {
+    } else card.append(node('p', 'No held-out comparison. Include examples from more conversations for a quality check.', 'muted'));
+    if (run.activation_block) card.append(node('p', 'Activation blocked. ' + run.activation_block, 'conflict'));
+    else if (run.id !== data.active) card.append(learningButton('Activate adapter', async () => {
       await api('learning/activate', {id: run.id});
       learningNotice.textContent = 'Adapter activated.';
       await refreshLearningState();
@@ -788,7 +793,7 @@ async function refreshLearningState() {
     adapterResults.append(card);
   }
   if (Array.from(compareAdapter.options).some(option => option.value === selected)) compareAdapter.value = selected;
-  if (data.active) adapterResults.append(learningButton('Roll back active adapter', async () => {
+  if (data.active || data.blocked) adapterResults.append(learningButton('Roll back active adapter', async () => {
     await api('learning/rollback', {});
     await refreshLearningState();
   }));
@@ -848,6 +853,7 @@ qwenPlan.append(planTitle,
   planStatus, planChoices);
 qwenVersions.append(node('summary', 'Personal chat adapters'),
   node('p', 'An adapter changes personal replies for this checkpoint. Project chats and Mira stay on their original models. Switching clears the loaded model.', 'muted'),
+  node('p', 'JARVIS blocks activation if held-out loss increases overall or on writing style, or if the adapter fails a check the base model passed.', 'muted'),
   versionList);
 qwenPlan.hidden = qwenVersions.hidden = true;
 trainingSetup.append(qwenPlan, qwenVersions);
@@ -1085,9 +1091,9 @@ function showQwenVersions(data) {
       await refreshLearningState();
       learningJob.scrollIntoView({block: 'nearest'});
     }));
-    if (data.active !== row.id) card.append(learningButton('Use in personal chat', async () => {
-      const warning = !row.evaluation ? 'This adapter has no recorded checks. ' :
-        row.evaluation.regressions.length ? 'Some checks regressed. ' : '';
+    if (row.activation_block) card.append(node('p', 'Activation blocked. ' + row.activation_block, 'conflict'));
+    else if (data.active !== row.id) card.append(learningButton('Use in personal chat', async () => {
+      const warning = !row.evaluation ? 'This adapter has no recorded checks. ' : '';
       if (window.confirm(warning + 'Use adapter ' + row.id.slice(0, 10) + ' in personal Qwen replies? You can switch back to the base model.')) {
         await switchVersion('activate', {adapter_id: row.id});
       }

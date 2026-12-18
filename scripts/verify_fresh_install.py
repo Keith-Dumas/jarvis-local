@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import tomllib
+import zipfile
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import distribution
@@ -38,10 +39,19 @@ def install(tmp, run):
     for path in (
         ROOT / "pyproject.toml",
         ROOT / "README.md",
+        ROOT / "LICENSE",
         *(ROOT / package).rglob("*.py"),
         *(ROOT / package / "static").glob("*"),
     ):
-        if path.suffix in {".toml", ".md", ".py", ".html", ".js", ".css", ".svg"}:
+        if path.name == "LICENSE" or path.suffix in {
+            ".toml",
+            ".md",
+            ".py",
+            ".html",
+            ".js",
+            ".css",
+            ".svg",
+        }:
             check(path.is_file() and not path.is_symlink(), "Unexpected source link")
             target = source / path.relative_to(ROOT)
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -49,6 +59,12 @@ def install(tmp, run):
     pip = [sys.executable, "-I", "-B", "-m", "pip"]
     run(*pip, "wheel", "--no-index", "--no-deps", "--no-build-isolation", source)
     (wheel,) = tmp.glob("jarvis_local-*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        notices = [n for n in archive.namelist() if n.endswith("/LICENSE")]
+        check(
+            len(notices) == 1 and archive.read(notices[0]) == (ROOT / "LICENSE").read_bytes(),
+            "Missing or incorrect license in the application wheel",
+        )
     env = tmp / "env"
     run(sys.executable, "-I", "-B", "-m", "venv", "--without-pip", env)
     python = env / "bin/python"

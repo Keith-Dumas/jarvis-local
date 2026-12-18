@@ -65,7 +65,7 @@ def train(directory, rows, tokenizer, base, profile):
         ),
     )
     parameters = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(parameters, lr=2e-4)
+    optimizer = torch.optim.AdamW(parameters, lr=2e-4, foreach=False)
 
     def loss(row):
         _, _, prefix, answer = row
@@ -94,7 +94,11 @@ def train(directory, rows, tokenizer, base, profile):
         torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
         optimizer.step()
         losses.append(batch_loss.item())
+        del batch_loss
         emit(stage="training", done=len(losses), total=len(fit))
+    # The last backward pass retains gradients and Adam moments until released.
+    optimizer.zero_grad(set_to_none=True)
+    del optimizer
     emit(stage="evaluating_adapter", done=0, total=len(holdout))
     after = heldout_loss()
     if after is not None and not (math.isfinite(before) and math.isfinite(after)):

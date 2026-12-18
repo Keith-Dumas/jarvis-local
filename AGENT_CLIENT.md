@@ -1,18 +1,25 @@
 # Ask JARVIS from Codex
 
-Use this client on the JARVIS laptop for a second opinion on a selected snippet or a
-test case. It uses Python's standard library and the existing JARVIS service. Open
-**JARVIS Local** first. No package installation or additional listening port is needed.
+Use this client on the computer running JARVIS for a second opinion on a
+code snippet or test case. Follow the [setup guide](GETTING_STARTED.md)
+and open **JARVIS Local** first. The client uses Python's standard library
+and the existing service. It needs no extra packages or listening port.
 
 ## Submit one task
 
-Run from the project directory. Use the agent ID in `status`, such as `worker1`, only
-when the device is enabled, online and available.
+From the project directory, list the devices first. Use an enabled, online
+device that is free to take a task. Replace `worker1` below with its exact
+ID from `status`. See [add a PC](deploy/agents/README.md) or
+[connect an iPhone](PHONE_AGENT.md) if your device is missing.
 
 ```sh
-# Run from the project root.
 python3 -I scripts/jarvis_agents.py status
-python3 -I scripts/jarvis_agents.py run --mode delegate --agent worker1 <<'TASK'
+```
+
+Submit a short example to that device.
+
+```sh
+python3 -I scripts/jarvis_agents.py run --mode delegate --agent worker1 --deadline 120 <<'TASK'
 Review this function. Suggest a test for empty input and a small correction.
 def first(items):
     return items[0]
@@ -32,6 +39,20 @@ python3 -I scripts/jarvis_agents.py wait "$job" --timeout 300
 To interrupt a running job, run `python3 -I scripts/jarvis_agents.py cancel "$job"`
 from a second terminal, then check `job` again. A cancellation request can arrive
 after work has finished. It cannot recall text already sent to a device.
+
+## Choose a time limit
+
+`run --deadline` gives JARVIS **10–1800 seconds** for the whole job, including
+review and synthesis. The default is **900 seconds**. The example above allows
+120 seconds of work. The JSON API accepts the same integer as `deadline_s`.
+Running jobs report `remaining_s`. At the limit JARVIS requests cancellation
+and reports `cancelled` with stage `Time limit reached`. A remote model may
+still be finishing. Check its state before resubmitting. A longer deadline
+does not extend a device's own limits or authorization.
+
+`wait --timeout` controls only how long this client polls. For example, the
+300-second wait above lets the client see a shorter task finish or clean up.
+If polling stops first, check `job` or `wait` again using the same ID.
 
 ## Choose who sees the task
 
@@ -81,10 +102,10 @@ runner. The two byte counts measure JSON payloads and exclude SSH framing.
 
 `wait` uses a bounded, authenticated wait. The server wakes the client when the task
 finishes, or returns a snapshot after one second. A single waiting connection per
-scope can sleep. Other readers get an immediate snapshot. The default deadline
-is 900 seconds. Choose
-1–3600 seconds with `--timeout`. Individual HTTP calls have a 15-second timeout
-or the remaining wait budget, whichever is shorter. No submission is retried.
+scope can sleep. Other readers get an immediate snapshot. The default polling
+timeout is 900 seconds. Choose 1–3600 seconds with `--timeout`. Each HTTP
+call times out after 15 seconds or the remaining wait budget, whichever is
+shorter. No submission is retried.
 
 JARVIS tracks one current task across the interface and command line. All users of
 the same scoped key share one latest client job. The next accepted client job
@@ -109,7 +130,7 @@ a shell argument, log or chat. Keep the browser and phone credentials separate.
 An example request body for `run` is
 
 ```json
-{"mode":"delegate","agents":["worker1"],"prompt":"Suggest one test for empty input.","allow_tools":false}
+{"mode":"delegate","agents":["worker1"],"prompt":"Suggest one test for empty input.","allow_tools":false,"deadline_s":120}
 ```
 
 The service returns HTTP 202 and an ID. A cancellation body contains just the
@@ -136,8 +157,11 @@ selects one available machine without submitting your text. **Auto · pick one**
 starts local. Check devices you allow, choose the task type and goal, then
 read the recipient beside **Run task**. The form selects one device using
 availability, capabilities, length and your recent Auto timings and ratings
-in this tab. It disables workspace actions. It does not enforce a completion
-deadline or measure correctness automatically.
+in this tab. It disables workspace actions. Check correctness yourself.
+
+Under **Time limit → Stop waiting after**, choose 1, 2, 5, 15 or 30 minutes
+before submission. The 15-minute default and cancellation behavior also
+apply in Auto mode.
 
 For a second opinion, explicitly choose **Parallel answers** or **Review a draft**.
 Inspect the individual replies. Differences can be as small as punctuation.

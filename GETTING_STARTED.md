@@ -1,4 +1,4 @@
-# Start using JARVIS Local 2.0
+# Start using JARVIS Local 2.1
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
@@ -14,20 +14,54 @@ A Linux VM is an option to investigate on a Windows computer. Use the
 browser inside the VM. GPU, USB and service integration in a VM or WSL
 have not been verified.
 
-Run these commands in a terminal. The install normally downloads Python
-dependencies. Model weights are separate.
+### Fresh install
+
+Extract a trusted release to a new, writable folder. From the folder containing
+`install.py`, run the following as your regular user. Choose **one** installation
+method. The first command checks prerequisites without writing or downloading
+anything. The second installs JARVIS using dependency wheels from PyPI.
 
 ```bash
-python3 --version
-python3 -m venv .venv
-.venv/bin/python -m pip install .
+python3 install.py --dry-run
+python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.0.1`. If Python cannot create the environment, install the
-`venv` package matching your Python version through your Linux distribution.
-Run later commands from the same project folder. In a new terminal, repeat
-any environment settings you chose.
+Expect `2.1.0`. The installer creates a private `.venv` and checks the
+dependencies and launcher. It leaves existing environments alone. It does
+not download models, initialize your library, scan files or start the server.
+If Python cannot create the environment, install the matching `venv` package
+with `ensurepip` through your distribution. If `.venv` already exists, check
+its version or use a fresh release folder. Keep the old installation intact.
+
+### Offline alternative
+
+On an online Linux computer with matching Python version, architecture and
+compatible system libraries, download the build and runtime wheels for this
+release. Use a new directory and a trusted package source.
+
+```bash
+python3 -m pip download --only-binary=:all: --dest wheels \
+  'setuptools>=75' wheel 'pypdf>=5,<7' 'ijson>=3.4,<4' 'Pillow>=12,<13'
+```
+
+Copy the complete `wheels` directory beside `install.py` on the offline
+machine. Run these commands there. This mode disables the package index.
+The dry run checks that the directory exists. The install checks the wheels.
+
+```bash
+python3 install.py --wheelhouse ./wheels --dry-run
+python3 install.py --wheelhouse ./wheels
+.venv/bin/jarvis --version
+```
+
+### Manual alternative
+
+For a manual installation in a fresh folder, run
+`python3 -m venv .venv` and `.venv/bin/python -m pip install .`. This route
+uses your own pip settings and skips the installer's safeguards.
+Run later commands from the project folder. In a new terminal, repeat any
+environment settings you chose.
 
 ## 2. Open the app privately
 
@@ -125,6 +159,10 @@ The app checks for changes while this page is visible and idle. Choose a
 ready device, use **Try an example**, read the recipient and select **Run task**.
 The task box is separate from chat. No other computer is required for normal chat.
 
+Open **Time limit → Stop waiting after** to choose 1, 2, 5, 15 or 30 minutes.
+The default is 15 minutes for the whole task. At the limit JARVIS requests
+cancellation. Check the device before retrying because it may still be finishing.
+
 - **Laptop only** and multi-agent synthesis need the native Qwen 4 SC117
   profile. If you only installed Ollama, start in **Chat** instead.
 - **Manage PCs** opens **Settings → Computers**. First use the
@@ -134,8 +172,10 @@ The task box is separate from chat. No other computer is required for normal cha
   verifies it again before making it available. **Pause** blocks new tasks.
   To retire a PC, follow the removal guide in the kit.
 - **iPhone setup** opens **Settings → iPhone**. Follow the
-  [phone guide](PHONE_AGENT.md). Authorization lasts up to an hour and ends
-  if the JARVIS service restarts.
+  [phone guide](PHONE_AGENT.md) to load a compatible text model and start
+  its local server manually in OnDevice. Keep the app open and the phone
+  unlocked. Test a sample before authorizing the model. Authorization lasts
+  up to an hour and ends if the JARVIS service restarts.
 - A ready PC or phone can answer a separate task in **One remote agent**
   mode without loading the laptop model. Coding clients use a
   [restricted API](AGENT_CLIENT.md) and cannot approve actions or manage PCs.

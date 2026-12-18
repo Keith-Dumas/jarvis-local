@@ -92,8 +92,14 @@ def exercise(page, app, server):
     expect(versions).to_contain_text("Checks passed · Base 2/2 · Adapter 1/2")
     expect(versions).to_contain_text("Regressions · tool choice")
 
+    expect(versions).to_contain_text("Activation blocked.")
+    expect(versions.get_by_text("Use in personal chat", exact=True)).to_have_count(0)
+    versions.get_by_text("Test writing and tools", exact=True).click()
+    expect(versions).to_contain_text("Checks passed · Base 2/2 · Adapter 2/2")
+    expect(versions).not_to_contain_text("Activation blocked.")
+
     def acknowledge(dialog):
-        assert "Some checks regressed" in dialog.message
+        assert "Use adapter" in dialog.message
         dialog.accept()
 
     page.once("dialog", acknowledge)
@@ -144,14 +150,16 @@ def main():
 
     def evaluate(learner, model, ident, cancel, progress):
         assert model == MODEL and ident == ADAPTER
+        recovered = candidate["evaluation"] is not None
+        candidate["activation_block"] = None if recovered else "One check regressed."
         candidate["evaluation"] = {
-            "passed": {"base": 2, "adapter": 1},
+            "passed": {"base": 2, "adapter": 2 if recovered else 1},
             "total": 2,
             "synthetic_checks": {
                 "base": {"tool_choice": True, "writing": True},
-                "adapter": {"tool_choice": False, "writing": True},
+                "adapter": {"tool_choice": recovered, "writing": True},
             },
-            "regressions": ["tool_choice"],
+            "regressions": [] if recovered else ["tool_choice"],
         }
         return candidate["evaluation"]
 

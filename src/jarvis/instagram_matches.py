@@ -18,6 +18,7 @@ from .read_snapshot import snapshot
 
 MAX_THREADS = 128
 EDGE = 64
+INTERIOR = 16
 MAX_PROFILES = 64
 MAX_PAIRS = 50
 MAX_ORIGINS = 16
@@ -39,6 +40,28 @@ _EDGES = " UNION ".join(
     f"ORDER BY julianday(occurred_at) {direction}, id {direction} LIMIT {EDGE})"
     for direction in ("ASC", "DESC")
 )
+
+
+# Long conversations may have been renamed in older exports. Seek directly
+# into the time index at each quartile, without counting or scanning the
+# intervening rows. The UNION removes duplicated ids for uneven timelines.
+_INTERIOR = " UNION ".join(
+    "SELECT * FROM (SELECT id FROM import_records INDEXED BY records_thread_time "
+    "WHERE platform='instagram' AND thread_id=?1 AND julianday(occurred_at)>="
+    f"(SELECT first_time + (last_time-first_time)*{fraction} FROM bounds) "
+    f"ORDER BY julianday(occurred_at),id LIMIT {INTERIOR})"
+    for fraction in ("0.25", "0.5", "0.75")
+)
+_SAMPLE = f"""
+    WITH edges AS MATERIALIZED ({_EDGES}),
+    bounds AS MATERIALIZED (
+        SELECT min(julianday(r.occurred_at)) AS first_time,
+               max(julianday(r.occurred_at)) AS last_time
+        FROM edges e CROSS JOIN import_records r ON r.id=e.id
+        HAVING count(*)={2 * EDGE}
+    ),
+    sample AS MATERIALIZED (SELECT id FROM edges UNION {_INTERIOR})
+"""
 
 
 def _usable(author, excluded):
@@ -124,8 +147,7 @@ def _overlaps(db, thread, excluded, private):
     # alone is insufficient. A sample boundary cannot hide a third label at
     # the same instant because the second indexed seek covers all tie rows.
     anchors = db.execute(
-        f"WITH sample AS MATERIALIZED ({_EDGES}) "
-        "SELECT r.id,r.author,r.occurred_at,r.content FROM sample s "
+        _SAMPLE + "SELECT r.id,r.author,r.occurred_at,r.content FROM sample s "
         "CROSS JOIN import_records r ON r.id=s.id "
         f"WHERE {_ELIGIBLE} AND ({CONFIRMED_OWNER_AUTHOR_SQL}) "
         "AND r.occurred_at IS NOT NULL AND length(CAST(r.content AS BLOB)) BETWEEN 20 AND 1024 "
@@ -142,7 +164,8 @@ def _overlaps(db, thread, excluded, private):
         ):
             continue
         try:
-            if datetime.fromisoformat(instant).tzinfo is None:
+            timestamp = datetime.fromisoformat(instant)
+            if timestamp.tzinfo is None:
                 continue
         except ValueError:
             continue
@@ -165,8 +188,10 @@ def _overlaps(db, thread, excluded, private):
         yield (
             (owner["author"], candidate["author"]),
             (owner["id"], candidate["id"]),
-            instant,
-            hashlib.sha256(text.strip().encode()).digest(),
+            timestamp,
+            hashlib.sha256(" ".join(text.casefold().split()).encode()).digest(),
+            before,
+            after,
         )
 
 
@@ -194,11 +219,18 @@ def _review(db, after):
 
     times = defaultdict(set)
     texts = defaultdict(set)
+    # Disjoint origins must hold for the *whole* evidence set. Otherwise
+    # several alternating exports could corroborate both sides of a rename.
+    origins = defaultdict(lambda: (set(), set()))
     threads = list(islice(_thread_ids(db, after), MAX_THREADS + 1))
     for thread in threads[:MAX_THREADS]:
         if not thread:
             continue
-        for key, ids, instant, signature in _overlaps(db, thread, excluded, private):
+        for key, ids, instant, signature, earlier, later in _overlaps(
+            db, thread, excluded, private
+        ):
+            origins[key][0].update(earlier)
+            origins[key][1].update(later)
             if instant in times[key] or signature in texts[key]:
                 continue
             times[key].add(instant)
@@ -211,6 +243,8 @@ def _review(db, after):
     for key, ids in examples.items():
         anchor, name = key
         left, right = _normalize(anchor), _normalize(name)
+        if key in origins and not origins[key][0].isdisjoint(origins[key][1]):
+            continue
         if len(handles[left] | handles[right]) > 1:
             conflicts.add(right)
             continue

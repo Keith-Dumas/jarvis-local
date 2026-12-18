@@ -36,22 +36,38 @@ def conversation_attribution(db, platform, thread_id, project_id=None):
         if project_id
         else "1"
     )
+    # Resolve ownership once per distinct (sender, role), not once per
+    # message. Limit *before* filtering to bound work even for sparse projects.
+    # A separate covering-index probe distinguishes exactly 1000 from more.
     with db.connect() as connection:
         rows = connection.execute(
-            "SELECT r.author,r.role,r.kind," + SELF_AUTHOR_SQL + " AS author_is_self,"
-            "coalesce(json_extract(r.metadata,'$.active_branch'),1)!=0 "
-            "AND coalesce(json_extract(r.metadata,'$.withdrawn'),0)=0 AS eligible,"
-            + member
-            + " AS in_scope FROM import_records r INDEXED BY records_thread_time "
-            "WHERE r.platform=? AND r.thread_id=? "
-            "ORDER BY julianday(r.occurred_at) DESC,r.id DESC LIMIT 1001",
-            (*([project_id] if project_id else []), platform, thread_id),
+            f"""WITH sample AS MATERIALIZED (
+                SELECT r.platform,r.author,r.role,r.kind,
+                       coalesce(json_extract(r.metadata,'$.active_branch'),1)!=0
+                       AND coalesce(json_extract(r.metadata,'$.withdrawn'),0)=0 AS eligible,
+                       {member} AS in_scope
+                FROM import_records r INDEXED BY records_thread_time
+                WHERE r.platform=? AND r.thread_id=?
+                ORDER BY julianday(r.occurred_at) DESC,r.id DESC LIMIT 1000
+            ), observed AS MATERIALIZED (
+                SELECT DISTINCT platform,author,role,kind FROM sample
+                WHERE kind='message' AND eligible AND in_scope
+            )
+            SELECT NULL AS author, NULL AS role, 0 AS author_is_self,
+                   EXISTS(SELECT 1 FROM import_records INDEXED BY records_thread_time
+                          WHERE platform=? AND thread_id=? LIMIT 1 OFFSET 1000) AS truncated
+            WHERE EXISTS(SELECT 1 FROM sample)
+            UNION ALL
+            SELECT r.author,r.role,{SELF_AUTHOR_SQL},0 FROM observed r""",
+            (*([project_id] if project_id else []), platform, thread_id, platform, thread_id),
         ).fetchall()
     if not rows:
         return None
     senders = {}
-    for row in rows[:1000]:
-        if row["kind"] != "message" or not row["eligible"] or not row["in_scope"]:
+    truncated = False
+    for row in rows:
+        if row["author"] is None:
+            truncated = bool(row["truncated"])
             continue
         item = senders.setdefault(
             row["author"], {"author": row["author"], "is_self": False, "roles": set()}
@@ -66,8 +82,8 @@ def conversation_attribution(db, platform, thread_id, project_id=None):
         "observed_senders": observed,
         "roster_basis": "observed_message_senders",
         "sample_limit": 1000,
-        "sample_truncated": len(rows) > 1000,
-        "has_more": len(rows) > 1000 or len(names) > 50,
+        "sample_truncated": truncated,
+        "has_more": truncated or len(names) > 50,
     }
 
 

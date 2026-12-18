@@ -224,7 +224,11 @@ def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, a
         "0",
         "--cache-prompt",
         "--reasoning",
-        "off",
+        "auto",
+        "--reasoning-format",
+        "deepseek",
+        "--reasoning-budget",
+        "320",
     ]
 
 
@@ -342,8 +346,13 @@ def _read_events(response, allowed_tools=()):
             if stopped and (reason == "tool_calls") != bool(pending.calls):
                 raise StreamError("Qwen 4 tool stream ended inconsistently")
             value = delta.get("content", "")
-            # llama.cpp opens a stream with an assistant role and no text.
-            if value is None and (calls is not None or delta.get("role") == "assistant"):
+            # A reasoning-only frame may have null content. Preserve its
+            # timing record without copying private reasoning into the reply.
+            if value is None and (
+                calls is not None
+                or delta.get("role") == "assistant"
+                or isinstance(delta.get("reasoning_content"), str)
+            ):
                 value = ""
             if not isinstance(value, str):
                 raise ValueError
@@ -651,7 +660,7 @@ class ModelTurn:
                 needed = min(self.context, 1 << (required + 127).bit_length())
             self._grow(needed, deadline)
 
-    def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False):
+    def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False, reason=False):
         if self.cancel.is_set():
             raise Cancelled("Turn cancelled")
         # Only JARVIS supplies schemas. llama.cpp's built-in agent stays disabled.
@@ -666,6 +675,11 @@ class ModelTurn:
             "max_tokens": self.response_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
         }
+        # Separate the bounded internal budget from the visible answer. Keep
+        # ordinary chat, tool selection and short replies on the direct path.
+        if reason and not tools and self.response_tokens >= 640:
+            request.pop("chat_template_kwargs")
+            request["reasoning_effort"] = "low"
         # Independent agent work uses greedy decoding like the SSH worker.
         # Normal Chat and Mira retain their previous sampling configuration.
         if greedy:

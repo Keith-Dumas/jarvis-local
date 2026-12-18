@@ -151,6 +151,48 @@ class PersonalLearningTests(test_release.Fixture):
         with self.assertRaisesRegex(ValueError, "integrity"):
             self.learner.activate(next_run["id"])
 
+    def test_worsened_loss_blocks_activation_rollback_and_active_inference(self):
+        self.example("first")
+        self.example("second")
+
+        def train(action, request, directory, _fd, **_options):
+            sums = {}
+            for name in ADAPTER_FILES:
+                (directory / name).write_bytes(name.encode())
+                sums[name] = hashlib.sha256(name.encode()).hexdigest()
+            profile = TRAINING_MODELS[request["model"]]
+            return dict(
+                format=1,
+                base=profile.base,
+                revision=profile.revision,
+                files=sums,
+                training_message_ids=[request["pairs"][0]["id"]],
+                heldout_message_ids=[request["pairs"][1]["id"]],
+                heldout_loss_before=2.1,
+                heldout_loss_after=2.4,
+            )
+
+        with patch.object(self.learner, "_run", side_effect=train):
+            result = self.learner.train(self.learner.preview()["digest"])
+        ident = result["id"]
+        self.assertIn("loss increased", result["activation_block"])
+        path = self.learner.root / ident / "manifest.json"
+        path.write_text(json.dumps({**result, "activation_block": None}))
+        with self.assertRaisesRegex(ValueError, "Activation blocked"):
+            self.learner.activate(ident)
+        with self.db.connect() as c:
+            self.learner._save_selection(c, ident, None)
+        self.assertTrue(self.learner.status()["blocked"])
+        self.assertIsNone(self.learner.status()["active"])
+        with patch.object(self.learner, "_run", return_value={"answer": "test"}) as ask:
+            with self.assertRaisesRegex(ValueError, "Activation blocked"):
+                self.learner.ask("Synthetic")
+            ask.assert_not_called()
+            self.assertEqual(self.learner.ask("Synthetic", id=ident)["answer"], "test")
+        with self.db.connect() as c:
+            self.learner._save_selection(c, None, ident)
+        self.assertIsNone(self.learner.rollback()["active"])
+
     def test_cancel_never_publishes_partial_artifact(self):
         self.example("first")
         cancel = threading.Event()

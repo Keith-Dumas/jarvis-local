@@ -83,6 +83,10 @@ TOOL_DEFINITIONS = [
             "required": ["query"],
             "properties": {
                 "query": {"type": "string"},
+                "owner_only": {
+                    "type": "boolean",
+                    "description": "Search the user's own indexed messages by text, excluding unconfirmed senders and nearby replies.",
+                },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 10},
                 **{
                     key: {"type": "string", "description": label}
@@ -373,9 +377,20 @@ class ToolExecutor:
                 raise PermissionError("Turn cancelled")
             if name == "search_knowledge":
                 filters = {key: frozen[key] for key in SEARCH_FILTERS if key in frozen}
-                filters.update(knowledge_filters or {})
+                scope = dict(knowledge_filters or {})
+                owner_only = scope.pop("owner_only", False) or frozen.get("owner_only", False)
+                if scope.get("platform") and filters.get("platform") not in (
+                    None,
+                    "",
+                    scope["platform"],
+                ):
+                    raise ValueError("Search platform conflicts with the requested message source")
+                filters.update(scope)
                 value = self.retriever.search(
-                    frozen["query"], frozen.get("limit", 5), filters=filters or None
+                    frozen["query"],
+                    frozen.get("limit", 5),
+                    filters=filters or None,
+                    owner_only=owner_only,
                 )
             else:
                 value = self._dispatch(name, frozen, cancel)

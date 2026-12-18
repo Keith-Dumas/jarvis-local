@@ -5,9 +5,27 @@ short question, or review an explicitly shared draft. It runs separately from
 the laptop. No purchases, cloud account or desktop SSH credentials are needed
 for an existing OnDevice setup.
 
+## Choose the model on the phone
+
+Start [JARVIS Local](GETTING_STARTED.md) on Linux. On iOS you must manually
+open the app, load the model and start its local API server. Keep OnDevice
+in the foreground on an unlocked phone while using it. Connecting a cable
+or joining the network does not start the server or grant access.
+
+Choose a **text chat model already downloaded in OnDevice** that can answer
+a short question locally. JARVIS uses the app's OpenAI-compatible model list
+and chat endpoint. You can use a different model from your computer's.
+JARVIS does not install weights on the phone or switch models for you.
+
+In **JARVIS → Settings → iPhone → Help with model loading**, the first test
+uses the app's default acceleration and, when available, a 2,048-token
+context with thinking turned off. Ask “What is 2 + 2?” on the phone. If
+loading fails, close other models or try a smaller compatible model you have.
+Continue once the selected model can reply locally.
+
 ## Connect with OnDevice
 
-1. **On the phone**, test a local reply in OnDevice, leave the chat, then open
+1. **On the phone**, leave the test chat in OnDevice, then open
    **Studio home → Local API Server → Start**. Keep HTTPS enabled. If prompted,
    allow Local Network. Check that the model is still loaded and leave the
    app in front on the unlocked phone.
@@ -23,14 +41,18 @@ for an existing OnDevice setup.
 5. In OnDevice, choose **Authentication → Reveal key**. Enter the phone key
    only in the **Phone API key** field in local JARVIS. Never paste the key
    or a generated command into chat, a terminal, a screenshot or a support ticket.
-   Select **Connect**. Verify the displayed model.
+   Select **Connect**. Under **Test the model → Loaded model**, select the
+   exact model you tested on the phone. If it is missing, check OnDevice,
+   then reconnect.
 6. Select **Try a sample → Run on iPhone**. Check the answer. The elapsed
    time includes model checks, prompt processing and transfer. Any rate here
    is for the whole request. The phone app can report a different decode rate.
-7. Optional **Authorize for one hour → Open agents**. Select the phone as the
-   only worker and choose **Delegate** for a phone-only test, then **Run task**.
-   Try “Give one test case for a function returning the first list element.”
-   Review mode also sends the laptop draft. Only share text intended for this device.
+7. After a successful sample, optionally select **Authorize for one hour →
+   Open agents**. Under **How to work**, choose **One remote agent** and
+   select only the phone. Try “Give one test case for a function returning
+   the first list element.” Check the recipient before choosing **Run task**.
+   **Review a draft** also sends the laptop draft. Only share text intended
+   for this device.
 8. **Remove phone agent** stops delegation. **Clear and disconnect** also clears
    this tab. Stop the phone server when finished. A sent task can still finish.
 
@@ -50,10 +72,13 @@ app before proceeding. Do not switch off encryption to get past a warning.
   If the key is rejected or the public key changes, reconnect from step 1.
   No automatic task replay or fallback to another network. Keep the server
   off public networks and never forward the port through a router.
-- If the model changes, reconnect and repeat the sample. For slow answers
+- If you change models, remove the old authorization, reconnect, select the
+  new model, run another sample and authorize again. For slow answers
   shorten the task. One request at a time, up to 12,000 input characters,
   512 output tokens and a 90-second generation deadline. Truncated answers
   are excluded from delegated results. Check history settings on the phone.
+  The separate **Agents → Time limit** applies to the whole job. Its default
+  of 15 minutes does not extend the phone's generation limit or keep iOS awake.
 - **USB cable** is optional. Connect only the intended unlocked phone, accept
   the iOS trust prompt, and choose USB instead of Private network. Follow the
   same pin comparison. The Linux usbmuxd service must respond. A link speed

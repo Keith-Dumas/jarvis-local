@@ -25,6 +25,19 @@ can cause the model to repeat private phrases.
    for the appropriate model. Review old exports and backups separately.
    A rollback changes which adapter runs, while copies of the data may remain.
 
+### Which replies are eligible?
+
+Open **New ChatGPT conversations** or **New Instagram conversations** in
+Learning. Check the roles in context. For your own ChatGPT exports, the
+assistant text provides context and the user reply is the target. Instagram
+replies require sender confirmation. A suggestion, import or positive rating
+is not approval. Keep sensitive examples out of the dataset.
+
+An adapter with a recorded regression cannot be activated. Missing tests or
+small evaluation sets are weak evidence even when an adapter is eligible.
+Test writing and tool use before switching. An adapter stays on its matching
+base model and does not update a paired phone or worker.
+
 ## Optional runtimes
 
 The standard Python install provides the application and review screens.

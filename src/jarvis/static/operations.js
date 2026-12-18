@@ -122,6 +122,14 @@ const refreshAgents = (() => {
     node('small','Uses device capabilities, task length, elapsed times and your ratings for this type in this tab. Estimates are approximate.','muted'));
   const fields = node('div', undefined, 'agent-fields');
   fields.append(taskHeader,prompt,count,label('How to work', mode, 'mode'),mode,hint,autoBox,toolLabel,toolHint);
+  const timeLimit = node('select');
+  for (const mins of [1, 2, 5, 15, 30]) {
+    timeLimit.add(new Option(mins+' min',String(mins*60),mins===15,mins===15));
+  }
+  const limitOptions = node('details');
+  limitOptions.append(node('summary','Time limit'),label('Stop waiting after',timeLimit,'deadline'),
+    timeLimit,node('small','JARVIS cancels the task at the limit. Remote work may continue until the worker’s own limit.','muted'));
+  fields.append(limitOptions);
   const devices = node('div', undefined, 'agent-devices');
   const deviceTitle = node('h4', 'Devices');
   const refreshButton = action('Refresh', () => refresh());
@@ -244,7 +252,7 @@ const refreshAgents = (() => {
     count.textContent = (onPhone ? 'iPhone task · ' : '') + length.toLocaleString() + ' / ' + max.toLocaleString() + ' characters';
     count.className = length>max ? 'conflict' : 'muted';
     prompt.setAttribute('aria-invalid', String(length>max));
-    prompt.disabled = mode.disabled = busy;
+    prompt.disabled = mode.disabled = timeLimit.disabled = busy;
     sample.hidden = Boolean(prompt.value);
     sample.disabled = busy;
     for(const button of quickDevices.children){
@@ -428,7 +436,8 @@ const refreshAgents = (() => {
     completeChoice(data);
     if(!job||running())rating.hidden=true;
     const status = {running:'Working',done:'Complete',cancelled:'Cancelled',error:'Task failed'};
-    const elapsed = Number.isFinite(job?.elapsed_s) ? job.elapsed_s.toFixed(1)+' s' : '';
+    const elapsed = Number.isFinite(job?.elapsed_s) ? job.elapsed_s.toFixed(1)+' s' :
+      running() && Number.isFinite(job.remaining_s) ? job.remaining_s+' s left' : '';
     progress.textContent = job ? [status[job.status] || job.status,job.stage,elapsed,job.error].filter(Boolean).join(' · ') : '';
     shortcut.textContent = awaiting() ? 'Review requests' : running() ? 'Agents · Running' : 'Agents';
     $('home-go-agents').querySelector('small').textContent = awaiting() ? 'Review requests' :
@@ -529,6 +538,7 @@ const refreshAgents = (() => {
     error.textContent='';
     sync();
     try {
+      if (name==='run' && timeLimit.value!=='900') body.deadline_s=Number(timeLimit.value);
       const response = await api('agents/'+name,body);
       if (name==='run') {
         tools.checked=false;

@@ -30,7 +30,7 @@ from .project_readback import topic as project_topic
 from .projects import ProjectService
 from .providers import ChatProvider
 from .readiness import choose_route
-from .retrieval import Retriever, SearchLimit
+from .retrieval import Retriever, SearchLimit, owner_question
 from .routing import QWEN_POLICIES
 from .streaming import Cancelled, MessageAccumulator, StreamError, generation_stats
 from .summaries import SummaryService
@@ -335,7 +335,7 @@ class JarvisAgent:
             SummaryService(self.database, self.retriever, self.ollama, self.settings).recall(
                 query, project_id=project["id"] if project else None
             )
-            if retrieve
+            if retrieve and not owner_question(query)
             else []
         )
         budget = min(1500, self.settings.context_chars // 12)
@@ -534,7 +534,6 @@ class JarvisAgent:
         emit({"type": "route", **route_data})
         if cancel.is_set():
             raise Cancelled("Turn cancelled")
-        system, sources = self._context(retrieval["query"], route.model, project)
         schemas = self.tools.schemas
         if project:
             schemas = [
@@ -543,11 +542,32 @@ class JarvisAgent:
                 if not schema["function"]["name"].startswith(PERSONAL_TOOL_PREFIXES)
             ]
         allowed_tools = {schema["function"]["name"] for schema in schemas or []}
+        required_tool = self.tools.requested_read_tool(prompt, allowed_tools)
+        # Explicit read calls get their current result through the tool. A search
+        # for words in the command itself can leak unrelated records into context.
+        system, sources = self._context(
+            retrieval["query"], route.model, project, retrieve=required_tool is None
+        )
         system += (
             f"\nTool policy: {self.tools.policy}. Tools available for this turn: "
             + (", ".join(sorted(allowed_tools)) or "none")
             + ". Follow the supplied argument schemas."
         )
+        knowledge_filters = {"project_id": project["id"]} if project else {}
+        scope = owner_question(retrieval["query"])
+        if scope:
+            _, platform = scope
+            knowledge_filters["owner_only"] = True
+            if platform:
+                knowledge_filters["platform"] = platform
+            system += (
+                "\nThis question asks what the user wrote. Text searches are restricted to "
+                "owner-attributed messages"
+                + (f" on {platform}" if platform else "")
+                + ". Cite the user's relevant words with their exact K label. An observed sender "
+                "or a title alone cannot support a claim. If no excerpt supports the answer, "
+                "say so. Missing identity links or different wording can hide a match."
+            )
         if "search_knowledge" in allowed_tools and qwen4.canonical_model(route.model):
             system += (
                 " Prior search results stay in the transcript. Use current evidence. "
@@ -616,7 +636,6 @@ class JarvisAgent:
                     {"type": "inference", "phase": phase, "window": window, "warm": bool(cached)}
                 )
                 stream_options["native_turn"] = resources.enter_context(turn)
-                required_tool = self.tools.requested_read_tool(prompt, allowed_tools)
                 if required_tool:
                     stream_options["required_tool"] = required_tool
             searched = set()
@@ -725,7 +744,7 @@ class JarvisAgent:
                             conversation_id=conversation_id,
                             turn_id=turn_id,
                             cancel=cancel,
-                            knowledge_filters={"project_id": project["id"]} if project else None,
+                            knowledge_filters=knowledge_filters or None,
                         )
                     added_sources = []
                     if name == "search_knowledge":

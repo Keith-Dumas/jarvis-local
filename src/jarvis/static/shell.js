@@ -462,7 +462,7 @@ function installGettingStarted(){
     'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',
     link('Open projects','projects'));
   topic('phone','Run a task on iPhone',
-    'First get a reply inside OnDevice. Go back to Studio home → Local API Server → Start. Keep the phone unlocked. In JARVIS, choose Private network or USB and select Check server. Compare the full TLS public-key pin in OnDevice → Connection → OpenAI before entering the phone key. Test a sample. Authorize for one hour to use the phone in Agents. Private Wi-Fi supports manual tests only.',
+    'First get a reply inside OnDevice. Go back to Studio home → Local API Server → Start. Keep the phone unlocked. In JARVIS, choose Private network or USB and select Check server. Compare the full TLS public-key pin in OnDevice → Connection → OpenAI before entering the phone key. Test a sample. Authorize for one hour to use the phone in Agents. PocketPal over Wi-Fi supports manual tests only.',
     link('Open iPhone settings','settings','phone'));
   const miraTopic=topic('voice','Call Mira',
     'Open Mira — Local Companion from the desktop. In Call settings, check the conversation model, voice and JARVIS inbox access. Choose Use the JARVIS model if offered. Select Call Mira and allow microphone access to speak. Hang up ends the call.',

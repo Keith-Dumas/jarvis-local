@@ -35,6 +35,14 @@ htmlcov/
 *.webp
 *.mp4
 *.mov
+*.webm
+!docs/home.png
+!docs/library.png
+!docs/agents.png
+!docs/chat.png
+!docs/memory.png
+!docs/architecture.png
+!docs/tour.webm
 web-token
 companion-token
 agent-client-token

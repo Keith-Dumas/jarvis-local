@@ -243,8 +243,13 @@ class Qwen4Tests(unittest.TestCase):
             list(turn.chat_stream(messages, greedy=True))
             incoming = self.folder / "incoming.json"
             self.assertEqual(json.loads(incoming.read_text())["temperature"], 0)
+            list(turn.chat_stream(messages, greedy=True, reason=True))
+            self.assertEqual(json.loads(incoming.read_text())["reasoning_effort"], "low")
             list(turn.chat_stream(messages))
-            self.assertNotIn("temperature", json.loads(incoming.read_text()))
+            default = json.loads(incoming.read_text())
+            self.assertNotIn("temperature", default)
+            self.assertNotIn("reasoning_effort", default)
+            self.assertFalse(default["chat_template_kwargs"]["enable_thinking"])
 
     def test_required_native_tool_keeps_catalog_but_checks_selected_name(self):
         schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
@@ -580,6 +585,23 @@ class Qwen4Tests(unittest.TestCase):
         for data in examples:
             with self.subTest(data=data), self.assertRaises(StreamError):
                 list(qwen4._read_events(BytesIO(data)))
+
+    def test_reasoning_frames_keep_timings_without_exposing_internal_text(self):
+        data = (
+            b'data: {"choices":[{"delta":{"reasoning_content":"internal"}}]}\n'
+            b'data: {"choices":[{"delta":{"content":null,"reasoning_content":"private"}}],'
+            b'"timings":{"predicted_n":2}}\n'
+            b'data: {"choices":[{"delta":{"content":"Cedar"},"finish_reason":"stop"}]}\n'
+            b"data: [DONE]\n"
+        )
+        interim, visible, done = qwen4._read_events(BytesIO(data))
+        self.assertEqual(interim["timings"], {"predicted_n": 2})
+        self.assertEqual(interim["message"], {"role": "assistant", "content": ""})
+        self.assertEqual(visible["message"], {"role": "assistant", "content": "Cedar"})
+        self.assertEqual(done, {"message": {}, "done": True})
+        for invalid in (b"null", b"{}", b"false"):
+            with self.subTest(invalid=invalid), self.assertRaises(StreamError):
+                list(qwen4._read_events(BytesIO(data.replace(b'"private"', invalid))))
 
     def test_cumulative_decode_timings_survive_stream_translation(self):
         interim = {"predicted_n": 2, "predicted_ms": 50.178, "predicted_per_second": 19.929}

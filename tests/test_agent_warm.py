@@ -1,0 +1,37 @@
+"""Agent turns can hand the same model to the next ordinary chat."""
+
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from jarvis import agents, qwen4
+
+
+class CoordinatorWindowTests(unittest.TestCase):
+    def test_cold_agent_matches_chat_without_exceeding_available_memory(self):
+        for ram, vram, reply, expected in (
+            (40, 5700, 32768, 65536),
+            (40, 3000, 32768, 0),
+            (24, 5700, 32768, 0),
+            (40, 5700, 4096, 0),
+        ):
+            with self.subTest(ram=ram, vram=vram, reply=reply), tempfile.TemporaryDirectory() as d:
+                app = Mock()
+                app.agent.settings.database = Path(d) / "empty"
+                app.agent.chat_budget.return_value = dict(
+                    context_tokens=131072, response_tokens=reply
+                )
+                app.warm.take.return_value = None
+                with (
+                    patch.object(agents, "release_idle"),
+                    patch.object(qwen4, "memory_snapshot", return_value={"available_gib": ram}),
+                    patch.object(qwen4, "gpu_snapshot"),
+                    patch.object(qwen4, "free_vram_mib", return_value=vram),
+                    agents.coordinator(app, "fixture", threading.Event()),
+                ):
+                    pass
+                turn = app.warm.park.call_args.args[1]
+                self.assertEqual(turn.window, expected)
+                self.assertEqual(turn.response_tokens, reply)

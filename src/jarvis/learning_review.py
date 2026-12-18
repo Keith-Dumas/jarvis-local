@@ -1,6 +1,7 @@
 """Conversation-balanced review pages. Every choice is bound to the displayed text."""
 
 import re
+from heapq import nsmallest
 
 from .instagram_people import InstagramPeople
 from .learning_dataset import _id, _record, _scope
@@ -128,7 +129,7 @@ def new_conversations(dataset, platform, model=None, cursor=None):
         raise ValueError("Invalid conversation page")
     # Walk a limited batch of source threads, then release SQLite before starting
     # the offline tokenizer. A cursor refers to the last thread, never to a mutable offset.
-    choices, seen, skipped = [], set(), 0
+    buckets = []
     with snapshot(dataset.db, "style-discovery") as (db, cache):
         reviewed = {
             row[0]
@@ -147,23 +148,29 @@ def new_conversations(dataset, platform, model=None, cursor=None):
                 )
             threads = cache["threads"]
         else:
-            threads = [
+            threads = (
                 r[0]
                 for r in db.execute(
                     """SELECT DISTINCT thread_id FROM import_records INDEXED BY records_thread_time
                 WHERE platform='chatgpt' AND length(thread_id) BETWEEN 1 AND 500
                 ORDER BY thread_id"""
                 )
-            ]
-        groups = sorted((_digest([platform, t]), t) for t in threads)
-        eligible = [
-            (key, t)
-            for key, t in groups
-            if (not cursor or key > cursor) and "source:thread:" + key not in reviewed
-        ]
-        selected = eligible[:32]
+            )
+        # Keep a single page and lookahead in memory, even for a huge archive.
+        groups = ((_digest([platform, t]), t) for t in threads)
+        # A ChatGPT prompt is often preceded by a long assistant response.
+        # Scan more threads for brief pairs without inflating the output.
+        page_size = 128 if platform == "chatgpt" else 32
+        eligible = nsmallest(
+            page_size + 1,
+            (
+                (key, t)
+                for key, t in groups
+                if (not cursor or key > cursor) and "source:thread:" + key not in reviewed
+            ),
+        )
         last = None
-        for key, thread in selected:
+        for key, thread in eligible[:page_size]:
             last = key
             page = dataset.candidates(
                 {"platform": platform, "thread_id": thread}, limit=24, _connection=db
@@ -175,38 +182,55 @@ def new_conversations(dataset, platform, model=None, cursor=None):
                     pair["state"] != "pending"
                     or len(question) + len(answer) > 160
                     or re.search(r"https?://|www\.|[@#]|\d{3}|[<>]", question + " " + answer, re.I)
-                    or answer.casefold() in seen
                 ):
-                    continue
-                if db.execute(
-                    """SELECT 1 FROM import_records WHERE id IN (?,?) AND
-                    (coalesce(json_array_length(metadata,'$.attachments'),0)>0
-                     OR coalesce(json_extract(metadata,'$.non_text_parts'),0)>0)""",
-                    tuple(record["id"] for record in pair["records"]),
-                ).fetchone():
                     continue
                 bucket.append(pair)
             if bucket:
-                # Alternate concise, Unicode and conversational turns without requiring
-                # an English word count. The user still reviews every actual exchange.
-                goal = len(choices) % 3
+                # Prefer substantive replies while rotating concise, Unicode
+                # and longer conversational turns. Use stable ties across scans.
+                goal = len(buckets) % 3
 
                 def rank(example, goal=goal):
                     text = example["answer"]
                     preferred = (len(text) <= 14, not text.isascii(), len(text.split()) >= 4)[goal]
-                    return (not preferred, abs(len(text) - (8, 18, 36)[goal]))
+                    return (
+                        len(text.strip()) < 3,
+                        not preferred,
+                        abs(len(text) - (8, 18, 36)[goal]),
+                        example["id"],
+                    )
 
-                choice = min(bucket, key=rank)
-                choices.append(choice)
-                seen.add(choice["answer"].casefold())
-                if len(choices) == BATCH:
+                # The preferred reply may exceed the 64-token limit once the
+                # template and prompt are included. Keep short alternatives.
+                preferred = min(bucket, key=rank)
+                rest = sorted(
+                    (pair for pair in bucket if pair is not preferred),
+                    key=lambda pair: (len(pair["question"]) + len(pair["answer"]), rank(pair)),
+                )
+                buckets.append([preferred, *rest[:3]])
+                if len(buckets) == BATCH:
                     break
-    fit = qwen4_dataset.trial_fit(model, choices, []) if model and choices else None
+    # One offline tokenizer call for at most 12 x 4 pending exchanges. No
+    # automatic approval. If no reply fits, show the shortest with a warning.
+    pool = [pair for bucket in buckets for pair in bucket]
+    fit = qwen4_dataset.trial_fit(model, pool, []) if model and pool else None
     if fit:
-        for pair, n in zip(choices, fit["lengths"], strict=True):
+        for pair, n in zip(pool, fit["lengths"], strict=True):
             pair["tokens"] = n
-            if n > fit["limit"]:
+    choices, seen, skipped = [], set(), 0
+    for bucket in buckets:
+        if fit:
+            limit = fit["limit"]
+            bucket.sort(key=lambda pair: max(0, pair["tokens"] - limit))
+        for pair in bucket:
+            key = " ".join(pair["answer"].casefold().split())
+            if key in seen:
+                continue
+            seen.add(key)
+            choices.append(pair)
+            if fit and pair["tokens"] > fit["limit"]:
                 skipped += 1
+            break
     return {
         "candidates": choices,
         "conversations": len(choices),

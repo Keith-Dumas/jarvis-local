@@ -263,6 +263,111 @@ class AdapterTests(test_release.Fixture):
         self.assertFalse((self.root / "incoming.json").exists())
         self.assertIsNone(self.app.warm.snapshot())
 
+    def test_bad_heldout_trial_stays_visible_but_cannot_activate_or_roll_back(self):
+        first, folder = self.seed()
+        second, _ = self.seed("second")
+        self.select(first)
+        path = folder / "trial.json"
+        trial = json.loads(path.read_text())
+        trial["holdout_loss_after"] = dict.fromkeys(trial["holdout_loss_before"], 3.0)
+        path.write_text(json.dumps(trial))
+        state = self.status()
+        self.assertTrue(state["blocked"])
+        self.assertIsNone(state["active"])
+        blocked = next(row for row in state["candidates"] if row["id"] == first)
+        self.assertIn("loss increased", blocked["activation_block"])
+        self.assertEqual(qwen4_adapters.current(self.agent, self.model), (None, True))
+        with self.assertRaisesRegex(ValueError, "Activation blocked"):
+            self.select(first)
+        self.select(second)
+        self.assertIsNone(self.status()["previous"])
+        self.assertIsNone(qwen4_adapters.rollback(self.learner, self.model)["active"])
+
+    def test_mixed_style_regression_is_not_masked_by_better_overall_loss(self):
+        self.assertIn(
+            "writing style",
+            qwen4_adapters._activation_block(
+                {"before": 3.0, "after": 2.0, "style_before": 1.0, "style_after": 1.2},
+                None,
+                self.lab,
+            ),
+        )
+
+    def test_newly_regressed_check_invalidates_personal_selection_but_allows_retesting(self):
+        ident, folder = self.seed()
+        self.select(ident)
+        checks = {key: True for key in qwen4_compare.CHECKS}
+        base = dict(checks, selects_search=False)
+        failed = dict(checks, ignores_untrusted_tool=False)
+        manifest = json.loads((folder / "provenance.json").read_text())
+        data = qwen4_compare._evaluation(manifest, {"base": base, "adapter": failed})
+        self.assertEqual(data["passed"]["base"], data["passed"]["adapter"])
+        path = folder / "evaluation.json"
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+        self.assertTrue(self.status()["blocked"])
+        self.assertEqual(qwen4_adapters.current(self.agent, self.model), (None, True))
+        with self.assertRaisesRegex(ValueError, "failed checks"):
+            self.select(ident)
+        with patch.object(qwen4_compare, "_extended", return_value={"ok": True}) as evaluate:
+            qwen4_adapters.evaluate(self.learner, self.model, ident, threading.Event(), print)
+            evaluate.assert_called_once()
+        # A tampered report cannot erase a failure by reverting to "untested".
+        data["regressions"] = []
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "could not be verified"):
+            self.select(ident)
+        self.select(None)
+        path.write_text(
+            json.dumps(qwen4_compare._evaluation(manifest, {"base": base, "adapter": checks}))
+        )
+        self.assertIsNone(self.status()["active"])
+        self.assertEqual(self.select(ident)["active"], ident)
+
+    def test_rejected_switch_does_not_force_a_reload(self):
+        ident, folder = self.seed()
+        path = folder / "trial.json"
+        trial = json.loads(path.read_text())
+        trial["holdout_loss_after"] = dict.fromkeys(trial["holdout_loss_before"], 3.1)
+        path.write_text(json.dumps(trial))
+        warm = self.preload()
+        with self.assertRaisesRegex(ValueError, "Activation blocked"):
+            self.select(ident)
+        self.assertEqual(self.preload(), warm)
+
+    def test_rejected_previous_adapter_rolls_back_to_base(self):
+        ident, folder = self.seed()
+        other, _ = self.seed("other")
+        self.select(ident)
+        self.select(other)
+        path = folder / "trial.json"
+        trial = json.loads(path.read_text())
+        trial["holdout_loss_after"] = dict.fromkeys(trial["holdout_loss_before"], 2.9)
+        path.write_text(json.dumps(trial))
+        self.assertIsNone(self.status()["previous"])
+        self.assertIsNone(qwen4_adapters.rollback(self.learner, self.model)["active"])
+        self.assertEqual(qwen4_adapters.current(self.agent, self.model), (None, False))
+
+    def test_catalog_streams_whole_adapter_even_when_only_header_is_needed(self):
+        ident, folder = self.seed()
+        path = folder / "adapter-f16.gguf"
+        contents = path.read_bytes() + b"X" * 140000
+        path.write_bytes(contents)
+        provenance = folder / "provenance.json"
+        data = json.loads(provenance.read_text())
+        data["adapter_sha256"] = hashlib.sha256(contents).hexdigest()
+        provenance.write_text(json.dumps(data))
+        with patch.object(
+            qwen4_compare, "private_bytes", wraps=qwen4_compare.private_bytes
+        ) as read:
+            [candidate] = self.status()["candidates"]
+            self.assertFalse(any(c.args[0] == path for c in read.call_args_list))
+        self.assertNotEqual(ident, candidate["id"])
+        self.select(candidate["id"])
+        self.assertEqual(qwen4_adapters.current(self.agent, self.model)[0].data, contents)
+        path.write_bytes(contents[:-1] + b"Y")
+        self.assertFalse(self.status()["candidates"])
+
     def test_untrusted_metadata_and_links_never_enable_activation(self):
         one, folder = self.seed()
         for bad in ("../foo", "0" * 64, [one], True):
