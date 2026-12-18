@@ -44,6 +44,7 @@ def route(handler, method, path):
                     "inbox": str(service.settings.inbox),
                     "organized": str(service.organized),
                     "watching": service.settings.import_watch,
+                    "paused": app.background.imports_paused(),
                     "watcher_error": app.watcher.error,
                     "progress": dict(service.progress),
                     "summary": store.summary(),

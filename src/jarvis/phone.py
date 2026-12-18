@@ -41,7 +41,7 @@ def _validate(body, chat, app):
     if (
         not isinstance(key, str)
         or not re.fullmatch(r"[!-~]{8,512}", key)
-        or key in (app.token, app.companion_token, getattr(app, "agent_token", None))
+        or key in (app.token, getattr(app, "agent_token", None))
     ):
         raise ValueError("Use only the API key configured in the iPhone app.")
     _target(body)
@@ -219,7 +219,6 @@ def run(body, chat, app, *, guard=None):
         for secret in (
             body["key"],
             app.token,
-            app.companion_token,
             getattr(app, "agent_token", None),
         )
     ):

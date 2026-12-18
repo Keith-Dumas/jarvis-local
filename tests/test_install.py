@@ -21,7 +21,7 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = self.root / ".venv"
-        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="2.1.0"')
+        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="2.1.1"')
         (self.root / "README.md").touch()
         (self.root / "LICENSE").write_text("Synthetic license")
         (self.root / "src/jarvis/static").mkdir(parents=True)

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import fcntl
 import gzip
+import io
 import json
 import os
 import queue
 import re
 import secrets
-import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,11 +22,11 @@ from . import (
     __version__,
     agents,
     coder,
-    companion_web,
     continuity_web,
     import_web,
     instagram_people_web,
     learning_web,
+    model_capacity,
     model_controls,
     ocr_web,
     organizer_web,
@@ -65,43 +65,6 @@ class Job:
     waiting: dict | None = None
 
 
-def open_mira(home):
-    """Launch the installed desktop companion without sharing either web token."""
-    desktop = Path.home() / "Desktop" / "jarvis-companion"
-    python = desktop / ".venv/bin/python"
-    launcher = desktop / "scripts/launch.py"
-    if (
-        home != Path.home() / ".local/share/jarvis"
-        or not python.is_file()
-        or not launcher.is_file()
-        or launcher.resolve() != launcher
-    ):
-        raise ValueError("Mira is unavailable here. Check the Mira Companion desktop shortcut.")
-    # A separate user service lets Mira outlive a JARVIS restart. The launcher's
-    # browser opens on this desktop and the microphone remains off until Call.
-    try:
-        subprocess.run(
-            [
-                "/usr/bin/systemd-run",
-                "--user",
-                "--collect",
-                "--quiet",
-                "--property=ExitType=cgroup",
-                "--",
-                str(python),
-                "-I",
-                str(launcher),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError("Could not open Mira. Use the Mira Companion desktop shortcut.") from exc
-
-
 class WebApp:
     def __init__(self, agent: JarvisAgent, token: str | None = None):
         self.agent = agent
@@ -114,12 +77,10 @@ class WebApp:
             agent.warm = self.warm
         self.token = token or self._token(agent.settings.home / "web-token")
         self.agent_token = self._token(agent.settings.home / "agent-client-token")
-        self.companion_token = companion_web.inbox_key(agent.settings.home)
         self.approvals = ApprovalBroker(agent.settings.approval_timeout)
         self.jobs = {}
         self.import_downloads = {}
         self.lock = threading.Lock()
-        self.last_mira_launch = -float("inf")
         self.phone_lock = threading.Lock()
         self.upload_lock = threading.Lock()
         self.import_thread = None
@@ -365,6 +326,34 @@ class LocalServer(ThreadingHTTPServer):
         super().server_close()
 
 
+def transcript_bytes(body):
+    """Keep a single emoji from widening a multi-megabyte JSON string to UCS-4."""
+    messages = body.get("messages", ())
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+    if len(messages) <= 80 and sum(len(m.get("content") or "") for m in messages) < 131072:
+        return encoder.encode(body).encode()
+    # Encode the two unbounded lists one row at a time. Preserve field order,
+    # separators and byte length so the gzip and plain HTTP paths agree.
+    stream = io.BytesIO()
+    stream.write(b"{")
+    for index, (name, value) in enumerate(body.items()):
+        if index:
+            stream.write(b",")
+        stream.write(encoder.encode(name).encode())
+        stream.write(b":")
+        if isinstance(value, list):
+            stream.write(b"[")
+            for position, row in enumerate(value):
+                if position:
+                    stream.write(b",")
+                stream.write(encoder.encode(row).encode())
+            stream.write(b"]")
+        else:
+            stream.write(encoder.encode(value).encode())
+    stream.write(b"}")
+    return stream.getvalue()
+
+
 def accepts_gzip(values):
     """Only compress on explicit client support. Respect q=0 and malformed offers."""
     found = False
@@ -433,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
     def _transcript(self, body):
         # Only authenticated saved transcripts. Never buffer live token events,
         # mix credentials into this body or spend time compressing tiny updates.
-        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        raw = transcript_bytes(body)
         encoded = False
         if 4096 <= len(raw) <= 16 * 1024 * 1024 and accepts_gzip(
             self.headers.get_all("Accept-Encoding", [])
@@ -461,11 +450,6 @@ class Handler(BaseHTTPRequestHandler):
         )
         if path.startswith("/api/") and not ticket_download:
             auth = self.headers.get_all("Authorization")
-            key = (
-                self.server.app.companion_token
-                if (self.command, path) in companion_web.ROUTES
-                else self.server.app.token
-            )
             if (
                 (self.command, path) in agents.SCOPES
                 and auth
@@ -476,11 +460,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.agent_client = True
                 return
             if (
-                key is None
-                or not auth
+                not auth
                 or len(auth) != 1
                 or not auth[0].isascii()
-                or not secrets.compare_digest(auth[0], "Bearer " + key)
+                or not secrets.compare_digest(auth[0], "Bearer " + self.server.app.token)
             ):
                 raise PermissionError("Authentication required")
 
@@ -513,8 +496,6 @@ class Handler(BaseHTTPRequestHandler):
             app = self.server.app
             db = app.agent.database
             if agents.route(self, method, path):
-                return
-            if companion_web.route(self, method, path):
                 return
             if ocr_web.route(self, method, path):
                 return
@@ -722,16 +703,9 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                         202,
                     )
-                elif path == "/api/mira/open":
-                    self._keys(body, set(), set())
-                    if self.path != path or self.headers.get_all("Origin") != [self.server.origin]:
-                        raise PermissionError("Open Mira from the local JARVIS page.")
-                    with app.lock:
-                        if time.monotonic() - app.last_mira_launch < 5:
-                            raise ValueError("Mira was just requested. Check the desktop browser.")
-                        app.last_mira_launch = time.monotonic()
-                    open_mira(app.agent.settings.home)
-                    self._json({"ok": True}, 202)
+                elif path == "/api/model-capacity":
+                    self._keys(body, {"model"}, {"model"})
+                    self._json(model_capacity.check(app, body["model"]))
                 elif path == "/api/model-load":
                     self._keys(body, {"model"}, {"model"})
                     app.load(body["model"])

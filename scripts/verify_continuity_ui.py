@@ -79,6 +79,7 @@ def main():
                 open_workspace(page, "library")
                 page.locator("#open-knowledge").click()
                 page.locator("#knowledge-query").fill("Cedar")
+                page.locator("#library-options > summary").click()
                 page.locator("#knowledge-platform").fill("documents")
                 page.locator("#continuity-search button[type=submit]").count()
                 page.get_by_role("button", name="Search", exact=True).last.click()

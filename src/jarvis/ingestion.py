@@ -4,6 +4,7 @@ import hashlib
 import io
 import mimetypes
 import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,41 +79,59 @@ def _read_document(path: Path, raw: bytes | None = None) -> tuple[str, str]:
     )
 
 
-def chunk_text(text: str, max_chars: int = 1400, overlap_lines: int = 2) -> list[dict]:
+# Preserve str.splitlines() boundaries (including CRLF and Unicode separators)
+# without materializing every line and line number for a multi-MiB export.
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _line_pieces(text, max_chars):
+    start = 0
+    number = 1
+    for match in _LINE_BREAK.finditer(text):
+        end = match.start()
+        for pos in range(start, max(start + 1, end), max_chars):
+            yield number, text[pos : min(pos + max_chars, end)]
+        number += 1
+        start = match.end()
+    for pos in range(start, len(text), max_chars):
+        yield number, text[pos : pos + max_chars]
+
+
+def iter_chunks(text: str, max_chars: int = 1400, overlap_lines: int = 2) -> Iterable[dict]:
+    """Yield the same cited chunks while retaining just the active window."""
     if max_chars < 1 or overlap_lines < 0:
         raise ValueError("Invalid chunk limits")
+    if len(text) < max_chars:
+        # Most messages fit in one chunk including the synthetic line terminator.
+        lines = text.splitlines()
+        if content := "\n".join(lines).strip():
+            yield dict(ordinal=0, start_line=1, end_line=len(lines), text=content)
+        return
+
     lines, numbers = [], []
-    for number, line in enumerate(text.splitlines(), 1):
-        for offset in range(0, max(1, len(line)), max_chars):
-            lines.append(line[offset : offset + max_chars])
-            numbers.append(number)
-    chunks: list[dict] = []
-    start = 0
-    ordinal = 0
-    while start < len(lines):
-        end = start
-        size = 0
-        while end < len(lines):
-            addition = len(lines[end]) + 1
-            if end > start and size + addition > max_chars:
-                break
-            size += addition
-            end += 1
-        content = "\n".join(lines[start:end]).strip()
-        if content:
-            chunks.append(
-                {
-                    "ordinal": ordinal,
-                    "start_line": numbers[start],
-                    "end_line": numbers[end - 1],
-                    "text": content,
-                }
-            )
-            ordinal += 1
-        if end >= len(lines):
-            break
-        start = max(start + 1, end - overlap_lines)
-    return chunks
+    size = ordinal = 0
+    for number, piece in _line_pieces(text, max_chars):
+        addition = len(piece) + 1
+        while lines and size + addition > max_chars:
+            if content := "\n".join(lines).strip():
+                yield dict(
+                    ordinal=ordinal, start_line=numbers[0], end_line=numbers[-1], text=content
+                )
+                ordinal += 1
+            # A long next line can force more than one overlapping window.
+            keep = min(overlap_lines, len(lines) - 1)
+            lines = lines[-keep:] if keep else []
+            numbers = numbers[-keep:] if keep else []
+            size = sum(map(len, lines)) + keep
+        lines.append(piece)
+        numbers.append(number)
+        size += addition
+    if content := "\n".join(lines).strip():
+        yield dict(ordinal=ordinal, start_line=numbers[0], end_line=numbers[-1], text=content)
+
+
+def chunk_text(text: str, max_chars: int = 1400, overlap_lines: int = 2) -> list[dict]:
+    return list(iter_chunks(text, max_chars, overlap_lines))
 
 
 def discover_files(path: Path) -> Iterable[Path]:

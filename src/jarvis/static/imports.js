@@ -100,28 +100,343 @@ const instagramComparison = (() => {
   compare.onclick = () => check('');
   return {reset};
 })();
+// Reuse the original forms and controls so drafts, focus and native file selection survive navigation.
+let libraryEntry;
+function stageLibrarySample() {
+  if (selectLibrarySection('imports')) libraryEntry.stageSample();
+}
+function setupLibraryEntry() {
+  if (libraryEntry) return;
+  const action = (label, icon, run) => {
+    const button = workspaceAction(label, run);
+    button.prepend(uiIcon(icon, 17));
+    return button;
+  };
+  const imports = $('imports');
+  const file = $('import-file');
+  const upload = $('upload-button');
+  const scan = $('scan-inbox');
+  const refresh = $('refresh-imports');
+  const path = $('inbox-path');
+  const form = $('import-upload-form');
+  const history = $('import-batches').closest('details');
+  const query = $('knowledge-query');
+  const searchPage = $('library-section-search');
+  const searchIntro = searchPage.querySelector('p');
+  const searchTitle = searchPage.querySelector('h3');
+  const add = action('Add files', 'plus', () => selectLibrarySection('imports'));
+  add.id = 'library-add-files';
+  const searchHead = node('div', undefined, 'library-row');
+  searchTitle.textContent = 'Search your library';
+  searchIntro.textContent = 'Find a phrase, a message or a document. Open an original record to check the source.';
+  searchHead.append(searchTitle, add);
+  searchIntro.before(searchHead);
+  const firstRun = node('section', undefined, 'library-welcome');
+  firstRun.hidden = true;
+  const firstText = node('div');
+  firstText.append(node('h3','Start with one file'),
+    node('p','Add a document or a chat export. Once imported, you can search it without loading a model.'));
+  const firstActions = node('div',undefined,'library-actions');
+  const firstFile = action('Add a file','plus',()=>selectLibrarySection('imports'));
+  firstFile.className = 'primary';
+  firstActions.append(firstFile, action('Try a sample note','pages',stageLibrarySample));
+  firstText.append(firstActions);
+  firstRun.append(uiIcon('inbox',30),firstText);
+  searchHead.before(firstRun);
+  query.type = 'search';
+  query.placeholder = 'Search messages, notes and documents…';
+  query.parentElement.className = 'library-query';
+  query.parentElement.firstChild.textContent = '';
+  query.setAttribute('aria-label','Search words');
+  query.before(uiIcon('search',20));
+  const filters = node('details',undefined,'library-options');
+  filters.id = 'library-options';
+  filters.append(node('summary','Search filters'));
+  const options = node('div',undefined,'library-filters');
+  for (const [name, field] of Object.entries(filterFields)) {
+    if (name !== 'query') options.append(field.parentElement);
+  }
+  const platform = filterFields.platform;
+  platform.parentElement.firstChild.textContent='Platform';
+  platform.placeholder='Instagram, GitHub, ChatGPT…';
+  const platforms=node('datalist');
+  platforms.id='library-platforms';
+  platform.setAttribute('list',platforms.id);
+  filters.append(platforms);
+  const clear = action('Clear filters','close',()=>{
+    for (const [key, field] of Object.entries(filterFields)) if (key !== 'query') field.value='';
+    semanticToggle.checked=false;
+    searchKnowledge.dispatchEvent(new Event('change',{bubbles:true}));
+    query.focus();
+  });
+  options.append(semanticLabel,clear);
+  filters.append(options);
+  findKnowledge.type = 'submit';
+  searchKnowledge.append(filters,summaryButton);
+  const browser = $('record-browser');
+  browser.querySelector('summary').textContent = 'Browse imported records';
+  browser.querySelector('h3').remove();
+  const narrow = node('details',undefined,'library-narrow');
+  narrow.id = 'library-narrow';
+  narrow.append(node('summary','Find records by category, sender or date'));
+  $('record-search-form').before(narrow);
+  narrow.append($('record-search-form'),activeRecordFilters);
+  const noMatches = node('div',undefined,'library-empty');
+  const retry = action('Edit search','search',()=>{ query.focus(); query.select(); });
+  noMatches.append(node('p','Try a shorter phrase or check your search filters.'),retry,
+    action('Check imports','inbox',()=>selectLibrarySection('imports')));
+  noMatches.hidden = true;
+  knowledgeResults.after(noMatches);
+  new MutationObserver(()=>{
+    noMatches.hidden = !knowledgeResults.childElementCount || !!knowledgeResults.querySelector('article');
+  }).observe(knowledgeResults,{childList:true});
+
+  const intro = path.previousElementSibling;
+  const title = intro.previousElementSibling;
+  title.textContent = 'Add to your inbox';
+  intro.textContent = 'JARVIS keeps the original and indexes readable text on this computer. Images are skipped.';
+  const columns = node('div',undefined,'library-add');
+  const chooser = form.querySelector('label');
+  const fileName = node('strong');
+  const fileHint = node('span');
+  chooser.className='library-drop';
+  chooser.replaceChildren(uiIcon('up',22),fileName,fileHint);
+  file.setAttribute('aria-label','Add an export or document');
+  chooser.append(file);
+  const sample = action('Try a sample note','pages',stageLibrarySample);
+  const remove = action('Clear selection','close',()=>{ file.value=''; selectionChanged(); file.focus(); });
+  const uploadActions = node('div',undefined,'library-actions');
+  upload.prepend(uiIcon('inbox',17));
+  uploadActions.append(upload,sample,remove);
+  const feedback = node('p','','library-feedback');
+  feedback.id = 'library-upload-note';
+  feedback.setAttribute('role','status');
+  const banner = node('p','','library-feedback');
+  banner.setAttribute('role','status');
+  const folder = node('section',undefined,'library-folder');
+  const folderHeading = node('h3','Use the inbox folder');
+  folderHeading.prepend(uiIcon('projects',20));
+  const copy = action('Copy path','pages',async()=>{
+    try {
+      await navigator.clipboard.writeText(path.textContent);
+      banner.textContent='Folder path copied. Paste it into the location bar of your file manager.';
+    } catch {
+      const selection=window.getSelection();
+      selection.selectAllChildren(path);
+      banner.textContent='The folder path is selected. Press Ctrl+C to copy it.';
+    }
+  });
+  copy.disabled=true;
+  const folderActions = node('div',undefined,'library-actions');
+  folderActions.append(copy,action('Open inbox organizer','projects',()=>selectLibrarySection('organizer')));
+  folder.append(folderHeading,node('p','For large archives or several files, place them directly in this folder. Leave ZIP files intact.','muted'),
+    path,folderActions,banner);
+  const statusBox = node('section',undefined,'library-scan');
+  const statusText = node('div');
+  const statusTitle=node('h3');
+  const scanResult=node('p','','library-feedback');
+  scanResult.setAttribute('role','status');
+  const scanActions=node('div',undefined,'library-actions');
+  scan.prepend(uiIcon('refresh',17));
+  refresh.textContent='Refresh';
+  scanActions.append(scan,refresh);
+  statusText.append(statusTitle,$('import-status'),scanResult);
+  statusBox.append(statusText,scanActions);
+  const next = node('div',undefined,'library-actions');
+  const search = action('Search library','search',()=>{
+    if(selectLibrarySection('search'))query.focus();
+  });
+  const checkSample=action('Search for Fernlight','search',()=>{
+    if (!selectLibrarySection('search'))return;
+    // A sample must never discard an existing query or change an indexing scope.
+    if(!query.value.trim()&&!Object.keys(knowledgeScope().filters).length&&!semanticToggle.checked){
+      query.value='Fernlight';
+      query.dispatchEvent(new Event('input',{bubbles:true}));
+      searchKnowledge.requestSubmit();
+    } else {
+      notice('Your search was kept. Search for Fernlight to find the sample note.');
+    }
+    query.focus();
+  });
+  checkSample.hidden = true;
+  const review=action('Review memory suggestions','memory',()=>selectMemorySection('review'));
+  next.append(checkSample,search,review);
+  history.classList.add('library-history');
+  intro.after(columns,statusBox,$('import-summary'),next,history);
+  form.append(uploadActions,feedback);
+  columns.append(form,folder);
+
+  // Keep the user's expanded reports in place across background checks.
+  let batches=[];
+  let rendered='';
+  function showReports() {
+    if (!history.open) return;
+    const fingerprint=JSON.stringify(batches);
+    if (fingerprint===rendered) return;
+    renderImportHistory(batches);
+    rendered=fingerprint;
+  }
+  history.ontoggle=showReports;
+  let staged=false;
+  let sampleUploaded=false;
+  let latestScan=0;
+  let busy=false;
+  let mode='loading';
+  function selectionChanged(isSample=false) {
+    staged=isSample;
+    const chosen=file.files[0];
+    fileName.textContent=chosen?chosen.name:'Choose a file or drop it here';
+    fileHint.textContent=chosen?chosen.size.toLocaleString()+' bytes · Select to change':'ChatGPT, Instagram, GitHub, text and PDF';
+    chooser.classList.toggle('has-file',!!chosen);
+    sample.hidden=!!chosen;
+    remove.hidden=!chosen;
+    upload.disabled=!chosen||busy;
+    feedback.textContent=staged?'Fictional note about a walk on the Fernlight trail. Choose Upload to inbox to keep and index it.':'';
+  }
+  function stage(files,isSample=false) {
+    if (busy || file.files.length) {
+      feedback.textContent=busy?'An upload is already in progress.':'Your current file is still selected. Clear it before choosing another.';
+      return;
+    }
+    if (files.length!==1) {
+      feedback.textContent='Choose one file at a time, or use the inbox folder for several files.';
+      return;
+    }
+    const transfer = new DataTransfer();
+    transfer.items.add(files[0]);
+    file.files=transfer.files;
+    selectionChanged(isSample);
+    upload.focus();
+  }
+  file.onchange=()=>selectionChanged();
+  for (const event of ['dragenter','dragover','dragleave','drop']) {
+    chooser.addEventListener(event, e=>{
+      e.preventDefault();
+      chooser.classList.toggle('dragging',event==='dragenter'||event==='dragover');
+      if(event==='drop')stage(e.dataTransfer.files);
+    });
+  }
+  selectionChanged();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const chosen=file.files[0];
+    if (busy||!chosen)return;
+    busy=upload.disabled=remove.disabled=file.disabled=true;
+    feedback.textContent='Copying '+chosen.name+' to the local inbox…';
+    try {
+      const response=await fetch('/api/import-upload?name='+encodeURIComponent(chosen.name),{
+        method:'POST',headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/octet-stream'},body:chosen,
+      });
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error||'Upload failed. Check the file and try again.');
+      sampleUploaded=staged;
+      checkSample.hidden=true;
+      scanResult.textContent='';
+      form.reset();
+      selectionChanged();
+      feedback.textContent=chosen.name+' was saved to the inbox. '+
+        (mode==='auto'?'Check import history for progress.':'Choose Scan inbox now to index it.');
+    } catch(error) {
+      feedback.textContent=error.message;
+    } finally {
+      busy=remove.disabled=file.disabled=false;
+      upload.disabled=!file.files.length;
+    }
+  };
+  scan.onclick=async()=>{
+    scan.disabled=true;
+    try {
+      await api('import-scan',{});
+      latestScan=Date.now();
+      scanResult.textContent='Scan queued. Check import history for results.';
+      setTimeout(()=>{
+        if (state.token && !$('shell').hidden && imports.checkVisibility())
+          refreshImports().catch(error=>{$('import-status').textContent=error.message;});
+      },750);
+    } catch(error) { scanResult.textContent=error.message; }
+    finally { scan.disabled=false; }
+  };
+  libraryEntry={
+    stageSample() {
+      const text='Fictional sample note\nThe Fernlight trail starts at the blue footbridge. Meet at 9 AM on Saturday.';
+      stage([new File([text],'fernlight-trail.txt',{type:'text/plain'})],true);
+    },
+    update(data) {
+      copy.disabled=!data.inbox;
+      batches=data.imports;
+      showReports();
+      if (latestScan && Date.now()-latestScan>5000) {
+        latestScan=0;
+        scanResult.textContent='';
+      }
+      if (sampleUploaded && batches.some(item=>item.filename==='fernlight-trail.txt' &&
+          item.status==='complete' && item.report.records>0)) {
+        sampleUploaded=false;
+        checkSample.hidden=false;
+        if (!busy && !file.files.length) feedback.textContent='Sample indexed. Choose Search for Fernlight to see the original note.';
+        scanResult.textContent='';
+      }
+      platforms.replaceChildren(...[...new Set(data.summary.categories.map(item=>item.platform))].map(value=>{
+        const option=node('option');
+        option.value=value;
+        return option;
+      }));
+      const count=(n,noun)=>n.toLocaleString()+' '+noun+(n===1?'':'s');
+      const {imports:total,records,pending_memories:pending}=data.summary;
+      $('import-summary').textContent=[count(total,'import'),count(records,'record'),count(pending,'memory suggestion')].join(' · ');
+      review.hidden=!pending;
+      firstRun.hidden=!!(records||total);
+      browser.dataset.empty=String(!records);
+      add.hidden=!firstRun.hidden;
+      mode=!data.watching?'manual':data.paused?'paused':'auto';
+      statusTitle.textContent={manual:'Manual scanning',paused:'Automatic scanning paused',auto:'Automatic scanning on'}[mode];
+      statusBox.classList.toggle('auto',mode==='auto');
+      if (data.progress?.filename) {
+        const p=data.progress;
+        const parts=[p.filename,p.phase];
+        if(p.bytes)parts.push(Math.round(p.bytes/1048576)+' MiB');
+        if(p.records)parts.push(p.records.toLocaleString()+(p.total_records?' of '+p.total_records.toLocaleString():'')+' records');
+        $('import-status').textContent=parts.join(' · ');
+      } else $('import-status').textContent=data.watcher_error || {
+        manual:'Choose Scan inbox now after adding files.',
+        paused:'Scan now or resume automatic imports in Activity → Background jobs.',
+        auto:'New files are picked up while JARVIS runs.',
+      }[mode];
+    },
+  };
+}
+
 async function refreshImports() {
   const request=++importsRequest;let data;try{data=await api('imports');}catch(error){if(request!==importsRequest)return;throw error;}if(request!==importsRequest)return;
   $('inbox-path').textContent=data.inbox;
-  $('import-summary').textContent=`${data.summary.imports} imports · ${data.summary.records} records · ${data.summary.pending_memories} memories to review`;
-  if(data.progress?.filename) {const p=data.progress;$('import-status').textContent=`${p.filename}: ${p.phase}${p.bytes ? ' · '+Math.round(p.bytes/1048576)+' MiB':''}${p.records ? ' · '+p.records.toLocaleString()+' records':''}${p.total_records ? ' of '+p.total_records.toLocaleString():''}`;}
-  else if(data.watcher_error) $('import-status').textContent=data.watcher_error;
-  else $('import-status').textContent=data.watching?'Inbox checked automatically while JARVIS is running.':'Automatic scanning is off. Use Scan inbox now.';
+  libraryEntry.update(data);
   const category=$('record-category').value;
   $('record-category').replaceChildren(node('option','All categories'));$('record-category').firstChild.value='';
   for(const item of data.summary.categories) {const option=node('option',`${item.platform} / ${item.kind} (${item.records})`);option.value=item.platform+'/'+item.kind;$('record-category').append(option);}
   $('record-category').value=category;
+  if($('record-browser').checkVisibility())await browseRecords();
+}
+function renderImportHistory(batches) {
+  const expanded = new Set(Array.from($('import-batches').querySelectorAll('details[open]'),el=>el.dataset.batchId));
   $('import-batches').replaceChildren();
-  for(const item of data.imports) {
+  if(!batches.length) $('import-batches').append(node('p','Your first report will appear here after a scan.','muted'));
+  for (const item of batches) {
     const card=node('div',undefined,'card');card.append(node('h3',item.filename),node('p',`${item.status} · ${item.report.records ?? 0} records · ${item.report.new_records ?? 0} new`));
     if(item.report.ignored_images)card.append(node('small',item.report.ignored_images.toLocaleString()+' images skipped'));
     if(item.report.ignored_private)card.append(node('small',item.report.ignored_private.toLocaleString()+' skipped for privacy'));
-    const details=node('details');details.append(node('summary','View import report'),node('pre',JSON.stringify(item.report,null,2)));card.append(details);
+    const details=node('details');
+    details.dataset.batchId=item.id;
+    details.append(node('summary','View import report'));
+    details.ontoggle=()=>{
+      if (details.open && !details.querySelector('pre'))
+        details.append(node('pre',JSON.stringify(item.report,null,2)));
+    };
+    details.open=expanded.has(item.id);
+    card.append(details);
     const download=node('button','Download original','quiet');download.onclick=safely(async()=>{const result=await api('import-download',{id:item.id});const link=node('a');link.href=result.url;link.download=item.filename;link.click();});card.append(download);
     if(['error','partial','interrupted'].includes(item.status)){const retry=node('button','Retry import','quiet');retry.onclick=safely(async()=>{await api('import-retry',{id:item.id});$('import-status').textContent='Retry queued.';});card.append(retry);}
     $('import-batches').append(card);
   }
-  if($('record-browser').checkVisibility())await browseRecords();
 }
 function resetRecordPage(){recordCursor='';recordNextCursor=null;recordCursors=[];recordOffset=0;}
 async function loadRecordProjects(){const request=++recordProjectsRequest;const items=await api('projects/list');if(request!==recordProjectsRequest)return;const previous=recordFilterFields.project_id.value;recordFilterFields.project_id.replaceChildren();const all=node('option','Whole library');all.value='';recordFilterFields.project_id.append(all);for(const project of items){const option=node('option',project.name+(project.status==='archived'?' · archived':''));option.value=project.id;recordFilterFields.project_id.append(option);}recordFilterFields.project_id.value=previous;}
@@ -136,6 +451,9 @@ async function browseRecords(){
   activeRecordFilters.textContent=Object.entries(params).filter(([key,value])=>key!=='q'&&value).map(([key,value])=>key+': '+(key==='project_id'?recordFilterFields.project_id.selectedOptions[0]?.textContent||value:value)).join(' · ')||'Scope: whole library';
   let data;try{data=await api('import-record-page?'+query);}catch(error){if(request!==recordRequest)return;$('import-records').setAttribute('aria-busy','false');$('record-prev').disabled=recordCursors.length===0;$('record-next').disabled=!recordNextCursor;throw error;}if(request!==recordRequest)return;$('import-records').setAttribute('aria-busy','false');$('import-records').replaceChildren();recordNextCursor=data.next_cursor;
   $('record-count').textContent=data.records.length?`${recordOffset+1}–${recordOffset+data.records.length} · ${data.has_more?'More records available':'End of this result set'} · ${data.search_mode==='lexical'?'Indexed word search':'Record browsing'}`:'No current records match these filters.';
+  if(!data.records.length && $('record-browser').dataset.empty==='true')
+    $('record-count').textContent='Your imported records will appear here.';
+  $('record-prev').parentElement.hidden=!recordCursors.length&&!data.has_more;
   $('record-prev').disabled=recordCursors.length===0;$('record-next').disabled=!data.has_more;
   for(const item of data.records){const card=node('div',undefined,'card');const button=node('button',item.title,'record-link');button.onclick=safely(()=>openRecord(item.id));card.append(button,node('small',`${item.platform} / ${item.kind} · ${item.author} (${item.role})`),node('p',item.preview));$('import-records').append(card);}
 }
@@ -241,12 +559,6 @@ async function refreshProposals(force=false){
     $('import-proposals').append(card);
   }
 }
-$('import-upload-form').onsubmit=safely(async event=>{
-  event.preventDefault();const file=$('import-file').files[0];if(!file)return;
-  $('upload-button').disabled=true;$('import-status').textContent='Uploading '+file.name+'…';
-  try {const response=await fetch('/api/import-upload?name='+encodeURIComponent(file.name),{method:'POST',headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/octet-stream'},body:file});const result=await response.json();if(!response.ok)throw new Error(result.error);$('import-upload-form').reset();$('import-status').textContent='Uploaded. Waiting for the inbox scan…';}finally{$('upload-button').disabled=false;}
-});
-$('scan-inbox').onclick=safely(async()=>{await api('import-scan',{});$('import-status').textContent='Inbox scan queued.';});
 $('refresh-imports').onclick=safely(refreshImports);
 $('record-search-form').onsubmit=safely(async event=>{event.preventDefault();resetRecordPage();await browseRecords();});
 function recordFiltersChanged(){if(JSON.stringify(recordParams())===recordScope)return;recordRequest++;resetRecordPage();$('import-records').setAttribute('aria-busy','false');$('record-count').textContent='Filters changed. Choose Find records to update these results.';$('record-prev').disabled=true;$('record-next').disabled=true;}

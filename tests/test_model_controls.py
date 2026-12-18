@@ -235,6 +235,21 @@ class ModelPreferenceWebTests(test_release.Fixture):
         self.thread.join(2)
         super().tearDown()
 
+    def test_chat_status_includes_both_saved_allocations_without_hardware_probe(self):
+        shared = save_token_budget(self.db, 16384, 4096)
+        native = save_token_budget(self.db, 131072, 8192, native=True)
+        with (
+            patch("jarvis.model_controls.memory_snapshot") as ram,
+            patch("jarvis.model_controls.gpu_snapshot") as gpu,
+        ):
+            code, content, _ = self.request("/api/status")
+        self.assertEqual(code, 200)
+        data = json.loads(content)
+        self.assertEqual(data["token_budget"], shared)
+        self.assertEqual(data["qwen4_budget"], native)
+        ram.assert_not_called()
+        gpu.assert_not_called()
+
     def test_settings_require_auth_and_validate_writes(self):
         self.assertEqual(self.request("/api/model-settings", headers={"Authorization": ""})[0], 403)
         self.assertEqual(

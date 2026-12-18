@@ -61,9 +61,7 @@ class PinTests(unittest.TestCase):
                 cls.der = ssl.PEM_cert_to_DER_cert(cert.read_text())
 
     def setUp(self):
-        self.app = SimpleNamespace(
-            token="synthetic-laptop", companion_token="companion", phone_lock=threading.Lock()
-        )
+        self.app = SimpleNamespace(token="synthetic-laptop", phone_lock=threading.Lock())
         self.addCleanup(phone_agent.forget, self.app)
         self.config = dict(TARGET, key="temporary-phone-key", tls_pin=self.pin, provider="ondevice")
         self.chat = dict(self.config, model="test-phone", task="ask", text="Synthetic data")

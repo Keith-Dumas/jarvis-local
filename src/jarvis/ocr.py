@@ -12,7 +12,7 @@ from .database import utc_now
 from .evidence import identifier
 from .import_store import ImportStore
 from .importers.formats import Record, digest
-from .ingestion import chunk_text
+from .ingestion import iter_chunks
 from .ocr_engine import MAX_TEXT, SUFFIXES, OcrEngine
 from .ocr_sources import copy_source
 
@@ -421,10 +421,10 @@ class OcrService:
                 )
                 c.executemany(
                     "INSERT INTO chunks(document_id,ordinal,start_line,end_line,text) VALUES (?,?,?,?,?)",
-                    [
+                    (
                         (document_id, ch["ordinal"], ch["start_line"], ch["end_line"], ch["text"])
-                        for ch in chunk_text(source_text)
-                    ],
+                        for ch in iter_chunks(source_text)
+                    ),
                 )
                 c.execute(
                     "INSERT INTO record_origins VALUES (?,?,?,?)",

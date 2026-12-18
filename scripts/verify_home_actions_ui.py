@@ -1,4 +1,4 @@
-"""Check the Home shortcuts with disposable records and a mocked desktop launcher."""
+"""Check the Home shortcuts and device settings with disposable records."""
 
 import os
 import tempfile
@@ -13,7 +13,86 @@ from verify_quick_find_ui import fixture
 from jarvis.web import LocalServer
 
 
-def exercise(page, server, launch):
+def first_run(page, server):
+    """A fresh library can try a note and inspect every setup step without committing data."""
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    models = []
+
+    def read_only(route):
+        request = route.request
+        if request.method != "GET" or not request.url.startswith(server.origin + "/"):
+            errors.append("Unexpected request")
+            route.abort()
+            return
+        if request.url.endswith(("/api/dashboard", "/api/status")):
+            result = route.fetch().json()
+            if request.url.endswith("/api/dashboard"):
+                result.update(
+                    conversations=[],
+                    projects=[],
+                    imports={},
+                    ocr={},
+                    memory=dict(approved=0, pending=0, conflicts=0, sources_needing_review=0),
+                )
+                result["inbox"].update(scanned=0, files=[], counts={})
+            else:
+                result.update(models=models, display_name="Juniper", native_default=False)
+            route.fulfill(json=result)
+        else:
+            route.continue_()
+
+    page.route("**/*", read_only)
+    page.goto(server.origin + "/#token=" + server.app.token)
+    home = page.locator("#home-dialog")
+    sample = page.locator("#home-sample")
+    expect(sample).to_be_visible()
+    expect(home.get_by_text("Set up local chat", exact=True)).to_be_visible()
+    expect(home.locator(".home-metrics")).to_have_count(0)
+    output = os.getenv("JARVIS_PREVIEW_DIR")
+    for theme in ("dark", "light"):
+        if page.locator("html").get_attribute("data-theme") != theme:
+            page.locator("#theme-toggle").click()
+        for width in (320, 390, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 888})
+            assert page.locator("#workspace-view").evaluate(
+                "el => el.scrollWidth <= el.clientWidth + 1"
+            )
+            assert home.evaluate(
+                """el => [...el.querySelectorAll('button')].every(
+                    b => b.scrollWidth <= b.clientWidth+1)"""
+            )
+            if output:
+                page.screenshot(path=str(Path(output) / f"new-{theme}-{width}.png"))
+    sample.focus()
+    page.keyboard.press("Enter")
+    file = page.locator("#import-file")
+    expect(page.locator("#library-section-imports")).to_be_visible()
+    assert file.evaluate("el => el.files[0].name") == "fernlight-trail.txt"
+    assert "Fernlight" in file.evaluate("el => el.files[0].text()")
+    file.set_input_files({"name": "draft.txt", "mimeType": "text/plain", "buffer": b"keep"})
+    page.locator("#open-home").click()
+    sample.click()
+    assert file.evaluate("el => el.files[0].name") == "draft.txt"
+    for label, target in [
+        ("Check models", "#settings-section-models"),
+        ("Inspect memory", "#memory-section-approved"),
+        ("Search library", "#knowledge-query"),
+        ("Open chat", "#prompt"),
+    ]:
+        page.locator("#open-home").click()
+        home.get_by_role("button", name=label, exact=True).click()
+        expect(page.locator(target)).to_be_visible()
+    models.append("fixture-chat")
+    page.reload()
+    expect(home.get_by_text("Start a conversation", exact=True)).to_be_visible()
+    expect(home.get_by_role("button", name="Choose a model")).to_be_visible()
+    assert not errors, errors
+    page.close()
+
+
+def exercise(page, server):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_default_timeout(5000)
@@ -23,9 +102,22 @@ def exercise(page, server, launch):
     page.goto(server.origin + "/#token=" + server.app.token)
     expect(page.locator("#home-content")).to_contain_text("Photo library")
     output = os.getenv("JARVIS_PREVIEW_DIR")
-    for width in (320, 390, 1280):
+    shortcuts = page.get_by_role("group", name="Quick actions")
+    expect(shortcuts.get_by_role("button")).to_have_count(6)
+    for width in (320, 390, 768, 1080, 1280):
         page.set_viewport_size({"width": width, "height": 856})
-        assert page.locator(".home-launch").evaluate("el => el.scrollWidth <= el.clientWidth+1")
+        available = page.locator("#home-dialog").evaluate("el => el.clientWidth")
+        columns = 2 if available <= 520 else 3 if available <= 930 else 6
+        assert shortcuts.evaluate(
+            """(el, cols) => {
+                const buttons = [...el.children];
+                return el.scrollWidth <= el.clientWidth + 1 &&
+                    buttons.every(b => b.scrollWidth <= b.clientWidth + 1) &&
+                    new Set(buttons.map(b => b.offsetLeft)).size === cols &&
+                    new Set(buttons.map(b => b.offsetTop)).size === buttons.length / cols;
+            }""",
+            columns,
+        )
         if output:
             page.screenshot(path=str(Path(output) / f"home-{width}.png"))
     page.locator("#home-go-agents").click()
@@ -52,6 +144,7 @@ def exercise(page, server, launch):
     page.go_forward()
     expect(page.locator("#phone-panel")).to_be_visible()
     for name, dest in (
+        ("computers", "computer-panel"),
         ("phone", "phone-panel"),
         ("inbox", "imports"),
         ("learning", "learning-view"),
@@ -65,24 +158,10 @@ def exercise(page, server, launch):
     page.keyboard.press("Enter")
     expect(page.locator("#agent-prompt")).to_be_focused()
     page.locator("#open-home").click()
-    launch.assert_not_called()
-    endpoint = server.origin + "/api/mira/open"
-
-    def post(token, body, origin):
-        return page.request.post(
-            endpoint, data=body, headers={"Authorization": "Bearer " + token, "Origin": origin}
-        ).status
-
-    for key in (server.app.agent_token, server.app.companion_token or "", "invalid"):
-        assert post(key, {}, server.origin) == 403
-    assert post(server.app.token, {}, "https://example.org") == 403
-    assert post(server.app.token, {"command": "ignored"}, server.origin) == 400
-    launch.assert_not_called()
-    page.locator("#home-go-voice").click()
-    expect(page.locator(".launch-note")).to_contain_text("Look for Mira")
-    launch.assert_called_once_with(server.app.agent.settings.home)
-    assert post(server.app.token, {}, server.origin) == 400
-    assert launch.call_count == 1
+    shortcuts.get_by_role("button", name="Manage PCs", exact=True).focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#settings-tab-computers")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#computer-panel")).to_be_visible()
     assert not errors, errors
 
 
@@ -96,7 +175,6 @@ def main():
         app = fixture(Path(tmp))
         with (
             LocalServer(("127.0.0.1", 0), app) as server,
-            patch("jarvis.web.open_mira") as launch,
             patch(
                 "jarvis.phone_agent.iphone_usb_snapshot",
                 return_value={"state": "observed", "links_mbps": [480]},
@@ -108,13 +186,14 @@ def main():
                 with sync_playwright() as p:
                     browser = p.chromium.launch()
                     try:
-                        exercise(browser.new_page(reduced_motion="reduce"), server, launch)
+                        first_run(browser.new_page(reduced_motion="reduce"), server)
+                        exercise(browser.new_page(reduced_motion="reduce"), server)
                     finally:
                         browser.close()
             finally:
                 server.shutdown()
                 thread.join(2)
-    print("Verified Home, device selection, USB status, history, and Mira launch permissions.")
+    print("Verified Home, device selection, USB status, history, and keyboard navigation.")
 
 
 if __name__ == "__main__":

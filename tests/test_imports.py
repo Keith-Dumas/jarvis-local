@@ -341,6 +341,16 @@ class ImportWebTests(test_release.WebTests):
         connection.close()
         return result
 
+    def test_imports_report_saved_pause_without_changing_it(self):
+        for value in (True, False):
+            self.app.background.set_imports_paused(value)
+            code, body, _ = self.request("/api/imports")
+            self.assertEqual(code, 200)
+            status = json.loads(body)
+            self.assertEqual(status["watching"], self.settings.import_watch)
+            self.assertEqual(status["paused"], value)
+            self.assertEqual(self.app.background.imports_paused(), value)
+
     def test_upload_auth_scan_browse_download_and_review(self):
         raw = json.dumps([export_message()]).encode()
         self.assertEqual(self.upload("a.json", raw, {"Authorization": ""})[0], 403)

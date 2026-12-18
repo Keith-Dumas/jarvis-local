@@ -681,7 +681,7 @@ class ModelTurn:
             request.pop("chat_template_kwargs")
             request["reasoning_effort"] = "low"
         # Independent agent work uses greedy decoding like the SSH worker.
-        # Normal Chat and Mira retain their previous sampling configuration.
+        # Regular chats retain their usual sampling configuration.
         if greedy:
             request["temperature"] = 0
         if self.adapter:

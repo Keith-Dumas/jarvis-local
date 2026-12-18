@@ -29,7 +29,6 @@ class AgentTests(unittest.TestCase):
         self.app = SimpleNamespace(
             phone_lock=threading.Lock(),
             token="dummy-web-token",
-            companion_token="dummy-companion",
             agent_token="dummy-codex",
         )
         self.addCleanup(phone_agent.forget, self.app)
@@ -166,7 +165,6 @@ class AgentTests(unittest.TestCase):
             " " * 10,
             "a" * 12001,
             self.app.token,
-            self.app.companion_token,
             self.app.agent_token,
             CONFIG["key"],
         ):
@@ -253,7 +251,7 @@ class AgentWebTests(test_phone.test_release.Fixture):
         url = "/api/phone/agent"
         join = dict(CONFIG, action="authorize")
         with patch.object(phone, "_call") as call:
-            for auth in ("", "Bearer " + self.app.companion_token):
+            for auth in ("", "Bearer " + self.app.agent_token):
                 for body in (join, None):
                     self.assertEqual(self.request(url, body, {"Authorization": auth})[0], 403)
             self.assertEqual(self.request(url + "?model=test", join)[0], 400)

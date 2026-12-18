@@ -124,6 +124,7 @@ def main():
                     ).click()
                     open_workspace(page, "library")
                     page.locator("#open-knowledge").click()
+                    page.locator("#library-options > summary").click()
                     page.locator("#knowledge-platform").fill("chatgpt")
                     open_workspace(page, "activity")
                     page.locator("#activity-tab-jobs").click()

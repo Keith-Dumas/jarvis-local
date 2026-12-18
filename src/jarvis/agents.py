@@ -174,10 +174,7 @@ class Team:
                 "Workspace proposals require an explicit browser task with a remote agent"
             )
         prompt.encode()
-        if any(
-            key and key in prompt
-            for key in (self.app.token, self.app.companion_token, self.app.agent_token)
-        ):
+        if any(key and key in prompt for key in (self.app.token, self.app.agent_token)):
             raise ValueError("Remove authentication tokens from this task")
         if agents:
             # A task must not wake an unrelated phone or wait for an offline PC.
@@ -214,6 +211,7 @@ class Team:
                 _end=time.monotonic() + deadline_s,
                 _finished=threading.Event(),
                 _selected=agents + ([] if mode == "delegate" else ["local"]),
+                _started=[],
             )
             self.running = self.jobs[client] = job
             cancel = self.cancel = threading.Event()
@@ -234,6 +232,15 @@ class Team:
             view = copy.deepcopy({k: v for k, v in job.items() if not k.startswith("_")})
             if job["status"] == "running":
                 view["remaining_s"] = max(0, round(job["_end"] - time.monotonic()))
+                if not client:
+                    results = {row["agent"]: row for row in job["results"]}
+                    view["participants"] = []
+                    for name in dict.fromkeys(job["_selected"] + job["_started"]):
+                        if name in results:
+                            phase = "failed" if results[name].get("error") else "finished"
+                        else:
+                            phase = "working" if name in job["_started"] else "queued"
+                        view["participants"].append(dict(agent=name, phase=phase))
             view["requests"] = [] if client else self.requests.list(key)
             return view
 
@@ -334,7 +341,9 @@ class Team:
                     proposals.append((name, text))
 
         def attempt(name, call, *, peer=False):
-            require_active()
+            with self.lock:
+                require_active()
+                job["_started"].append(name)
             t = time.monotonic()
             try:
                 row = dict(**call(), error="")

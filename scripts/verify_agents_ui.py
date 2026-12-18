@@ -59,6 +59,16 @@ PHONE = dict(
 UNSAFE = '<img src="x" onerror=alert(1)>'
 
 
+def check_agent_icons(panel):
+    """Only the fixed, locally defined interface icons may render as vectors."""
+    expect(panel.locator("img")).to_have_count(0)
+    assert panel.locator("svg").evaluate_all(
+        """icons => icons.every(icon => ['computers','agents','phone','up','pages',
+        'activity','clock','refresh'].some(key => [16,17,20].some(size =>
+        uiIcon(key,size).isEqualNode(icon))))"""
+    )
+
+
 def exercise(page, app, server):
     errors, held, actions, reads = [], [], [], []
     laptop = LOCAL.copy()
@@ -205,7 +215,7 @@ def exercise(page, app, server):
     expect(panel).not_to_contain_text("Model needed")
     panel.locator('.agent-picks [data-device="local"]').click()
     expect(panel).to_contain_text("benchmarking only")
-    expect(panel.locator("svg,img")).to_have_count(0)
+    check_agent_icons(panel)
     mode.select_option("review")
     expect(run).to_be_disabled()
     worker = panel.get_by_role("checkbox", name="Include " + remote["label"])
@@ -225,6 +235,9 @@ def exercise(page, app, server):
     refresh.click()
     expect(worker).not_to_be_checked()
     worker.check()
+    # A reconnect must never inherit approval to propose actions.
+    expect(tools).not_to_be_checked()
+    tools.check()
     reject = True
     run.click()
     expect(panel).to_contain_text("Synthetic rejection")
@@ -280,7 +293,7 @@ def exercise(page, app, server):
     expect(panel).to_contain_text("Reviewed " + UNSAFE)
     expect(panel).to_contain_text("11.8 tokens/s")
     expect(panel.locator("#agent-requests")).to_contain_text(r"\u202e END")
-    expect(panel.locator("img,svg")).to_have_count(0)
+    check_agent_icons(panel)
     expect(run).to_be_disabled()
     first = panel.get_by_role("button", name="Approve once").first
     first.focus()
@@ -295,7 +308,7 @@ def exercise(page, app, server):
     assert actions[-1] == ("/decision", dict(id="job2", request_id="new", approve=True))
     panel.get_by_role("button", name="Deny").click()
     expect(panel).to_contain_text("denied")
-    expect(panel.locator("img,svg")).to_have_count(0)
+    check_agent_icons(panel)
     assert actions[-1] == ("/decision", dict(id="job2", request_id="read", approve=False))
     expect(run).to_be_enabled()
     panel.get_by_role("button", name="Enable iPhone · HTTPS").click()
@@ -378,7 +391,8 @@ def exercise(page, app, server):
     task.fill("Just the phone")
     job.update(id="job4", status="done", stage="Specialist complete", elapsed_s=1.9)
     run.click()
-    expect(panel).to_contain_text("Specialist complete · 1.9 s")
+    expect(panel.locator("#agent-stage")).to_contain_text("Specialist complete")
+    expect(panel.locator(".agent-elapsed")).to_have_text("1.9 s")
     assert actions[-1] == (
         "/run",
         dict(prompt="Just the phone", agents=["iphone"], mode="delegate", allow_tools=False),
@@ -518,6 +532,8 @@ def exercise_workflow(page, app, server):
         task.fill("Wait")
         run.click()
         expect(stage).to_contain_text("Waiting for the specialist")
+        expect(panel.locator(".agent-participants li")).to_contain_text("Test worker")
+        expect(panel.locator(".agent-participants li")).to_contain_text("Working")
         assert started.wait(2)
         panel.get_by_role("button", name="Cancel task").click()
         expect(stage).to_contain_text("Cancelled")
@@ -542,6 +558,19 @@ def exercise_workflow(page, app, server):
         run.click()
         expect(panel.locator("#agent-reports")).to_contain_text("Local answer for Solo")
         assert tasks == ["Auto example", "denied.txt", "approved.txt", "Wait", "Disconnect"]
+        fresh = panel.locator(".agent-new")
+        task.fill("Unsent local changes")
+        expect(fresh).to_be_hidden()
+        task.fill("Solo")
+        fresh.click()
+        expect(task).to_have_value("")
+        expect(task).to_be_focused()
+        expect(panel.locator(".agent-activity")).to_be_hidden()
+        panel.locator(".agent-starters button").first.click()
+        expect(task).to_have_value(
+            "Review the code below for correctness. Point out the highest-impact issue and suggest a small test.\n\n"
+        )
+        expect(panel.locator("#agent-mode")).to_have_value("solo")
 
     open_workspace(page, "activity")
     page.locator("#activity-tab-audit").click()

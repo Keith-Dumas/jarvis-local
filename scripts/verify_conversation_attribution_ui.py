@@ -126,6 +126,8 @@ def main():
 
             def scoped_search(thread_id, platform="instagram"):
                 page.locator("#knowledge-query").fill("AttributionToken")
+                if not page.locator("#knowledge-platform").is_visible():
+                    page.locator("#library-options > summary").click()
                 page.locator("#knowledge-platform").fill(platform)
                 page.locator("#knowledge-thread_id").fill(thread_id)
                 page.locator("#continuity-search").evaluate("form=>form.requestSubmit()")

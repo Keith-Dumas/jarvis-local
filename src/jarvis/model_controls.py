@@ -154,6 +154,7 @@ def token_profiles(agent, policy):
         agent.database, shared["context_tokens"], shared["response_tokens"], native=True
     )
     return {
+        "token_budget": shared,
         "qwen4_budget": native,
         "native_default": native_default(agent, policy),
         "prompt_limits": {

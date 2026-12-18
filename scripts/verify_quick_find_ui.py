@@ -44,17 +44,17 @@ def fixture(root):
     app = WebApp(agent)
     for title in (
         "Compare totals in the budget files",
-        "Collect ideas for the desktop companion",
-        "Find my notes about local voice models",
+        "Collect ideas for the weekly planner",
+        "Find my notes about local chat models",
         "Plan the next release of JARVIS",
         "Where did I leave off on the photo library?",
     ):
         db.create_conversation(title)
-    for title in ("Voice companion", "Photo library", "JARVIS Local"):
+    for title in ("Weekly planner", "Photo library", "JARVIS Local"):
         ProjectService(db).create(title)
     for index in range(8):
         db.upsert_memory(f"example_{index}", f"Sample preference {index}")
-    for name in ("budget", "journal", "voice", "photos", "plans"):
+    for name in ("budget", "journal", "models", "photos", "plans"):
         path = settings.inbox / (name + ".md")
         path.write_text(f"Example {name} notes for a local project.")
         app.imports.import_path(path)
@@ -88,7 +88,7 @@ def check_edited_forms(page, learning):
     }
     submit_then_edit(
         "candidates?*",
-        learning.get_by_role("button", name="Find examples"),
+        learning.get_by_role("button", name="Find examples", exact=True),
         learning.locator("#learning-platform"),
         "chatgpt",
         {
@@ -184,6 +184,8 @@ def exercise(page, server, output):
     expect(page.get_by_role("tab", name="Inbox organizer")).to_have_attribute(
         "aria-selected", "true"
     )
+    quick("manage pcs", "Settings")
+    expect(page.locator("#computer-panel")).to_be_visible()
     quick("training", "Learning")
     expect(model).to_have_value(qwen4.ABLITERATED_MODEL)
     expect(learning.get_by_text("Original model is active.")).to_be_visible()

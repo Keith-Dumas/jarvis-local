@@ -115,6 +115,36 @@ def main():
                     page.goto(server.origin + "/#token=" + app.token)
                     page.locator("#shell").wait_for(state="visible")
                     assert page.request.get(server.origin + "/api/model-settings").status == 403
+                    # The first-run path can recover without reloading or losing a draft.
+                    no_models = {"empty": True}
+
+                    def empty_status(route):
+                        response = route.fetch()
+                        body = response.json()
+                        if no_models["empty"]:
+                            body.update(models=[], ollama_error="Offline")
+                        route.fulfill(response=response, json=body)
+
+                    page.route("**/api/status", empty_status)
+                    page.reload()
+                    page.locator("#shell").wait_for(state="visible")
+                    new_chat(page)
+                    setup = page.locator(".chat-setup")
+                    expect(setup).to_be_visible()
+                    setup.get_by_role("button", name="Search library").click()
+                    expect(page.locator("#library-section-search")).to_be_visible()
+                    open_workspace(page, "chat")
+                    prompt = page.locator("#prompt")
+                    prompt.fill("Keep this draft")
+                    no_models["empty"] = False
+                    setup.get_by_role("button", name="Check again").click()
+                    expect(setup).to_be_hidden()
+                    expect(prompt).to_have_value("Keep this draft")
+                    expect(page.locator(".suggestions button").first).to_be_disabled()
+                    prompt.fill("")
+                    expect(page.locator(".suggestions button").first).to_be_enabled()
+                    page.unroute("**/api/status")
+                    assert not provider.calls
                     for view in ["home", "library", "projects", "memory", "activity", "settings"]:
                         open_workspace(page, view)
                         expect(page.locator(f"#{view}-view")).to_be_visible()
@@ -135,6 +165,51 @@ def main():
                     expect(catalog).to_contain_text("path · string · required")
                     page.locator("#settings-tab-tokens").click()
                     expect(page.locator("#token-recommendations")).to_contain_text("High-memory")
+                    # Sizing is read-only. The preview never calls a model or saves a draft.
+                    check = page.locator("#check-capacity")
+                    page.locator("#capacity-model").select_option(qwen4.ABLITERATED_MODEL)
+                    previous = agent.settings.context_tokens
+                    with (
+                        patch("jarvis.model_capacity.qwen4.assets", return_value=True),
+                        patch("jarvis.model_capacity._cgroup_available", return_value=None),
+                        patch(
+                            "jarvis.model_capacity.memory_snapshot",
+                            return_value={"total_bytes": 40 * 2**30, "available_bytes": 33 * 2**30},
+                        ),
+                        patch(
+                            "jarvis.model_capacity.gpu_snapshot",
+                            return_value={
+                                "state": "observed",
+                                "devices": [
+                                    {
+                                        "name": "Mock accelerator",
+                                        "total_vram_bytes": 6 * 2**30,
+                                        "used_vram_bytes": 0,
+                                    }
+                                ],
+                            },
+                        ),
+                    ):
+                        check.click()
+                        result = page.locator("#capacity-result")
+                        expect(result).to_contain_text("Mock accelerator")
+                        expect(result).to_contain_text("262,144")
+                        for width in [390, 320, 1440]:
+                            page.set_viewport_size({"width": width, "height": 900})
+                            assert page.locator("#workspace-view").evaluate(
+                                "el=>el.scrollWidth<=el.clientWidth+1"
+                            )
+                        page.locator("#preview-capacity").click()
+                        expect(page.locator("#context-token-budget")).to_have_value("262144")
+                        expect(page.locator("#token-scope")).to_have_value("qwen4")
+                        page.locator("#context-token-budget").fill("32768")
+                        page.once("dialog", lambda prompt: prompt.dismiss())
+                        page.locator("#preview-capacity").click()
+                        expect(page.locator("#context-token-budget")).to_have_value("32768")
+                        assert agent.settings.context_tokens == previous
+                        page.get_by_role("button", name="Discard edits", exact=True).click()
+                        expect(result).to_be_empty()
+                        page.locator("#token-scope").select_option("shared")
                     page.locator("#context-token-budget").fill("16384")
                     page.locator("#response-token-budget").fill("4096")
                     page.get_by_role("button", name="Save allocation", exact=True).click()
@@ -147,7 +222,7 @@ def main():
                     page.locator("#settings-tab-tokens").click()
                     expect(page.locator("#context-token-budget")).to_have_value("16384")
                     expect(page.locator("#response-token-budget")).to_have_value("4096")
-                    page.get_by_role("button", name="Use tested Qwen 4 window").click()
+                    page.get_by_role("button", name="Use Qwen 4 estimate").click()
                     expect(page.locator("#token-scope")).to_have_value("qwen4")
                     expect(page.locator("#context-token-budget")).to_have_value("1048576")
                     expect(page.locator("#response-token-budget")).to_have_value("4096")
@@ -174,14 +249,39 @@ def main():
                     expect(page.locator("#prompt")).to_have_attribute("maxlength", "8000")
                     page.locator("#model").select_option(qwen4.MODEL)
                     expect(page.locator("#prompt")).to_have_attribute("maxlength", "1048576")
+                    caps = page.locator("#chat-tokens")
+                    expect(caps).to_contain_text("32,768")
+                    expect(caps).to_have_attribute(
+                        "title",
+                        "Tokens · 1,048,576 context · 32,768 maximum reply. Open token settings.",
+                    )
+                    prompt.fill("Keep my draft while adjusting tokens")
+                    caps.click()
+                    expect(page.locator("#token-scope")).to_have_value("qwen4")
+                    page.locator("#response-token-budget").fill("2500")
+                    open_workspace(page, "chat")
+                    page.locator("#model").select_option("")
+                    expect(caps).to_contain_text("4,096")
+                    caps.click()
+                    # Preserve an unsaved Qwen change when opening from a shared model.
+                    expect(page.locator("#token-scope")).to_have_value("qwen4")
+                    expect(page.locator("#response-token-budget")).to_have_value("2500")
+                    page.get_by_role("button", name="Discard edits", exact=True).click()
+                    expect(page.locator("#response-token-budget")).to_have_value("32768")
+                    open_workspace(page, "chat")
+                    caps.click()
+                    expect(page.locator("#token-scope")).to_have_value("shared")
+                    expect(page.locator("#response-token-budget")).to_have_value("4096")
+                    open_workspace(page, "chat")
+                    expect(prompt).to_have_value("Keep my draft while adjusting tokens")
                     page.locator("#model").select_option("")
                     expect(page.locator("#model option").first).to_have_text("Auto · Adaptive")
-                    for prompt, tier in [
+                    for question, tier in [
                         ("Hello", "fast"),
                         ("Tell me about Cedar", "balanced"),
                         ("Analyze the Cedar tradeoffs", "heavy"),
                     ]:
-                        page.locator("#prompt").fill(prompt)
+                        page.locator("#prompt").fill(question)
                         page.locator("#send").click()
                         expect(
                             page.locator("#messages .message.assistant .message-body").last
@@ -232,6 +332,11 @@ def main():
                     assert read_policy(db) == "qwen4_abliterated"
                     new_chat(page)
                     expect(page.locator("#prompt")).to_have_attribute("maxlength", "1048576")
+                    expect(caps).to_contain_text("32,768")
+                    expect(caps).to_be_visible()
+                    assert page.locator("#composer").evaluate(
+                        "el => el.scrollWidth <= el.clientWidth + 1"
+                    )
                     expect(page.locator("#model option").first).to_have_text(
                         "Qwen 4 · Less restrictive · Default"
                     )
@@ -253,6 +358,8 @@ def main():
                     "manual_heavy_rejected_before_inference": True,
                     "rejected_prompt_restored_no_old_evidence_attached": True,
                     "desktop_mobile": True,
+                    "empty_chat_model_recovery": True,
+                    "composer_preserves_unsaved_token_edits": True,
                     "less_restrictive_default_and_stock_override": True,
                     "javascript_errors": errors,
                 }

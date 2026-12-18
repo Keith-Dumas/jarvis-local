@@ -27,7 +27,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.1.0`. The installer creates a private `.venv` and checks the
+Expect `2.1.1`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
@@ -96,6 +96,14 @@ existing data.
 
 ## 3. Find a sample document
 
+On a new installation choose **Home → Try a sample note**. Review the
+fictional note and choose **Upload to inbox**. After indexing, search
+for `Fernlight` in **Library**. If automatic scanning is paused, use
+**Scan inbox now** in an empty test inbox. The sidebar also links directly
+to **Inbox**, **Models**, **Tokens** and **Tools**. Use **Ctrl+K** to find a feature.
+
+To test with a file of your own instead, try the following steps.
+
 1. Save a plain text file containing “The garden contains silvermaple flowers”
    in the inbox. For this test use an empty inbox with only the sample file.
 2. In **Library → Imports**, choose **Scan inbox now**. A manual scan checks
@@ -150,6 +158,20 @@ the source behind the answer. Model quality and tool support vary.
 ```bash
 JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
 ```
+
+### How many tokens can this computer use?
+
+Open **Tokens**, pick an installed model and choose **Check hardware**.
+This reads local hardware and model metadata without loading the model,
+sending a prompt or changing your settings. **Loaded window** shows the
+runner's current allocation when available. **Estimated fresh load** uses
+available memory now. A model already in memory can reduce that estimate.
+Neither number guarantees a full-length prompt will finish.
+
+When a recommendation is available, **Preview allocation** fills in the
+form. Check the scope before choosing **Save allocation**. The native
+setting covers both Qwen 4 profiles. The shared setting applies to all
+models using that default. The reply budget is part of the total window.
 
 ## 5. Choose an agent
 

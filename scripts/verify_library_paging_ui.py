@@ -141,6 +141,7 @@ def main():
             report["checks"][stage] = True
 
             stage = "combined_filters_and_changed_scope_reset_cursor"
+            page.locator("#library-narrow > summary").click()
             page.locator(".record-filters summary").click()
             page.locator("#record-category").select_option("github/document")
             page.locator("#record-author").fill("Fixture")

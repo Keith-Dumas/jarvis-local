@@ -1,4 +1,4 @@
-# JARVIS Local 2.1.0
+# JARVIS Local 2.1.1
 
 JARVIS is a single-user assistant for Linux. Search your own archives,
 check answers against the original records, and keep reviewed memories
@@ -9,6 +9,11 @@ available across conversations and local models.
 ![Fictional hiking project on the JARVIS home screen](docs/home.png)
 
 ## Start here
+
+On first launch choose **Try a sample note** to practice searching a
+fictional file. Open **Tokens → Check hardware** for a model-specific
+context estimate. **Agents → Devices** shows which computers are ready.
+Use **Ctrl+K** to find any of these from another screen.
 
 Download the source from **Code → Download ZIP** and extract it. In the
 extracted folder on Linux with Python 3.11 or newer, preview installation
@@ -109,8 +114,7 @@ screenshots of imported records and use synthetic examples in bug reports.
 Local processing still creates sensitive copies and does not protect a
 compromised computer. Check third-party model and app settings separately.
 
-Model downloads, training runtimes, OCR, the separate Mira companion and
-remote hosts are optional and are not bundled. Check their own requirements
+Model downloads, training runtimes, OCR and remote hosts are optional and are not bundled. Check their own requirements
 and licenses before use. The code under `scripts` includes utilities that can
 download large third-party files or start local services. Read each utility
 before running it.

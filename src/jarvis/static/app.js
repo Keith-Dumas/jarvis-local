@@ -48,12 +48,41 @@ function routeText(route) {
   const continuation=followUpLabel(route);
   return text+(continuation?' · '+continuation:'');
 }
-function refreshPromptLimit(){
+function chatUsesQwen(){
   const model=$('model').value;
-  const native=model?['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(model):state.nativeDefault;
+  return model?['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(model):state.nativeDefault;
+}
+function renderChatBudget(){
+  const budget=chatUsesQwen()?state.chatQwenBudget:state.chatSharedBudget;
+  const button=$('chat-tokens');
+  const available=Number.isSafeInteger(budget?.response_tokens)&&Number.isSafeInteger(budget.context_tokens);
+  const context=available?budget.context_tokens.toLocaleString():'';
+  const reply=available?budget.response_tokens.toLocaleString():'';
+  $('chat-reply-cap').textContent=available?reply+' max reply':'';
+  button.title=available?'Tokens · '+context+' context · '+reply+' maximum reply. Open token settings.':'Open token settings';
+  button.setAttribute('aria-label',button.title);
+}
+function syncChatStart(){
+  const starter=$('messages').querySelector('.welcome');
+  if(!starter)return;
+  const setup=state.hasChatModel===false;
+  const draft=!!$('prompt').value;
+  starter.querySelector('.chat-setup').hidden=!setup;
+  starter.querySelector('.chat-start-copy').hidden=setup;
+  starter.querySelector('.suggestions').hidden=setup;
+  starter.querySelector('h2').textContent=setup?'Set up local chat':'What can I help with?';
+  starter.querySelector('.chat-start-copy').textContent=draft
+    ? 'Send your draft or clear it to try a prompt.'
+    : 'Ask a question below or send one of these prompts.';
+  for(const action of starter.querySelectorAll('[data-prompt]')) action.disabled=draft;
+}
+function refreshPromptLimit(){
+  const native=chatUsesQwen();
   const limit=state.promptLimits?.[native?'qwen4':'shared']||8000;
   const field=$('prompt');
-  field.maxLength=limit;
+  if(field.maxLength!==limit)field.maxLength=limit;
+  const hasDraft=!!field.value;
+  if(state.hasDraft!==hasDraft){state.hasDraft=hasDraft;syncChatStart();}
   field.setCustomValidity(field.value.length>limit?'Shorten this draft or switch to a larger context.':'');
   const hint=$('prompt-limit');
   if(hint){
@@ -70,7 +99,7 @@ $('prompt').addEventListener('paste',event=>{
     notice('Paste exceeds the '+field.maxLength.toLocaleString()+' character limit. Use a larger context or add the file to your inbox.');
   }
 });
-$('model').addEventListener('change',refreshPromptLimit);
+$('model').addEventListener('change',()=>{refreshPromptLimit();renderChatBudget();});
 // Local Qwen weights are independent of the JARVIS service and the library.
 const modelPower=$('model-power'),powerStatus=$('model-power-status');
 let powerRequest=0,powerTimer,powerChanging=false;
@@ -86,17 +115,19 @@ function renderPower(info){
   const action=loading?'Cancel load':canUnload?'Unload':'Load';
   modelPower.hidden=state.busy||!(installed||loading||idle);
   modelPower.disabled=powerChanging||state.busy||info.active;
-  modelPower.textContent=action;
+  modelPower.textContent=canUnload&&!loaded&&!loading?'Unload Qwen 4':action;
+  modelPower.dataset.long=String(modelPower.textContent.length>6);
   modelPower.dataset.model=target||'';
   modelPower.dataset.action=loading||canUnload?'model-unload':'model-load';
   const label=target==='jarvis-qwen4-abliterated:latest'?'Qwen 4 · Less restrictive':'Qwen 4';
   modelPower.title=action+' '+label+(action==='Load'?' for up to 30 minutes of inactivity':'');
   modelPower.setAttribute('aria-label',action+' '+label);
   powerStatus.hidden=modelPower.hidden;
+  powerStatus.dataset.ready=String(loaded&&!info.error&&!loading);
   powerStatus.textContent=info.error||(
     loading?'Loading Qwen 4…':info.active?'Model in use':
     loaded?'Ready · '+idle.context_tokens.toLocaleString()+' active · expands as needed':
-    idle?'Another Qwen variant is ready':'Loads on send');
+    idle?'Another Qwen model is ready':'Loads on send');
   if(!state.busy&&(loading||info.active||idle)){
     const delay=loading?600:info.active?2000:Math.min(15000,1000*(idle.idle_seconds_left+1));
     powerTimer=setTimeout(refreshModelPower,delay);
@@ -113,6 +144,7 @@ async function refreshModelPower(){
     if(request!==powerRequest)return;
     modelPower.hidden=true;
     powerStatus.hidden=false;
+    powerStatus.dataset.ready='false';
     powerStatus.textContent='Model controls unavailable';
   }
 }
@@ -142,9 +174,22 @@ function refreshModelPicker(models,policy='classic') {
   if(alternatives.childElementCount)$('model').append(alternatives);
   if(ordered.includes(previous))$('model').value=previous;
   state.nativeDefault=Boolean(nativeDefault);
+  state.hasChatModel=ordered.length>0;
+  syncChatStart();
+  renderChatBudget();
   void refreshModelPower();
   $('connection').textContent=nativeDefault&&models.includes(nativeDefault)?'Qwen 4 · Local':state.connectionLabel;
   refreshPromptLimit();
+}
+function applyChatStatus(status){
+  state.connectionLabel=status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
+  state.promptLimits=status.prompt_limits;
+  state.chatQwenBudget=status.qwen4_budget;
+  state.chatSharedBudget=status.token_budget;
+  refreshModelPicker(status.models,status.model_policy||'classic');
+  state.nativeDefault=status.native_default??state.nativeDefault;
+  refreshPromptLimit();
+  renderChatBudget();
 }
 async function api(path, body) {
   const response = await fetch('/api/' + path, {method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token, ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -175,7 +220,10 @@ function streamDisplay(viewport) {
       text.appendData(parts.join(''));
       parts.length = 0;
     }
-    if (stats) showGenerationStats(body, stats, stats.final === true);
+    if (stats) {
+      const live=showGenerationStats(body, stats, stats.final === true);
+      if(live)$('chat-live').textContent=live;
+    }
     body = null;
     stats = null;
     scroll();
@@ -220,6 +268,7 @@ function showGenerationStats(body, stats, final) {
   const rate = stats.tokens_per_second < 0.1 ? '<0.1' : stats.tokens_per_second.toFixed(1);
   const count = stats.generated_tokens.toLocaleString();
   readout.textContent = rate + ' tok/s · ' + count + (stats.generated_tokens === 1 ? ' token' : ' tokens');
+  return readout.textContent;
 }
 function clearLiveStats(body) {
   body.parentElement?.querySelector('.generation-stats[data-final="false"]')?.remove();
@@ -227,6 +276,10 @@ function clearLiveStats(body) {
 function setBusy(value) {
   if(value){clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
   state.busy=value;
+  $('chat-tokens').disabled=value;
+  $('chat-live').hidden=!value;
+  $('chat-live').textContent=value?'Starting chat':'';
+
   if(!value)void refreshModelPower();
   $('send').disabled=value||state.transcriptLoading; $('stop').hidden=!value;
   for(const id of ['new-chat','rename','model','prompt']) $(id).disabled=value;
@@ -358,7 +411,7 @@ async function loadOlderMessages(){
   } catch(error){if(request===conversationRequest&&id===state.conversation)throw error;} finally {if(request===conversationRequest&&id===state.conversation&&olderLoading){olderLoading=false;updateOlderControl();}}
 }
 function showProjectScope(){document.querySelector('.topbar .subtitle').textContent=state.project?'Project: '+state.project.name+' · Project evidence + shared personal memory':'';}
-function newConversation(project=null) { if(state.busy)return; ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); showSources([]); notice(); $('route').textContent='Automatic model routing'; conversations().catch(e=>notice(e.message)); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+function newConversation(project=null) { if(state.busy)return; ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; conversations().catch(e=>notice(e.message)); $('prompt').focus(); $('sidebar').classList.remove('open'); }
 async function library() {
   const items=await api('sources'); $('documents').replaceChildren();
   for(const source of items) { const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop()),node('small',source.platform || source.path),node('small',source.chunks+' text chunks · '+source.ingested_at)); if(source.record_id){const button=node('button','Open record','quiet');button.onclick=safely(()=>openRecord(source.record_id));card.append(button);}$('documents').append(card); }
@@ -445,6 +498,7 @@ async function send(event) {
   let stage='Starting chat';
   function showPhase(){
     progress.textContent=stage+' · '+Math.floor((performance.now()-start)/1000)+' s';
+    $('chat-live').textContent=progress.textContent;
     if(!progress.isConnected)output.after(progress);
   }
   showPhase();
@@ -468,6 +522,7 @@ async function send(event) {
           showPhase();
         }
         if(item.type==='delta' || item.type==='generation_stats'){
+          if(progress.isConnected)$('chat-live').textContent='Writing reply';
           progress.remove();
           if(item.type==='delta' && state.waiting){state.waiting=null;notice();}
           display.update(output,item);
@@ -477,10 +532,10 @@ async function send(event) {
         if(item.type==='route'){stage='Checking local context';showPhase();state.waiting=null;notice();$('route').textContent=routeText(item);}
         if(item.type==='turn')startedTurn=item.id;
         if(item.type==='sources')showSources(item.sources);
-        if(item.type==='tool'){progress.remove();clearLiveStats(output);if(!output.textContent)output.parentElement.remove();message('tool',item.name+'\n'+JSON.stringify(item.arguments,null,2));output=message('assistant','');display.scroll();}
-        if(item.type==='tool_result'){message('tool',item.name+'\n'+JSON.stringify(item.result,null,2));output.parentElement.remove();output=message('assistant','');display.scroll();}
-        if(item.type==='approval')approval(item);
-        if(item.type==='approval_closed' && state.approval?.id===item.id){state.approval=null;$('approval').hidden=true;}
+        if(item.type==='tool'){$('chat-live').textContent='Using a tool';progress.remove();clearLiveStats(output);if(!output.textContent)output.parentElement.remove();message('tool',item.name+'\n'+JSON.stringify(item.arguments,null,2));output=message('assistant','');display.scroll();}
+        if(item.type==='tool_result'){$('chat-live').textContent='Writing reply';message('tool',item.name+'\n'+JSON.stringify(item.result,null,2));output.parentElement.remove();output=message('assistant','');display.scroll();}
+        if(item.type==='approval'){$('chat-live').textContent='Waiting for approval';approval(item);}
+        if(item.type==='approval_closed' && state.approval?.id===item.id){$('chat-live').textContent='Checking tool response';state.approval=null;$('approval').hidden=true;}
         if(item.type==='error'){completed=true;notice(item.error);}
         if(item.type==='done')completed=true;
       }
@@ -517,11 +572,9 @@ async function send(event) {
 }
 async function boot() {
   if(!state.token){$('login').hidden=false;$('shell').hidden=true;return;}
-  try { const status=await api('status');sessionStorage.setItem('jarvis-token',state.token);$('login').hidden=true;$('shell').hidden=false;$('version').textContent='v'+status.version;$('workspace').textContent=status.workspace;state.connectionLabel=status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
-    state.displayName=status.display_name;state.inbox=status.inbox;state.promptLimits=status.prompt_limits;
-    refreshModelPicker(status.models,status.model_policy||'classic');
-    state.nativeDefault=status.native_default??state.nativeDefault;
-    refreshPromptLimit();
+  try { const status=await api('status');sessionStorage.setItem('jarvis-token',state.token);$('login').hidden=true;$('shell').hidden=false;$('version').textContent='v'+status.version;$('workspace').textContent=status.workspace;
+    state.displayName=status.display_name;state.inbox=status.inbox;
+    applyChatStatus(status);
     const panels=await Promise.allSettled([conversations(),library(),memories()]);
     const warnings=[];
     if(status.ollama_error)warnings.push(status.ollama_error);
@@ -535,7 +588,26 @@ async function boot() {
 $('login-form').onsubmit=async e=>{e.preventDefault();state.token=$('access-key').value.trim();await boot();$('access-key').value='';};
 $('composer').onsubmit=safely(send);
 $('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}};
-$('messages').onclick=e=>{const button=e.target.closest('[data-prompt]');if(button){$('prompt').value=button.dataset.prompt;refreshPromptLimit();$('composer').requestSubmit();}};
+$('messages').onclick=safely(async event=>{
+  const action=event.target.closest('[data-chat-action]');
+  if(action?.dataset.chatAction==='library'){selectWorkspaceSection('library','search');return;}
+  if(action?.dataset.chatAction==='check'){
+    action.disabled=true;
+    try{
+      const status=await api('status');
+      if(!action.isConnected||state.busy||state.transcriptLoading)return;
+      applyChatStatus(status);
+      notice(state.hasChatModel?'Model found. Send a message to get started.':'No local chat model detected yet.');
+      if(state.hasChatModel&&$('chat-view').checkVisibility())$('prompt').focus();
+    }finally{action.disabled=false;}
+    return;
+  }
+  const button=event.target.closest('[data-prompt]');
+  if(!button||state.busy||state.transcriptLoading||$('prompt').value)return;
+  $('prompt').value=button.dataset.prompt;
+  refreshPromptLimit();
+  $('composer').requestSubmit();
+});
 $('new-chat').onclick=newConversation;$('menu').onclick=()=>$('sidebar').classList.toggle('open');
 $('stop').onclick=safely(async()=>{
   if(!state.job&&!state.requestingJob)return;

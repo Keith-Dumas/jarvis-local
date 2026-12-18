@@ -227,7 +227,6 @@ def ask(app, prompt, cancel):
             for key in (
                 s.connection["key"],
                 app.token,
-                app.companion_token,
                 getattr(app, "agent_token", None),
             )
         ):

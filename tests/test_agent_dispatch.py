@@ -25,7 +25,6 @@ class DispatchTests(test_release.Fixture):
         app = SimpleNamespace(
             agent=self.agent,
             token="browser-token",
-            companion_token="companion-token",
             agent_token="client-token",
             active=False,
             loading=False,
@@ -113,6 +112,16 @@ class DispatchTests(test_release.Fixture):
         fn(*args)
         return self.team.get(job["id"], client)
 
+    def test_browser_progress_shows_only_actual_stages_and_stays_out_of_client(self):
+        state = self.task("review")
+        self.assertEqual(
+            {r["agent"]: r["phase"] for r in self.during_synthesis["participants"]},
+            {"local": "finished", "cedar": "finished", "synthesis": "working"},
+        )
+        self.assertNotIn("participants", state)
+        key = self.team.start("Synthetic task", "solo", [], client=True)["id"]
+        self.assertNotIn("participants", self.team.get(key, client=True))
+
     def test_deadline_validation_and_expired_queue_never_starts_work(self):
         for limit in (9, -1, 1801, 0.5, None, True, "30"):
             with self.assertRaises(ValueError):
@@ -120,6 +129,7 @@ class DispatchTests(test_release.Fixture):
         task = self.team.start("Example", "delegate", ["cedar"], deadline_s=60)
         job = self.team.get(task["id"])
         self.assertEqual(job["deadline_s"], 60)
+        self.assertEqual(job["participants"], [dict(agent="cedar", phase="queued")])
         self.assertIn("remaining_s", job)
         self.team.running["_end"] = time.monotonic() - 1
         fn, *args = self.team.app.executor.submit.call_args.args

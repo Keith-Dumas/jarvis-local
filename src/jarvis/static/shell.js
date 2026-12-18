@@ -33,7 +33,37 @@ for(const view of workspaceViews){
   button.onclick=()=>selectWorkspace(view);
   workspaceButtons.set(view,button);workspaceNav.append(button);
 }
-const conversationLabel=$('sidebar').querySelector('.section-label');
+// A shortcut selects the actual destination. It can never submit a form.
+const directLinks=node('nav',undefined,'direct-links');
+directLinks.id='direct-links';
+directLinks.setAttribute('aria-label','Quick access');
+const directHeading=node('div','QUICK ACCESS','section-label');
+directLinks.append(directHeading);
+for(const [title,icon,view,section,description] of [
+  ['Inbox','inbox','library','imports','Import files and check their progress'],
+  ['Models','logo','settings','models','Choose a language model'],
+  ['Tokens','activity','settings','tokens','Set context and reply limits'],
+  ['Tools','settings','settings','tools','See what the model can do']
+]){
+  const item=node('button',undefined,'direct-link');
+  item.type='button';
+  item.id='go-'+section;
+  item.title=description;
+  item.setAttribute('aria-label','Open '+title+' · '+description);
+  item.dataset.workspace=view;
+  item.dataset.section=section;
+  item.append(uiIcon(icon,16),node('span',title));
+  item.onclick=()=>selectWorkspaceSection(view,section);
+  directLinks.append(item);
+}
+workspaceNav.after(directLinks);
+function showDestination(){
+  for(const item of directLinks.querySelectorAll('button')){
+    item.classList.toggle('current',item.dataset.workspace===workspaceView &&
+      workspaceSections[workspaceView]?.selected===item.dataset.section);
+  }
+}
+const conversationLabel=$('sidebar').querySelector(':scope > .section-label');
 conversationLabel.id='conversation-label';
 // Move each panel once. Navigation never replaces an editor or its review token.
 $('library-view').append($('imports'));
@@ -85,7 +115,7 @@ function selectWorkspaceSection(view,id,{refresh=true,focus=true,historyEntry=tr
   const group=workspaceSections[view];if(!group?.panels.has(id))return false;
   if(!selectWorkspace(view,{focus:false,refresh:false,historyEntry:false}))return false;
   if(group.selected!==id)$('workspace-view').scrollTop=0;
-  group.selected=id;syncWorkspaceSections(view);
+  group.selected=id;syncWorkspaceSections(view);showDestination();
   if(workspaceReady&&historyEntry&&(history.state?.jarvisView!==view||history.state?.section!==id)){
     history.pushState({jarvisView:view,section:id},'','/');
   }
@@ -102,17 +132,31 @@ $('record-browser').open=true;
 librarySections.get('imports').append($('imports'));
 librarySections.get('organizer').append(inboxOrganizer.panel);
 librarySections.get('instagram').append(instagramPeople.panel);
-$('inbox-path').after(workspaceAction('Open inbox organizer',()=>selectLibrarySection('organizer')));
-$('imports').append(workspaceAction('Review memory suggestions',()=>selectMemorySection('review')));
 librarySections.get('images').append(window.jarvisOcr.element);
 librarySections.get('notes').append(summarySection);summarySection.open=true;
+function workspaceIntro(view,title,description){
+  const intro=node('div',undefined,'workspace-heading');
+  intro.append(node('h2',title),node('p',description,'muted'));
+  $(view+'-view').prepend(intro);
+}
+workspaceIntro('memory','Personal memory','Keep facts across chats. Check suggestions and identify your accounts before saving new memories.');
+workspaceIntro('activity','Activity','Follow imports and indexing, pause background work or check which tools ran.');
 const memorySections=createWorkspaceSections('memory',[['approved','Approved facts'],['review','Review queue'],['accounts','Accounts'],['history','History']]);
 memorySections.get('approved').append($('memory'));$('memory').append(profileSection);profileSection.open=true;
+$('memory').querySelector('h2').textContent='Save a fact';
+$('memory').querySelector('p').textContent='Give a fact a short name so you can find it again. You can edit or remove it later.';
+const factGuide=node('aside',undefined,'memory-next');
+factGuide.append(uiIcon('memory',24),node('h3','Learn from your files'),
+  node('p','First, confirm your sender names. Then review the facts JARVIS suggests. You decide what to keep.','muted'),
+  workspaceAction('Identify my accounts',()=>selectMemorySection('accounts')),
+  workspaceAction('See suggestions',()=>selectMemorySection('review')));
+$('memory-form').after(factGuide);
 const proposalHeading=$('proposal-status').previousElementSibling.previousElementSibling;
 const proposalIntro=$('proposal-status').previousElementSibling;
 memorySections.get('review').append(proposalHeading,proposalIntro,$('proposal-status'),proposalSearch,proposalCount,$('import-proposals'),proposalPages);
-memorySections.get('accounts').append(node('h3','Your imported accounts'),node('p','Confirm which sender is you. This enables suggestions; each fact still needs review.','muted'),ownerAliasForm,$('account-matching'),identityList);$('account-matching').open=true;
+memorySections.get('accounts').append(node('h3','Your imported accounts'),node('p','Confirm which sender is you. Review each suggested fact before saving it.','muted'),ownerAliasForm,$('account-matching'),identityList);$('account-matching').open=true;
 memorySections.get('history').append(profileHistory);
+if(typeof setupLibraryEntry==='function')setupLibraryEntry();
 const activitySections=createWorkspaceSections('activity',[['jobs','Background jobs'],['audit','Tool audit']]);
 const processingScope=node('p','','active-filters');processingScope.id='processing-scope';jobSection.insertBefore(processingScope,jobSection.children[1]);
 function updateProcessingScope(){const scope=knowledgeScope();processingScope.textContent='Indexing and memory discovery use the Library search scope: '+(scope.query?'words “'+scope.query+'” · ':'')+(activeKnowledgeFilters.textContent||'Scope: whole library');}
@@ -133,7 +177,7 @@ settingsSections.get('computers').append(typeof computerPanel==='undefined'
 settingsSections.get('runtime').append(runtimePanel);settingsSections.get('models').append(modelsDialog);settingsSections.get('tokens').append(tokenSettings);settingsSections.get('tools').append(toolCatalog);settingsSections.get('recovery').append(recoveryPanel);$('settings-view').append($('settings-files'));openModels.remove();
 // The source controller remains the canonical renderer in a shared detail area.
 const sourceButton=existingTabs.get('evidence');
-sourceButton.textContent='Conversation sources';sourceButton.className='quiet';sourceButton.removeAttribute('role');sourceButton.removeAttribute('aria-selected');
+sourceButton.textContent='Sources';sourceButton.setAttribute('aria-label','Conversation sources');sourceButton.className='quiet';sourceButton.removeAttribute('role');sourceButton.removeAttribute('aria-selected');
 sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();}};
 document.querySelector('#chat-view .header-actions').append(sourceButton);
 document.querySelector('.tabs').remove();
@@ -175,6 +219,7 @@ document.addEventListener('keydown',event=>{
 });
 function syncWorkspace(){
   $('shell').dataset.view=workspaceView;
+  showDestination();
   const title=workspaceView[0].toUpperCase()+workspaceView.slice(1);
   $('view-label').replaceChildren(uiIcon(workspaceView,18),document.createTextNode(title));
   $('chat-view').hidden=workspaceView!=='chat';$('workspace-view').hidden=workspaceView==='chat';
@@ -252,7 +297,7 @@ function installQuickFind(){
   button.id='quick-find';
   button.setAttribute('aria-label','Quick find');
   button.setAttribute('aria-keyshortcuts','Control+k Meta+k');
-  button.append(uiIcon('search',16),node('span','Quick find'),node('kbd','Ctrl K'));
+  button.append(uiIcon('search',16),node('span','Find a feature'),node('kbd','Ctrl K'));
   $('theme-toggle').before(button);
   const dialog=node('dialog');
   dialog.id='quick-dialog';
@@ -261,7 +306,7 @@ function installQuickFind(){
   const input=node('input');
   input.type='text';
   input.autocomplete='off';
-  input.placeholder='Find a page or setting…';
+  input.placeholder='Try “import files”, “GPU” or “choose a model”…';
   input.setAttribute('aria-label','Find a page or setting');
   input.setAttribute('role','combobox');
   input.setAttribute('aria-autocomplete','list');
@@ -278,15 +323,19 @@ function installQuickFind(){
   dialog.append(field,options,status);
   document.body.append(dialog);
   const aliases={
+    home:'start dashboard guide first setup', search:'find files chats archive lookup sources',
+    projects:'work decision next steps', approved:'save a fact edit delete forget remember profile',
+    jobs:'index progress pause resume background work',tools:'permissions functions access allow',
+    notes:'summaries summary',
     organizer:'sort files inbox ingestion',instagram:'contacts senders',images:'ocr',
     review:'proposals suggestions',accounts:'aliases identities',audit:'history',
-    models:'qwen inference unload',tokens:'tps context speed limits',
+    models:'choose change a model qwen inference load unload switch local provider',tokens:'tps context speed limits replies max window length size performance',
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
-    computers:'pair connect register pc verification ssh enable pause setup devices',
+    computers:'manage pcs pair connect register verification ssh enable pause setup devices',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop',
-    phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads',
-    guide:'guide tips troubleshoot',mira:'mira call voice companion microphone speak',
+    phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
+    guide:'guide tips troubleshoot',
   };
   const all=[];
   for(const [view,nav] of workspaceButtons){
@@ -294,7 +343,6 @@ function installQuickFind(){
     all.push({view,title,group:'',run:()=>view==='agents' ? $('open-agents').click() : selectWorkspace(view)});
     if(view==='home'){
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
-      all.push({view:'voice',id:'mira',title:'Call Mira',group:'Help',run:()=>openMiraGuide()});
     }
     for(const [id,tab] of workspaceSections[view]?.buttons||[]){
       all.push({view,id,title:tab.textContent,group:title,run:()=>selectWorkspaceSection(view,id)});
@@ -317,11 +365,20 @@ function installQuickFind(){
     item.run();
   }
   function filter(){
-    const words=input.value.trim().toLowerCase().split(/\s+/);
+    const query=input.value.trim().toLowerCase();
+    const words=query.split(/\s+/).filter(word=>!['how','do','i','a','my','the','to','can','where','is'].includes(word));
     matches=all.filter(item=>{
       const label=[item.title,item.group,aliases[item.id||item.view]].join(' ').toLowerCase();
       return words.every(word=>label.includes(word));
     });
+    // Exact destination names win. An unambiguous first-run intent such as
+    // Inbox opens Imports, while “sort files” still leads to the organizer.
+    if(query){
+      const score=item=>item.title.toLowerCase()===query?3:
+        ((query==='inbox'||query==='import'||query==='import files')&&item.id==='imports')?2:
+        item.title.toLowerCase().startsWith(query)?1:0;
+      matches.sort((a,b)=>score(b)-score(a));
+    }
     options.replaceChildren();
     input.removeAttribute('aria-activedescendant');
     matches.forEach((item,i)=>{
@@ -364,7 +421,6 @@ function installQuickFind(){
     }
   });
 }
-let openMiraGuide;
 installQuickFind();
 
 // Help follows the same navigation rules as Quick find. Opening a topic never
@@ -464,15 +520,6 @@ function installGettingStarted(){
   topic('phone','Run a task on iPhone',
     'First get a reply inside OnDevice. Go back to Studio home → Local API Server → Start. Keep the phone unlocked. In JARVIS, choose Private network or USB and select Check server. Compare the full TLS public-key pin in OnDevice → Connection → OpenAI before entering the phone key. Test a sample. Authorize for one hour to use the phone in Agents. PocketPal over Wi-Fi supports manual tests only.',
     link('Open iPhone settings','settings','phone'));
-  const miraTopic=topic('voice','Call Mira',
-    'Open Mira — Local Companion from the desktop. In Call settings, check the conversation model, voice and JARVIS inbox access. Choose Use the JARVIS model if offered. Select Call Mira and allow microphone access to speak. Hang up ends the call.',
-    workspaceAction('Launch companion',()=>{dialog.close(); if(selectWorkspace('home')) launchMira();}));
-  openMiraGuide=()=>{
-    open();
-    if(!dialog.open)return;
-    miraTopic.open=true;
-    miraTopic.querySelector('summary').focus();
-  };
   topic('activity','Troubleshoot and back up',
     'If replies stall, stop the turn. Check Runtime for available memory and unload unused models. Check background jobs for indexing progress. Use Recovery to back up JARVIS and keep your original exports separately.',
     link('Check runtime','settings','runtime'),link('View jobs','activity','jobs'),link('Backup options','settings','recovery'));

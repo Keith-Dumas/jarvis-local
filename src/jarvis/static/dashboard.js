@@ -3,7 +3,7 @@
 const uiPaths={
   agents:'M8 7h8M5 10v5m14-5v5M2 4h6v6H2zM16 4h6v6h-6zM2 15h6v5H2zM16 15h6v5h-6zM8 17h8',
   phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
-  voice:'M3 10v4m4-9v14m5-17v20m5-16v12m4-9v6',
+  computers:'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4M7 21h10',
   logo:'M4 8 12 3l8 5v8l-8 5-8-5v-4l8 5 4-2.5V9.8M8 10.5l4-2.4v5',
   home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   chat:'M21 11.5a9 9 0 0 1-12.8 8.2L3 21l1.3-5.3A9 9 0 1 1 21 11.5ZM8 10h8M8 14h5',
@@ -36,27 +36,48 @@ function uiIcon(name,size=18){
   svg.append(vector('path',{d:uiPaths[name]}));
   return svg;
 }
-// A static illustration, built once per page. No image downloads or animation loop.
-function homeRibbon(){
-  const svg=vector('svg',{class:'home-ribbon',viewBox:'0 0 740 242',preserveAspectRatio:'none','aria-hidden':true});
+// A local, static constellation. Gradients and paths render once per page.
+function homeConstellation(){
+  const svg=vector('svg',{class:'home-orbit',viewBox:'0 0 500 250','aria-hidden':true});
   const defs=vector('defs',{});
-  svg.append(defs);
-  const palettes=[['#546df8','#579aff','#64e8ff','#5584ff','#9c86ff'],
-                  ['#615aff','#9280ff','#6277ff','#78ceff','#68fff5']];
-  for(const [band,colors] of palettes.entries()){
-    const gradient=vector('linearGradient',{id:'tide-'+band,x1:'0%',x2:'98%'});
-    colors.forEach((color,i)=>gradient.append(vector('stop',{offset:i/4,'stop-color':color,'stop-opacity':i?1:0})));
+  const ring=vector('linearGradient',{id:'home-arc',x1:'0%',y1:'100%',x2:'100%',y2:'0%'});
+  const glow=vector('radialGradient',{id:'home-halo'});
+  const core=vector('radialGradient',{id:'home-core',cx:'.35',cy:'.25',r:'.7'});
+  for(const [gradient,stops] of [
+    [ring,[['#607aff',.2],['#7692ff',.75],['#8bead6',.93]]],
+    [glow,[['#6395ff',.7],['#537eff',.25],['#3865ee',0]]],
+    [core,[['#6694ff',1],['#365ce3',1],['#122569',1]]]
+  ]){
+    stops.forEach(([color,opacity],i)=>gradient.append(vector('stop',{
+      offset:i/2,'stop-color':color,'stop-opacity':opacity
+    })));
     defs.append(gradient);
-    const lines=vector('g',{fill:'none',stroke:'url(#tide-'+band+')','stroke-width':.85});
-    svg.append(lines);
-    for(let i=0;i<46;i++){
-      const t=i/45;
-      const d=band===0
-        ?'M0 '+(194-36*t)+' C180 '+(172+165*t)+' 245 '+(32+122*t)+' 399 '+(114+50*t)+' S609 '+(280-350*t)+' 760 '+(4+112*t)
-        :'M0 '+(144+48*t)+' C200 '+(105+155*t)+' 240 '+(256-135*t)+' 395 '+(142+22*t)+' S530 '+(-60+125*t)+' 760 '+(103+94*t);
-      lines.append(vector('path',{d,opacity:.27+.58*Math.pow(t,2)}));
-    }
   }
+  svg.append(defs);
+  const system=vector('g',{transform:'translate(282 125)'});
+  system.append(vector('circle',{r:148,fill:'url(#home-halo)'}));
+  const paths=vector('g',{fill:'none',stroke:'url(#home-arc)'});
+  for(const [radius,dash] of [[158,'1 6'],[121,'3 6'],[95,'1 4'],[69,'1 0']]){
+    paths.append(vector('circle',{r:radius,'stroke-dasharray':dash,opacity:.55}));
+  }
+  for(const [angle,wide,tall] of [[-21,227,69],[28,169,57],[-58,126,57]]){
+    paths.append(vector('ellipse',{rx:wide,ry:tall,transform:'rotate('+angle+')','stroke-width':1.3}));
+  }
+  system.append(paths);
+  for(const [cx,cy,r,fill] of [
+    [-212,81,3,'#959aff'],[-184,-29,2,'#8fb8ff'],[136,72,4,'#8ee4ff'],
+    [173,-95,3,'#76e9d1'],[114,-39,6,'#66ecd1'],[-112,-46,5,'#95adff'],
+    [-77,86,4,'#7cf2de'],[-30,-90,2,'#c4d9ff'],[41,55,3,'#9eb9ff']
+  ]){
+    system.append(vector('circle',{cx,cy,r:r*4,fill:'url(#home-halo)'}),
+      vector('circle',{cx,cy,r:r*2,fill,opacity:.11}),
+      vector('circle',{cx,cy,r,fill}));
+  }
+  system.append(vector('circle',{r:49,fill:'url(#home-core)',stroke:'#779cff','stroke-width':1.3}),
+    vector('circle',{r:44,fill:'none',stroke:'#d1e6ff',opacity:.22}),
+    vector('path',{d:uiPaths.logo,transform:'translate(-29 -29) scale(2.42)',fill:'none',
+      stroke:'#f2f7ff','stroke-width':1.45,'stroke-linecap':'round','stroke-linejoin':'round'}));
+  svg.append(system);
   return svg;
 }
 function hsafe(fn){
@@ -92,48 +113,47 @@ const homeRefresh=iconButton('Refresh overview','refresh',refreshHome);
 const homeHero=node('div',undefined,'home-hero');
 const greeting=node('h2');
 const homeDate=node('div',undefined,'home-date');
-function updateGreeting(){
+const homeIntro=node('p','','home-intro');
+const homeActions=node('div',undefined,'home-actions');
+const homeClose=hbutton('Open chat',()=>{if(selectWorkspace('chat',{focus:false}))$('prompt').focus();});
+homeClose.append(uiIcon('right',17));
+function openHomeSearch(){
+  if(selectLibrarySection('search'))$('knowledge-query')?.focus();
+}
+const homeSearch=hbutton('Search library',openHomeSearch);
+homeSearch.prepend(uiIcon('search',16));
+const homeSample=hbutton('Try a sample note',()=>stageLibrarySample());
+homeSample.id='home-sample';
+homeSample.className='primary';
+homeSample.prepend(uiIcon('pages',17));
+homeActions.append(homeSample,homeClose,homeSearch);
+homeHero.append(homeConstellation(),homeDate,greeting,homeIntro,homeActions);
+const overviewHead=node('div',undefined,'overview-head');
+const homeHeading=node('h3','Your workspace');
+overviewHead.append(homeHeading,homeNotice,homeRefresh);
+function updateGreeting(firstRun){
   const date=new Date();
   const hour=date.getHours();
   const period=hour<12?'morning':hour<18?'afternoon':'evening';
-  greeting.textContent='Good '+period+(state.displayName?', '+state.displayName:'');
+  greeting.textContent=firstRun?'Welcome to JARVIS':'Good '+period+(state.displayName?', '+state.displayName:'');
   greeting.append(node('span','.'));
-  homeDate.textContent=date.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+  homeDate.textContent=firstRun?'Getting started':date.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+  homeHeading.textContent=firstRun?'Explore your workspace':'Your workspace';
+  homeIntro.hidden=!firstRun;
+  homeIntro.textContent=firstRun?'Try a fictional note before adding your own files. Search works without a chat model.':'';
+  homeSample.hidden=!firstRun;
+  homeSearch.hidden=firstRun;
+  homeClose.className=firstRun?'quiet':'primary';
 }
-const homeActions=node('div',undefined,'home-actions');
-const homeClose=hbutton('Open chat',()=>{if(selectWorkspace('chat',{focus:false}))$('prompt').focus();});
-homeClose.className='primary';
-homeClose.append(uiIcon('right',17));
-const homeSearch=hbutton('Search library',()=>{
-  if(selectLibrarySection('search'))searchKnowledge.querySelector('input:not([type=hidden])')?.focus();
-});
-homeSearch.prepend(uiIcon('search',16));
-homeActions.append(homeClose,homeSearch);
-homeHero.append(homeRibbon(),homeDate,greeting,homeActions);
-const overviewHead=node('div',undefined,'overview-head');
-overviewHead.append(node('h3','Overview'),homeNotice,homeRefresh);
+updateGreeting(false);
 // Navigation stays available while dashboard counts are loading or offline.
 const homeLaunch=node('div',undefined,'home-launch');
 homeLaunch.setAttribute('role','group');
 homeLaunch.setAttribute('aria-label','Quick actions');
-const launchNote=node('p','','launch-note muted');
-launchNote.setAttribute('role','status');
-let launchingMira=false;
-async function launchMira(){
-  if(launchingMira||state.busy)return;
-  launchingMira=true;
-  launchNote.textContent='Opening Mira on this laptop…';
-  try {
-    await api('mira/open',{});
-    launchNote.textContent='Look for Mira in your desktop browser. Choose Call when ready. If no window opens, use the Mira Companion desktop shortcut.';
-  } catch(error) {
-    launchNote.textContent=error.message;
-  } finally { launchingMira=false; }
-}
 for(const [icon,label,detail,go] of [
   ['agents','Use agents','Choose a PC or phone',()=>$('open-agents').click()],
-  ['phone','Connect iPhone','Private network or USB',()=>selectWorkspaceSection('settings','phone')],
-  ['voice','Open Mira','Call in a separate window',launchMira],
+  ['computers','Manage PCs','Pair, check or pause',()=>selectWorkspaceSection('settings','computers')],
+  ['phone','Connect iPhone','Private Wi-Fi or USB',()=>selectWorkspaceSection('settings','phone')],
   ['inbox','Import files','Check inbox progress',()=>selectLibrarySection('imports')],
   ['learning','Train a model','Review examples first',()=>selectWorkspace('learning')],
   ['activity','Adjust tokens','Context and reply size',()=>selectWorkspaceSection('settings','tokens')],
@@ -141,12 +161,14 @@ for(const [icon,label,detail,go] of [
   const button=hbutton('',go);
   button.id='home-go-'+icon;
   button.setAttribute('aria-label',label);
-  const copy=node('span');
-  copy.append(node('strong',label),node('small',detail));
-  button.append(uiIcon(icon,21),copy,uiIcon(icon==='voice'?'out':'next',15));
+  button.title=detail;
+  button.append(uiIcon(icon,18),node('span',label));
   homeLaunch.append(button);
 }
-homeDialog.append(homeHero,homeLaunch,launchNote,overviewHead,homeContent);
+const homeMore=node('section',undefined,'home-more');
+homeMore.append(node('h3','Quick actions'),homeLaunch);
+homeContent.append(homeMore);
+homeDialog.append(homeHero,overviewHead,homeContent);
 document.body.append(homeDialog);
 
 function homeMetric(icon,label,value,units,destination,fn){
@@ -204,6 +226,27 @@ function homeDiagnostics(data){
   details.append(layout);
   return details;
 }
+function homeSetup(){
+  const guides=node('div',undefined,'home-setup');
+  const hasModel=$('model').options.length>1;
+  for(const [icon,title,text,label,go] of [
+    ['library','Find an answer','Try the sample note, choose Upload to inbox, then search for “Fernlight” once it’s indexed.',
+      'Search library',openHomeSearch],
+    ['chat',hasModel?'Start a conversation':'Set up local chat',hasModel
+      ?'Choose a model in Chat or leave it on Auto. Ask a question and check the sources in the reply.'
+      :'Install a chat model in Ollama and reload JARVIS. Check Models for available options.',
+      hasModel?'Choose a model':'Check models',()=>selectWorkspaceSection('settings','models')],
+    ['memory','Personal memory','Review what JARVIS knows about you. You can add a fact, correct it or delete it later.',
+      'Inspect memory',()=>selectMemorySection('approved')]
+  ]){
+    const card=node('article',undefined,'home-guide '+icon);
+    const mark=node('span',undefined,'home-mark');
+    mark.append(uiIcon(icon,21));
+    card.append(mark,node('h4',title),node('p',text),homeLink(label,go));
+    guides.append(card);
+  }
+  return guides;
+}
 function renderHome(data){
   const {inbox,imports,memory,health}=data;
   const alerts=node('div',undefined,'home-alerts');
@@ -213,6 +256,13 @@ function renderHome(data){
     if(warning)alerts.append(node('p',warning,'conflict'));
   }
   if(memory.sources_needing_review)alerts.append(homeLink(memory.sources_needing_review+' facts with changed sources',()=>selectMemorySection('approved')));
+  const firstRun=!data.conversations.length&&!data.projects.length&&!memory.approved&&!memory.pending&&
+    !inbox.scanned&&!Object.values(imports).some(Boolean)&&!Object.values(data.ocr).some(Boolean);
+  updateGreeting(firstRun);
+  if(firstRun){
+    homeContent.replaceChildren(alerts,homeSetup(),homeMore,homeDiagnostics(data));
+    return;
+  }
   const metrics=node('div',undefined,'home-metrics');
   const incoming=homeMetric('inbox','Inbox',imports.complete,imports.complete===1?'completed import':'completed imports','Open imports',()=>selectLibrarySection('imports'));
   incoming.append(homeLink('Organize files',()=>selectLibrarySection('organizer'),'Organize inbox files'));
@@ -221,12 +271,7 @@ function renderHome(data){
   const active=data.projects.filter(p=>p.status==='active');
   const projects=homeMetric('projects','Projects',active.length,active.length===1?'active project':'active projects','Manage projects',()=>selectWorkspace('projects'));
   projects.id='home-projects';
-  if(active.length){
-    const project=active[0];
-    const link=homeLink(project.name,()=>openProjectBrief(project.id),'Continue '+project.name);
-    link.title=project.name+' · '+project.open_items+' open items';
-    projects.append(link);
-  }else projects.append(homeLink('Open projects',()=>selectWorkspace('projects')));
+  projects.append(homeLink('Open projects',()=>selectWorkspace('projects')));
   metrics.append(incoming,facts,projects);
   const panels=node('div',undefined,'home-panels');
   const recent=section('Recent conversations');
@@ -243,26 +288,38 @@ function renderHome(data){
       homeLink('Start a chat',()=>newConversation()));
     recent.append(empty);
   }
-  const review=section('Review queue');
+  const review=section('Next steps');
+  review.classList.add('home-next');
   const problems=(imports.partial||0)+(imports.error||0)+(imports.interrupted||0);
   const rows=[
-    ['memory','Memory proposals',memory.pending,()=>selectMemorySection('review')],
-    ['inbox','Waiting files',inbox.counts.waiting,()=>selectLibrarySection('organizer')],
-    ['library','Imports to check',problems,()=>selectLibrarySection('imports')],
-    ['pages','Extracted pages',data.ocr.pending,()=>selectLibrarySection('images')],
+    ['memory','Review proposed facts',memory.pending,()=>selectMemorySection('review')],
+    ['inbox','Organize waiting files',inbox.counts.waiting,()=>selectLibrarySection('organizer')],
+    ['library','Check incomplete imports',problems,()=>selectLibrarySection('imports')],
+    ['pages','Review extracted pages',data.ocr.pending,()=>selectLibrarySection('images')],
   ];
   for(const [icon,title,count,fn] of rows){
-    const row=homeRow(icon,title,Number(count||0).toLocaleString(),fn);
-    if(count)row.classList.add('pending');
-    if(icon==='pages')row.setAttribute('aria-label','Review extracted pages · '+(count||0));
+    if(!count)continue;
+    const row=homeRow(icon,title,Number(count).toLocaleString(),fn);
+    row.classList.add('pending');
     review.append(row);
   }
-  if(memory.conflicts)review.append(node('small',memory.conflicts+(memory.conflicts===1?' name with conflicts':' names with conflicts'),'conflict'));
+  if(memory.conflicts)review.append(homeRow('memory','Resolve names with conflicts',memory.conflicts,()=>selectMemorySection('review')));
+  if(!rows.some(row=>row[2])&&!memory.conflicts&&!memory.sources_needing_review&&!inbox.truncated&&!alerts.childElementCount){
+    const clean=node('div',undefined,'home-clear');
+    clean.append(uiIcon('check',18),node('strong','All caught up'));
+    review.append(clean);
+  }
+  // Surface recent projects alongside outstanding reviews. Keep longer lists folded.
+  const visibleProjects=Math.max(1,Math.min(3,6-review.childElementCount));
+  const projectRow=project=>homeRow('projects',project.name,
+    project.open_items?project.open_items+' open':'Continue',()=>openProjectBrief(project.id),'Continue '+project.name);
+  if(active.length)review.append(...active.slice(0,visibleProjects).map(projectRow));
+  else review.append(homeRow('projects','Start a project','',()=>selectWorkspace('projects')));
   panels.append(recent,review);
-  const content=[alerts,metrics,panels];
-  if(active.length>1){
-    const more=homeDetails('All active projects ('+active.length+')');
-    for(const project of active)more.append(homeRow('projects',project.name,project.open_items+' open items',()=>openProjectBrief(project.id),'Continue '+project.name));
+  const content=[alerts,panels,metrics,homeMore];
+  if(active.length>visibleProjects){
+    const more=homeDetails('Other active projects ('+(active.length-visibleProjects)+')');
+    more.append(...active.slice(visibleProjects).map(projectRow));
     content.push(more);
   }
   homeContent.replaceChildren(...content,homeDiagnostics(data));
@@ -270,7 +327,6 @@ function renderHome(data){
 let homeRefreshVersion=0;
 async function refreshHome(){
   const request=++homeRefreshVersion;
-  updateGreeting();
   homeNotice.classList.remove('conflict');
   homeNotice.textContent='Updating…';
   try{

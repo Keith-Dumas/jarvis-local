@@ -18,7 +18,7 @@ from jarvis.agent import JarvisAgent
 from jarvis.approvals import ApprovalBroker
 from jarvis.config import Settings
 from jarvis.database import Database
-from jarvis.ingestion import Ingester, chunk_text
+from jarvis.ingestion import Ingester, chunk_text, iter_chunks
 from jarvis.ollama import OllamaClient, OllamaError
 from jarvis.retrieval import Retriever
 from jarvis.routing import MODELS, ModelRouter
@@ -699,6 +699,44 @@ class AgentTests(Fixture):
 
 
 class IngestionTests(Fixture):
+    def test_chunk_stream_preserves_line_separators_and_overlap_before_long_lines(self):
+        cases = [
+            ("\r\nα\n\x1cβ\rγ\vδ\u2028\u2029", 5, 1, [(1, 3, "α"), (3, 5, "β\nγ"), (5, 7, "γ\nδ")]),
+            (
+                "a\nb\nc\n0123456789\nend",
+                7,
+                2,
+                [
+                    (1, 3, "a\nb\nc"),
+                    (2, 3, "b\nc"),
+                    (3, 3, "c"),
+                    (4, 4, "0123456"),
+                    (4, 4, "789"),
+                    (5, 5, "end"),
+                ],
+            ),
+            ("x\ny\nz\n", 4, 0, [(1, 2, "x\ny"), (3, 3, "z")]),
+            ("\r\n\u2028", 1, 4, []),
+            ("\r\nHello\u0085", 100, 2, [(1, 2, "Hello")]),
+        ]
+        for text, size, overlap, expected in cases:
+            rows = [
+                dict(ordinal=i, start_line=a, end_line=b, text=t)
+                for i, (a, b, t) in enumerate(expected)
+            ]
+            self.assertEqual(list(iter_chunks(text, size, overlap)), rows)
+            self.assertEqual(chunk_text(text, size, overlap), rows)
+
+    def test_chunk_stream_only_consumes_one_window_and_lookahead(self):
+        def guarded():
+            yield 1, "abc"
+            yield 2, "def"
+            raise AssertionError("Read beyond the next chunk")
+
+        with patch("jarvis.ingestion._line_pieces", return_value=guarded()):
+            first = next(iter_chunks("abc\ndef\nghi", max_chars=4))
+        self.assertEqual(first, dict(ordinal=0, start_line=1, end_line=1, text="abc"))
+
     def test_long_lines_bounded_with_original_line_provenance(self):
         chunks = chunk_text("x" * 5000 + "\nsecond line", max_chars=100)
         self.assertTrue(all(len(c["text"]) <= 100 for c in chunks))

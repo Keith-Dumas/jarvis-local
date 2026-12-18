@@ -159,6 +159,10 @@ read the recipient beside **Run task**. The form selects one device using
 availability, capabilities, length and your recent Auto timings and ratings
 in this tab. It disables workspace actions. Check correctness yourself.
 
+Choose a draft starter or type a task. Check the selected devices and
+workspace permission before pressing **Ctrl+Enter** or **Run task**.
+Selecting a starter only fills in the draft.
+
 Under **Time limit → Stop waiting after**, choose 1, 2, 5, 15 or 30 minutes
 before submission. The 15-minute default and cancellation behavior also
 apply in Auto mode.

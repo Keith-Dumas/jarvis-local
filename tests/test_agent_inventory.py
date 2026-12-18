@@ -169,7 +169,7 @@ class InventoryTests(test_release.Fixture):
         for headers in (
             {"Authorization": ""},
             {"Authorization": "Bearer " + self.app.agent_token},
-            {"Authorization": "Bearer " + self.app.companion_token},
+            {"Authorization": "Bearer unknown-token"},
             {"Origin": "https://example.invalid"},
             {"Sec-Fetch-Site": "cross-site"},
         ):

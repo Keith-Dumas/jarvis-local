@@ -7,7 +7,7 @@ openContinuity.addEventListener('click',csafe(loadProjectChoices));
 // This controller owns one persistent workspace. Switching sections only changes visibility.
 const projectsDialog=node('section',undefined,'workspace-controller');projectsDialog.id='projects-dialog';
 const projectsNotice=node('p','','notice');projectsNotice.id='projects-notice';projectsNotice.setAttribute('role','status');
-projectsDialog.append(node('h2','Project spaces'),node('p','Keep related evidence, reviewed decisions, and next steps together.','muted'),projectsNotice);
+projectsDialog.append(projectsNotice);
 const projectsGrid=node('div',undefined,'projects-grid');const projectsNav=node('div',undefined,'projects-picker');const projectDetail=node('div');projectDetail.id='project-detail';projectsGrid.append(projectsNav,projectDetail);projectsDialog.append(projectsGrid);document.body.append(projectsDialog);
 function psafe(fn){return async event=>{const id=projectState.id;try{projectsNotice.textContent='';await fn(event);}catch(error){if(id===projectState.id)projectsNotice.textContent=error.message;}};}
 function pbutton(label,fn){const button=node('button',label,'quiet');button.type='button';button.onclick=psafe(fn);return button;}
@@ -28,7 +28,18 @@ function syncProjectCreator(){if(projectState.project&&matchMedia('(max-width:76
 window.addEventListener('resize',syncProjectCreator);
 const projectList=node('div');projectList.id='project-list';projectsNav.append(projectCreator,node('h3','Your projects'),node('p','Up to 200 projects, including archives.','muted'),projectList);
 async function refreshProjectList(){const request=++projectState.listVersion;let items;try{items=await api('projects/list');}catch(error){if(request!==projectState.listVersion)return;throw error;}if(request!==projectState.listVersion)return;projectList.replaceChildren();for(const item of items){const button=pbutton(item.name+(item.status==='archived'?' · archived':'')+' · '+item.open_items+' open',()=>openProject(item.id));button.classList.add('project-choice');button.dataset.projectId=item.id;if(item.id===projectState.id)button.setAttribute('aria-current','true');projectList.append(button);}if(!items.length)projectList.append(node('p','Create a project, then add records or source groups.','muted'));}
-async function openProjectsWorkspace(navigate=true){if(navigate&&typeof selectWorkspace==='function'&&!selectWorkspace('projects',{refresh:false}))return;await refreshProjectList();if(projectState.id&&!projectState.project)await renderProject();else if(!projectState.id&&!projectDetail.children.length)projectDetail.append(node('p','Choose a project to inspect its evidence and reviewed next steps.','muted'));}
+async function openProjectsWorkspace(navigate=true){if(navigate&&typeof selectWorkspace==='function'&&!selectWorkspace('projects',{refresh:false}))return;await refreshProjectList();if(projectState.id&&!projectState.project)await renderProject();else if(!projectState.id&&!projectDetail.children.length){
+  const empty=node('div',undefined,'project-start');
+  const hasProjects=Boolean(projectList.querySelector('button'));
+  const create=pbutton('Start a project',()=>{
+    projectCreator.open=true;
+    newProjectName.focus();
+  });
+  empty.append(uiIcon('projects',30),node('h3',hasProjects?'Open a project':'Keep your work together'),
+    node('p',hasProjects?'Select a project to pick up the conversation, see the evidence and review your next steps.':
+    'Give your project a name. Then link relevant records, note decisions and keep track of what to do next.','muted'),create);
+  projectDetail.append(empty);
+}}
 window.jarvisProjects={element:projectsDialog,open:openProjectsWorkspace};
 const openProjects=pbutton('Projects',()=>openProjectsWorkspace());openProjects.id='open-projects';document.querySelector('.header-actions').prepend(openProjects);
 async function openProject(id){requireProjectClean();if(id===projectState.id&&projectState.project)return;projectState.id=id;projectState.project=null;projectState.offset=0;projectState.section='overview';projectDetail.replaceChildren(node('p','Loading project…','muted'));try{await renderProject();}catch(error){if(projectState.id===id){projectsNotice.textContent=error.message;projectDetail.replaceChildren(node('p','Could not load this project. Your saved work is unchanged.','muted'),pbutton('Retry project',()=>openProject(id)));}return;}if(projectState.id!==id)return;syncProjectCreator();for(const choice of projectList.querySelectorAll('.project-choice')){if(choice.dataset.projectId===id)choice.setAttribute('aria-current','true');else choice.removeAttribute('aria-current');}}

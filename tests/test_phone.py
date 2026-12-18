@@ -36,7 +36,7 @@ class Phone(unittest.TestCase):
         )
         self.app = SimpleNamespace(
             token="desktop-synthetic",
-            companion_token="companion-synthetic",
+            agent_token="agent-synthetic",
             phone_lock=threading.Lock(),
         )
 
@@ -56,7 +56,7 @@ class Phone(unittest.TestCase):
         ]
         bad = [{"address": host, "transport": "wifi"} for host in bad_hosts] + [
             {"key": self.app.token},
-            {"key": self.app.companion_token},
+            {"key": self.app.agent_token},
             {"key": "inject\r\n"},
             {"port": 80},
             {"port": True},
@@ -202,7 +202,7 @@ class PhoneAccess(test_release.Fixture):
         with patch.object(
             phone.phone_tls, "preview", return_value={"tls_pin": "fake", "protocol": "TLSv1.3"}
         ) as check:
-            for token in ("", self.app.companion_token, self.app.agent_token):
+            for token in ("", "unknown-token", self.app.agent_token):
                 self.assertEqual(
                     self.request(url, target, {"Authorization": "Bearer " + token})[0], 403
                 )
@@ -217,7 +217,7 @@ class PhoneAccess(test_release.Fixture):
         with patch.object(phone, "_call", return_value=MODELS) as send:
             for headers in (
                 {"Authorization": ""},
-                {"Authorization": "Bearer " + self.app.companion_token},
+                {"Authorization": "Bearer " + self.app.agent_token},
                 {"Origin": "https://example.org"},
             ):
                 self.assertEqual(self.request(path, CONFIG, headers)[0], 403)

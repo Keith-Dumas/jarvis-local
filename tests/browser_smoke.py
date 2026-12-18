@@ -175,7 +175,7 @@ def main():
                     }
                 )
                 page.click("#upload-button")
-                expect(page.locator("#import-summary")).to_contain_text("1 records", timeout=20000)
+                expect(page.locator("#import-summary")).to_contain_text("1 record", timeout=20000)
                 open_workspace(page, "memory")
                 page.locator("#memory-tab-accounts").click()
                 expect(page.locator("#account-matching")).to_have_attribute("open", "")

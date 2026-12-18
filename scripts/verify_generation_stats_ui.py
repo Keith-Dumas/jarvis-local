@@ -115,16 +115,25 @@ def main():
                     page.locator("#prompt").fill(prompt)
                     send.click()
 
+                meter = page.locator("#chat-live")
+                limits = page.locator("#chat-tokens")
+                expect(meter).to_be_hidden()
                 submit("Stream a local example.")
                 expect(bubbles.last.locator(".message-body")).to_have_text("Local")
                 expect(latest_rate).to_have_count(0)
+                expect(limits).to_be_disabled()
+                expect(meter).to_have_text("Writing reply")
                 provider.first_sample.set()
+                expect(meter).to_have_text("20.0 tok/s · 3 tokens")
                 expect(latest_rate).to_have_text("20.0 tok/s · 3 tokens")
                 expect(latest_rate).to_have_attribute("aria-live", "off")
                 provider.finish.set()
                 expect(send).to_be_enabled()
                 expect(latest_rate).to_have_text("30.0 tok/s · 7 tokens")
                 expect(all_rates).to_have_count(1)
+                expect(meter).to_be_hidden()
+                expect(meter).to_be_empty()
+                expect(limits).to_be_enabled()
 
                 submit("Inspect the test workspace.")
                 expect(send).to_be_enabled()
@@ -140,10 +149,13 @@ def main():
                 expect(latest_rate).to_have_count(0)
                 submit("Interrupt this reply.")
                 expect(latest_rate).to_have_text("40.0 tok/s · 3 tokens")
+                expect(meter).to_have_text("40.0 tok/s · 3 tokens")
                 page.locator("#stop").click()
                 expect(send).to_be_enabled()
                 expect(latest_rate).to_have_count(0)
 
+                expect(meter).to_be_hidden()
+                expect(meter).to_be_empty()
                 conversation = db.conversations()[0]["id"]
                 page.reload()
                 page.locator("#shell").wait_for(state="visible")
@@ -168,6 +180,7 @@ def main():
                             "passed": True,
                             "synthetic_data_only": True,
                             "live_and_final": True,
+                            "sticky_rate_clears": True,
                             "tool_rounds": True,
                             "history": True,
                             "cancellation": True,

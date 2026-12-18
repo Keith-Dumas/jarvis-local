@@ -10,8 +10,42 @@
 <header class="app-chrome"><button id="menu" class="quiet mobile" aria-label="Open workspace navigation" aria-controls="sidebar" aria-expanded="false">Menu</button><h1 id="view-label" tabindex="-1">Home</h1><div class="chrome-actions"><button id="active-turn" class="quiet" hidden>Return to active chat</button><button id="theme-toggle" class="quiet" aria-label="Switch to light theme">Light theme</button></div></header>
 <div class="content-area">
 <main class="main" id="chat-view"><header class="topbar"><div><h2 id="title">New conversation</h2><div class="subtitle"></div></div><div class="header-actions"><button id="rename" class="quiet" title="Rename conversation">Rename</button><button id="export" class="quiet" title="Export conversation and evidence">Export</button></div></header>
-<div id="messages" class="messages" aria-live="polite" aria-relevant="additions text"><div class="welcome"><div class="orbit">J</div><h2>What are we working on?</h2><p>Ask about your files, conversations or saved memories.</p><div class="suggestions"><button data-prompt="List the files in my workspace."><span>↗</span>Explore my workspace</button><button data-prompt="What can you help me with?"><span>✧</span>Get to know JARVIS</button><button data-prompt="Show my approved memories."><span>◈</span>Check my memory</button></div></div></div>
-<div class="composer-wrap"><div id="notice" class="notice" role="status"></div><div id="approval" class="approval" hidden><div class="eyebrow">YOUR APPROVAL IS NEEDED</div><h3 id="approval-name"></h3><pre id="approval-arguments"></pre><div class="approval-actions"><span id="approval-expiry"></span><button id="deny" class="quiet">Deny</button><button id="allow" class="primary">Allow this action</button></div></div><form id="composer" class="composer"><label class="sr-only" for="prompt">Message JARVIS</label><textarea id="prompt" rows="2" maxlength="8000" placeholder="Message JARVIS…" required></textarea><div class="composer-bottom"><label class="model-picker"><span>◉</span><select id="model" aria-label="Model"><option value="">Auto · choose for me</option></select></label><button id="model-power" type="button" class="quiet" hidden>Load</button><button id="stop" type="button" class="quiet" hidden>■ Stop</button><button id="send" class="send" type="submit" aria-label="Send message">↑</button></div></form><div class="composer-note"><span id="route">Automatic model routing</span><span id="model-power-status" role="status" hidden></span><span id="prompt-limit" hidden></span></div></div>
+<div id="messages" class="messages" aria-live="polite" aria-relevant="additions text">
+  <div class="welcome">
+    <div class="orbit" aria-hidden="true">J</div>
+    <h2>What can I help with?</h2>
+    <p class="chat-start-copy">Ask a question below or send one of these prompts.</p>
+    <div class="suggestions">
+      <button type="button" data-prompt="List the files in my workspace."><span aria-hidden="true"></span><strong>Explore my workspace</strong><small>List the files I can access</small></button>
+      <button type="button" data-prompt="What can you help me with?"><span aria-hidden="true"></span><strong>Get to know JARVIS</strong><small>See what I can do for you</small></button>
+      <button type="button" data-prompt="Show my approved memories."><span aria-hidden="true"></span><strong>Check my memory</strong><small>Review the facts you saved</small></button>
+    </div>
+    <div class="chat-setup" hidden>
+      <h3>No chat model found</h3>
+      <p>Install a model in Ollama or start your local model service, then check again. You can already search imported text.</p>
+      <button type="button" class="quiet" data-chat-action="check">Check again</button>
+      <button type="button" class="quiet" data-chat-action="library">Search library</button>
+    </div>
+  </div>
+</div>
+<div class="composer-wrap"><div id="notice" class="notice" role="status"></div><div id="approval" class="approval" hidden><div class="eyebrow">YOUR APPROVAL IS NEEDED</div><h3 id="approval-name"></h3><pre id="approval-arguments"></pre><div class="approval-actions"><span id="approval-expiry"></span><button id="deny" class="quiet">Deny</button><button id="allow" class="primary">Allow this action</button></div></div><form id="composer" class="composer">
+  <label class="sr-only" for="prompt">Message JARVIS</label>
+  <textarea id="prompt" rows="2" maxlength="8000" placeholder="Message JARVIS…" required></textarea>
+  <div class="composer-bottom">
+    <label class="model-picker"><span aria-hidden="true" id="chat-model-icon"></span><select id="model" aria-label="Model"><option value="">Auto · choose for me</option></select></label>
+    <button id="model-power" type="button" class="quiet" hidden>Load</button>
+    <button id="chat-tokens" type="button" class="quiet"><span>Tokens</span><small id="chat-reply-cap"></small></button>
+    <button id="stop" type="button" class="quiet" hidden>Stop</button>
+    <button id="send" class="send" type="submit" aria-label="Send message">↑</button>
+  </div>
+</form>
+<div class="composer-note">
+  <span id="model-power-status" role="status" hidden></span>
+  <span id="chat-live" aria-live="off" hidden></span>
+  <span id="route">Enter to send · Shift + Enter for a new line</span>
+  <span id="prompt-limit" hidden></span>
+</div>
+</div>
 </main>
 <main id="workspace-view" hidden>
 <div id="workspace-notice" class="notice" role="status"></div>

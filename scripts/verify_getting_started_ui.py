@@ -1,4 +1,4 @@
-"""Exercise Help on disposable JARVIS data, without a model, microphone or writes."""
+"""Exercise Help on disposable JARVIS data, without a model or writes."""
 
 import os
 import tempfile
@@ -97,6 +97,8 @@ def exercise(page, server):
         ("Save memories", "Check accounts", "memory", "accounts"),
         ("Save memories", "Review facts", "memory", "review"),
         ("Save memories", "Open Learning", "learning", None),
+        ("Use agents", "Manage computers", "settings", "computers"),
+        ("Run a task on iPhone", "Open iPhone settings", "settings", "phone"),
         ("Troubleshoot", "Check runtime", "settings", "runtime"),
         ("Troubleshoot", "View jobs", "activity", "jobs"),
         ("Troubleshoot", "Backup options", "settings", "recovery"),
@@ -121,12 +123,12 @@ def exercise(page, server):
         page.keyboard.press("Enter")
         expect(guide.locator("code")).to_have_text(str(server.app.agent.settings.inbox))
         check_fit()
-        topic("Call Mira").click()
-        expect(guide.get_by_text("Open Mira", exact=False)).to_be_visible()
+        topic("Use agents").click()
+        expect(guide.get_by_role("button", name="Manage computers")).to_be_visible()
         check_fit()
         guide.get_by_role("button", name="Find a page").click()
         expect(search).to_be_focused()
-        search.fill("mira")
+        search.fill("getting started")
         search.press("Enter")
         expect(guide).to_be_visible()
         page.keyboard.press("?")
@@ -169,7 +171,7 @@ def main():
                 finally:
                     server.shutdown()
                     thread.join(2)
-    print("Verified Help, keyboard navigation, preserved drafts and 13 read-only destinations.")
+    print("Verified Help, keyboard navigation, preserved drafts and read-only destinations.")
 
 
 if __name__ == "__main__":

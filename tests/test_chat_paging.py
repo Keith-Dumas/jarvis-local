@@ -10,7 +10,7 @@ from urllib.parse import quote
 import test_release
 
 from jarvis.projects import ProjectService
-from jarvis.web import LocalServer, WebApp
+from jarvis.web import LocalServer, WebApp, transcript_bytes
 
 
 def populate_history(db, conversation, count=10000):
@@ -348,6 +348,20 @@ class ChatPagingWebTests(test_release.Fixture):
             f"/api/conversations/{chat}?before={page['page']['next_before']}&limit=80"
         )[1]
         self.assertEqual(older["messages"] + page["messages"], full["messages"][-160:])
+
+    def test_incremental_json_remains_byte_identical_with_unicode_and_nested_values(self):
+        for count, size in ((0, 0), (1, 40), (80, 2000), (81, 20), (512, 300)):
+            doc = {
+                "title": "“Café” 🦊",
+                "messages": [{"content": 'a"\\\n' * size, "metadata": {"flag": True}}] * count,
+                "turns": [{"sources": [{"name": "𐐀", "id": 1}], "status": None}],
+                "project": None,
+                "empty": [],
+            }
+            self.assertEqual(
+                transcript_bytes(doc),
+                json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode(),
+            )
 
     def test_gzip_exact_full_page_and_after_transcripts(self):
         chat = self.db.create_conversation("Synthetic — café 🦊")

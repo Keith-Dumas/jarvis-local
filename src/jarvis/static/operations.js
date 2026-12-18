@@ -10,7 +10,7 @@ function resourceGiB(value){return typeof value==='number'&&Number.isFinite(valu
 function runtimeValue(value,suffix=''){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(1)+suffix:'Unavailable';}
 // Agent tasks are separate from chat. Sending only happens on explicit form submission.
 const refreshAgents = (() => {
-  const root = node('section', undefined, 'overview-card');
+  const root = node('section', undefined, 'agent-workspace');
   root.id = 'agent-panel';
   root.setAttribute('aria-labelledby', 'agent-heading');
   const heading = node('h2', 'Agents');
@@ -52,10 +52,14 @@ const refreshAgents = (() => {
     return text;
   }
 
+  function iconButton(button,icon) {
+    button.prepend(uiIcon(icon,16));
+    return button;
+  }
   const form = node('form');
   form.autocomplete = 'off';
   const prompt = node('textarea');
-  prompt.placeholder = 'Describe a task or paste a code excerpt…';
+  prompt.placeholder = 'Ask a question, describe a bug or paste code…';
   prompt.rows = 4;
   prompt.maxLength = 12000;
   prompt.required = true;
@@ -66,8 +70,8 @@ const refreshAgents = (() => {
   const mode = node('select');
   const descriptions = {
     auto:'Check the devices you allow. JARVIS picks one and shows it before you run. No workspace actions or retries.',
-    solo:'Only the laptop receives this task.',
-    delegate:'One selected agent handles your task. JARVIS displays its answer without running the laptop model.',
+    solo:'Stays on this laptop. Your chats and inbox are separate.',
+    delegate:'Only the selected device gets this text. Your inbox stays here.',
     review:'Selected agents receive your task and the laptop’s draft. JARVIS uses their reviews to revise the answer.',
     parallel:'Selected agents and the laptop answer the same task independently. JARVIS combines their replies.'
   };
@@ -92,20 +96,27 @@ const refreshAgents = (() => {
   const phone = action('iPhone setup', () => selectWorkspaceSection('settings','phone'));
   const computers = action('Manage PCs', () => selectWorkspaceSection('settings','computers'));
   computers.id='manage-computers';
-  setup.append(computers,phone);
+  setup.append(iconButton(computers,'computers'),iconButton(phone,'phone'));
+  title.classList.add('agent-header');
   title.append(heading, setup);
-  const subhead = node('p', 'Choose a device and write a separate task. Your chat draft and inbox stay on this laptop.', 'muted');
-  const quickDevices = node('div', undefined, 'agent-picks');
-  quickDevices.setAttribute('role','group');
-  quickDevices.setAttribute('aria-label','Run on one device');
-  const sample = action('Try an example', () => {
+  const fill = text => {
     if (prompt.value || sending || running()) return;
-    prompt.value='Suggest three tests for a function that returns the first item in a list. Include the empty list.';
+    prompt.value=text;
     sync();
     prompt.focus();
-  });
-  const taskHeader=node('div',undefined,'agent-title');
-  taskHeader.append(label('Task',prompt,'prompt'),sample);
+    prompt.setSelectionRange(text.length,text.length);
+  };
+  const sample = action('Try an example', () => fill(
+    'Suggest three tests for a function that returns the first item in a list. Include the empty list.'
+  ),'agent-link');
+  const taskHeader=node('div',undefined,'agent-title task-heading');
+  taskHeader.append(label('New task',prompt,'prompt'),sample);
+  const starters=node('div',undefined,'agent-starters');
+  for (const [name,icon,text] of [
+    ['Review code','pages','Review the code below for correctness. Point out the highest-impact issue and suggest a small test.\n\n'],
+    ['Debug an error','activity','Find the likely cause of this error. Give a minimal fix and a way to check it.\n\n'],
+    ['Compare options','agents','Compare these options on quality, time and resource use. Recommend one and explain the tradeoffs.\n\n']
+  ]) starters.append(iconButton(action(name,()=>fill(text)),icon));
   const autoBox = node('div');
   autoBox.hidden = true;
   const category = node('select');
@@ -121,25 +132,35 @@ const refreshAgents = (() => {
     label('Goal',objective,'objective'),objective,recommendation,
     node('small','Uses device capabilities, task length, elapsed times and your ratings for this type in this tab. Estimates are approximate.','muted'));
   const fields = node('div', undefined, 'agent-fields');
-  fields.append(taskHeader,prompt,count,label('How to work', mode, 'mode'),mode,hint,autoBox,toolLabel,toolHint);
+  const editor = node('div',undefined,'agent-editor');
+  const editorFooter=node('div',undefined,'agent-editor-footer');
+  const modeLabel=label('How to work',mode,'mode');
+  modeLabel.className='sr-only';
   const timeLimit = node('select');
   for (const mins of [1, 2, 5, 15, 30]) {
     timeLimit.add(new Option(mins+' min',String(mins*60),mins===15,mins===15));
   }
-  const limitOptions = node('details');
-  limitOptions.append(node('summary','Time limit'),label('Stop waiting after',timeLimit,'deadline'),
-    timeLimit,node('small','JARVIS cancels the task at the limit. Remote work may continue until the worker’s own limit.','muted'));
-  fields.append(limitOptions);
+  const timeLabel=label('Stop waiting after',timeLimit,'deadline');
+  timeLabel.className='sr-only';
+  const timeBox=node('div',undefined,'agent-time');
+  timeBox.title='Time limit for JARVIS. A remote task can keep running after this limit.';
+  timeBox.append(uiIcon('clock',16),timeLabel,timeLimit);
+  const toolbar=node('div',undefined,'agent-toolbar');
+  toolbar.append(modeLabel,mode,timeBox,count);
+  editor.append(taskHeader,prompt,toolbar);
+  autoBox.className='agent-automatic';
   const devices = node('div', undefined, 'agent-devices');
   const deviceTitle = node('h4', 'Devices');
   const refreshButton = action('Refresh', () => refresh());
   refreshButton.id='refresh-agents';
   refreshButton.setAttribute('aria-label','Refresh devices');
   const deviceHeader = node('div', undefined, 'agent-title');
-  deviceHeader.append(deviceTitle, refreshButton);
-  devices.append(deviceHeader, rosterStatus, roster);
+  refreshButton.replaceChildren(uiIcon('refresh',16));
+  refreshButton.title='Refresh devices';
+  deviceHeader.append(deviceTitle,rosterStatus,refreshButton);
+  devices.append(deviceHeader, roster);
   const columns = node('div', undefined, 'agent-columns');
-  columns.append(fields,devices);
+  const taskColumn = node('div',undefined,'agent-main');
   const run = node('button', 'Run task', 'primary');
   run.type = 'submit';
   run.disabled = true;
@@ -149,10 +170,20 @@ const refreshAgents = (() => {
   const stop = action('Cancel task', () => sendAction('cancel',{id:job.id}));
   stop.hidden = true;
   const controls = node('div', undefined, 'agent-actions');
-  controls.append(run,stop,recipients);
+  run.title='Run task (Ctrl or ⌘ + Enter)';
+  run.setAttribute('aria-keyshortcuts','Control+Enter Meta+Enter');
+  run.append(uiIcon('up',17));
+  stop.className='agent-stop';
+  controls.append(recipients,run,stop);
+  controls.classList.add('agent-submit');
+  const access=node('div',undefined,'agent-access');
+  access.append(toolLabel,toolHint);
+  editorFooter.append(hint,autoBox,access,controls);
   const reviewHint = node('small','Check code and factual claims before using an agent’s answer.','muted');
   reviewHint.id='agent-review-hint';
-  form.append(columns, controls, reviewHint);
+  fields.append(editor,editorFooter);
+  form.append(fields,starters);
+  taskColumn.append(form);
 
   const warning = status(), error = status(), progress = status();
   const requests = node('div'), reports = node('div'), download = node('div');
@@ -160,17 +191,29 @@ const refreshAgents = (() => {
   requests.id = 'agent-requests';
   requests.tabIndex = -1;
   reports.id = 'agent-reports';
-  root.append(title,subhead,quickDevices,warning,form,progress,error,requests,reports,download);
+  const activity=node('div',undefined,'agent-activity');
+  const timerReadout=node('span',undefined,'agent-elapsed');
+  timerReadout.setAttribute('aria-live','off');
+  const activityLine=node('div',undefined,'agent-title');
+  activityLine.append(progress,timerReadout);
+  const participants=node('ul',undefined,'agent-participants');
+  participants.setAttribute('aria-label','Live device progress');
+  activity.append(activityLine,participants,requests,reports,reviewHint);
+  taskColumn.append(error,activity);
+  devices.append(download);
+  columns.append(taskColumn,devices);
+  root.append(title,warning,columns);
   $('agents-view').append(root);
   runtimeRefresh.after(action('Open agents', () => selectWorkspace('agents')));
   let agents = [], job = null, ready = false, sending = false;
   let version = 0, poll = 0, timer;
-  let rosterKey, resultKey, requestKey, canWait=false;
+  let rosterKey, resultKey, requestKey, canWait=false, lostJob=false;
   const selected = new Set();
   // No task text, responses or measurements are persisted. Re-enrollment
   // or switching the device model starts a fresh comparison.
   const observations = new Map();
-  let pendingChoice = null, preview = null;
+  let pendingChoice = null, preview = null, submitted=null, dismissed=null;
+  let progressKey;
   const rating = node('div',undefined,'agent-actions');
   rating.id='agent-rating';
   rating.hidden=true;
@@ -240,7 +283,14 @@ const refreshAgents = (() => {
     const local = agents.find(item => item.kind === 'local');
     const length = Array.from(prompt.value).length;
     autoBox.hidden=!automatic;
-    reviewHint.hidden=solo;
+    reviewHint.hidden=!job?.answer;
+    activity.hidden=!job || (job.id===dismissed && !running() && !awaiting());
+    const reset=reports.querySelector('.agent-new');
+    if (reset) reset.hidden=Boolean(prompt.value && submitted!==prompt.value);
+    starters.hidden=Boolean(prompt.value) || busy || awaiting() || !activity.hidden;
+    access.hidden=solo || automatic;
+    activity.dataset.state=awaiting()?'pending':job?.status||'';
+    root.dataset.mode=mode.value;
     category.disabled=objective.disabled=busy;
     preview=automatic ? chooseDevice(local,chosen,length) : null;
     const unavailable = local?.busy || (automatic ? !preview : (!delegate && !local?.online));
@@ -255,9 +305,11 @@ const refreshAgents = (() => {
     prompt.disabled = mode.disabled = timeLimit.disabled = busy;
     sample.hidden = Boolean(prompt.value);
     sample.disabled = busy;
-    for(const button of quickDevices.children){
+    for(const button of roster.querySelectorAll('.agent-picks button')){
       const id = button.dataset.device;
-      const active = id === 'local' ? solo : delegate && chosen.some(item=>item.id===id);
+      const active = id === 'local' ? !delegate && (!automatic || toLaptop) :
+        automatic ? preview?.item.id===id : chosen.some(item=>item.id===id);
+      button.closest('article').classList.toggle('selected-device',active);
       button.setAttribute('aria-pressed',String(active));
       button.disabled = busy || !ready || (id==='local' && (!local?.online || local.busy));
     }
@@ -268,7 +320,7 @@ const refreshAgents = (() => {
       input.disabled = busy || solo || !ready || (!input.checked && chosen.length >= limit);
       input.closest('label').hidden = solo;
     }
-    for (const button of roster.querySelectorAll('button')) button.disabled = busy || !ready;
+    for (const button of roster.querySelectorAll('.agent-actions button')) button.disabled = busy || !ready;
     for (const button of requests.querySelectorAll('button')) button.disabled = sending || !ready;
     stop.hidden = !running();
     stop.disabled = sending;
@@ -289,68 +341,95 @@ const refreshAgents = (() => {
   function renderAgents(items) {
     const prior = agents;
     agents = items;
-    const key = JSON.stringify(items);
-    if (key === rosterKey) return;
+    // Health timestamps change on every probe. Do not destroy focus or
+    // collapse an open device when only its timestamp changed.
+    const key = JSON.stringify(items.map(({last_success,...item})=>item));
+    function updateTimes(){
+      roster.querySelectorAll('[data-connected]').forEach(el=>{
+        const item=items.find(x=>x.id===el.dataset.connected);
+        el.hidden=!item?.last_success;
+        if (!el.hidden) el.textContent='Last connected '+new Date(item.last_success).toLocaleTimeString();
+      });
+    }
+    if (key === rosterKey) { updateTimes(); return; }
     rosterKey = key;
+    const open=new Set([...roster.querySelectorAll('details[open]')].map(el=>el.dataset.id));
     for (const id of selected) {
       const before = prior.find(item => item.id === id);
       const after = items.find(item => item.id === id);
       if (!before || !after || !eligible(after) || before.model !== after.model ||
-          before.label !== after.label || before.revision !== after.revision || before.expires_at !== after.expires_at) selected.delete(id);
-    }
-    // A shortcut changes the selection only. It never submits a task or copies a chat.
-    quickDevices.replaceChildren();
-    for(const item of items){
-      const local = item.kind==='local';
-      if(!local && !eligible(item))continue;
-      const pick=action(local?'Laptop only':item.label,()=>{
-        selected.clear();
-        if(!local)selected.add(item.id);
-        mode.value=local?'solo':'delegate';
+          before.label !== after.label || before.revision !== after.revision || before.expires_at !== after.expires_at) {
+        selected.delete(id);
         tools.checked=false;
-        for (const input of roster.querySelectorAll('input')) {
-          input.checked=selected.has(input.dataset.device);
-        }
-        sync();
-        prompt.focus();
-      });
-      pick.dataset.device=local?'local':item.id;
-      pick.title=item.model || item.label;
-      quickDevices.append(pick);
+      }
     }
     roster.replaceChildren();
     const available = items.filter(item=>item.online && item.enabled && !item.busy).length;
     rosterStatus.textContent = available + ' of ' + items.length + ' ready';
     for (const item of items) {
       const card = node('article', undefined, 'agent-device');
-      const row = node('div', undefined, 'agent-title');
       const state = item.reason === 'Expired' ? 'Expired' :
         item.kind === 'local' && !item.online ? 'Model needed' :
         item.kind === 'phone' && !item.expires_at ? 'Setup needed' :
         !item.enabled ? 'Disabled' : !item.online ? 'Offline' : item.busy ? 'Busy' : 'Ready';
       const flag = node('small', state, state === 'Ready' ? 'agent-ready' : 'muted');
-      row.append(node('strong', item.label), flag);
-      card.append(row);
-      if (item.kind==='local' && !item.online) {
-        card.append(node('small','Laptop tasks require the native Qwen 4 SC117 model. Chat can still use your other models.','muted'));
+      const local=item.kind==='local';
+      const kind=local?'local':item.kind==='phone'?'phone':'ssh';
+      card.dataset.kind=kind;
+      const wrapper=node('div',undefined,'agent-picks');
+      const pickable=local || eligible(item);
+      const pick=pickable ? action('',()=>{
+        // Picking a device changes routing only. A group selection is
+        // deliberate and must never silently become a single-device task.
+        if (!local && ['parallel','review'].includes(mode.value)) {
+          const input=card.querySelector('input');
+          if (input && !input.disabled) input.click();
+          return;
+        }
+        selected.clear();
+        if(!local) selected.add(item.id);
+        mode.value=local?'solo':'delegate';
+        tools.checked=false;
+        for(const input of roster.querySelectorAll('input')) input.checked=selected.has(input.dataset.device);
+        sync();
+        prompt.focus();
+      },'agent-pick') : node('div',undefined,'agent-pick');
+      if(pickable) {
+        pick.dataset.device=local?'local':item.id;
+        pick.setAttribute('aria-label',local?'Laptop only':item.label);
+        pick.title=local?'Use the laptop alone':item.label;
       }
-      const kind = {ssh:'SSH'}[item.kind];
-      const model = [kind, item.model].filter(Boolean).join(' · ');
-      if (model) card.append(node('small', model, 'muted'));
-      if (item.capabilities?.length) card.append(node('small', item.capabilities.join(' · '),'muted'));
-      if (item.last_success) card.append(node('small','Last connected ' + new Date(item.last_success).toLocaleTimeString(),'muted'));
-      if (item.retry_seconds) card.append(node('small','Retry interval ' + item.retry_seconds + ' s','muted'));
-      if (item.expires_at) card.append(node('small', 'Expires ' + new Date(item.expires_at).toLocaleString(), 'muted'));
+      const glyph=node('span',undefined,'agent-glyph');
+      glyph.append(uiIcon({local:'computers',phone:'phone',ssh:'agents'}[kind],20));
+      const identity=node('span',undefined,'agent-identity');
+      identity.append(node('strong',item.label),node('small',item.model || (kind==='phone'?'OnDevice':'Local model'),'muted'));
+      pick.append(glyph,identity,flag);
+      wrapper.append(pick);
+      card.append(wrapper);
+      if (local && !item.online) card.append(node('small','Laptop tasks require the native Qwen 4 SC117 model. Chat can still use your other models.','muted'));
+      const detail=node('details');
+      detail.dataset.id=item.id;
+      detail.open=open.has(item.id);
+      detail.append(node('summary','Details'));
+      if (item.capabilities?.length) detail.append(node('small',item.capabilities.join(' · '),'muted'));
+      if (kind==='ssh') detail.append(node('small','SSH worker','muted'));
+      const last=node('small',undefined,'muted');
+      last.dataset.connected=item.id;
+      detail.append(last);
+      if (item.retry_seconds) detail.append(node('small','Retry interval '+item.retry_seconds+' s','muted'));
+      if (item.expires_at) detail.append(node('small','Expires '+new Date(item.expires_at).toLocaleString(),'muted'));
       if (item.reason && !['Paused','Expired'].includes(item.reason)) card.append(node('small',item.reason,'conflict'));
+      const line = node('div',undefined,'agent-actions');
+      line.append(detail);
       const enrolled = item.kind !== 'phone' || item.expires_at;
       if (item.kind !== 'local' && enrolled && item.reason !== 'Expired') {
-        const line = node('div',undefined,'agent-actions');
         if (eligible(item)) {
           const input = checkbox();
           input.dataset.device=item.id;
           input.checked = selected.has(item.id);
           input.setAttribute('aria-label','Include ' + item.label);
           input.onchange = () => {
+            tools.checked=false;
             if (input.checked) selected.add(item.id); else selected.delete(item.id);
             sync();
           };
@@ -364,14 +443,19 @@ const refreshAgents = (() => {
           : sendAction('configure', {agent:item.id,enabled:!item.enabled}));
         toggle.setAttribute('aria-label',verb + ' ' + item.label);
         line.append(toggle);
-        card.append(line);
       }
+      if(kind==='phone' && !item.expires_at) {
+        line.append(action('Connect',()=>selectWorkspaceSection('settings','phone'),'agent-link'));
+      }
+      card.append(line);
       roster.append(card);
     }
+    updateTimes();
     if (!items.some(item => item.kind !== 'local' && (item.kind!=='phone' || item.expires_at))) roster.append(node('p','No remote agents registered. Choose Manage PCs or iPhone setup to add a device.','muted'));
   }
 
   function renderDownload(data) {
+    const expanded=download.querySelector('details')?.open;
     download.replaceChildren();
     const {bytes,total,active} = data.download || {};
     if (data.installed) {
@@ -388,6 +472,7 @@ const refreshAgents = (() => {
     download.className = 'agent-download';
     if(download.childElementCount){
       const extra=node('details');
+      extra.open=Boolean(expanded);
       extra.append(node('summary','Other model downloads'),...download.childNodes);
       download.replaceChildren(extra);
     }
@@ -438,16 +523,54 @@ const refreshAgents = (() => {
     const status = {running:'Working',done:'Complete',cancelled:'Cancelled',error:'Task failed'};
     const elapsed = Number.isFinite(job?.elapsed_s) ? job.elapsed_s.toFixed(1)+' s' :
       running() && Number.isFinite(job.remaining_s) ? job.remaining_s+' s left' : '';
-    progress.textContent = job ? [status[job.status] || job.status,job.stage,elapsed,job.error].filter(Boolean).join(' · ') : '';
+    const headline = job ? [awaiting()?'Approval needed':status[job.status] || job.status,job.stage,job.error].filter(Boolean).join(' · ') : '';
+    if(progress.textContent!==headline)progress.textContent=headline;
+    const phases=running() ? job.participants || [] : [];
+    const signature=JSON.stringify(phases);
+    if(signature!==progressKey){
+      progressKey=signature;
+      participants.replaceChildren();
+      for(const row of phases){
+        const entry=node('li');
+        entry.dataset.phase=row.phase;
+        entry.append(node('span',row.agent==='synthesis'?'Combining replies':agentName(row.agent)),
+          node('small',({working:'Working',queued:'Queued',finished:'Finished',failed:'Failed'})[row.phase]||'Waiting'));
+        participants.append(entry);
+      }
+    }
+    timerReadout.textContent=elapsed;
     shortcut.textContent = awaiting() ? 'Review requests' : running() ? 'Agents · Running' : 'Agents';
-    $('home-go-agents').querySelector('small').textContent = awaiting() ? 'Review requests' :
+    $('home-go-agents').title = awaiting() ? 'Review requests' :
       running() ? 'Task in progress' : job?.status==='done' ? 'View latest answer' : 'Choose a PC or phone';
     renderRequests();
-    const key = JSON.stringify([job?.id,job?.status,job?.answer,job?.results]);
+    const key = JSON.stringify([job?.id,job?.status,job?.answer,job?.results,awaiting()]);
     if (key === resultKey) return;
     resultKey = key;
     reports.replaceChildren();
-    if (job?.answer) reports.append(node('h4','JARVIS answer'),node('pre',job.answer));
+    if (job?.answer) {
+      const answerHeading=node('div',undefined,'agent-title');
+      const answer=job.answer;
+      const copy=action('Copy answer',async()=>{
+        try { await navigator.clipboard.writeText(answer); copy.textContent='Copied'; }
+        catch { copy.textContent='Select text to copy'; }
+      },'agent-link');
+      const fresh=action('New task',()=>{
+        if(running() || awaiting() || sending)return;
+        if(prompt.value && submitted!==prompt.value)return;
+        dismissed=job.id;
+        submitted=null;
+        rating.hidden=true;
+        prompt.value='';
+        mode.value='solo';
+        timeLimit.value='900';
+        mode.onchange();
+        prompt.focus();
+      },'quiet');
+      fresh.classList.add('agent-new');
+      fresh.disabled=awaiting();
+      answerHeading.append(node('h4','JARVIS answer'),copy,fresh);
+      reports.append(answerHeading,node('pre',answer));
+    }
     if (job?.results?.length) {
       const answers=job.results.filter(r=>r.agent!=='synthesis' && !r.error && r.answer).map(r=>r.answer.trim());
       if(job.status==='done' && answers.length>1) {
@@ -486,11 +609,14 @@ const refreshAgents = (() => {
       const data = await api('agents/job?id='+encodeURIComponent(id)+wait);
       if (ticket!==poll || id!==data.id) return;
       const finished = running() && data.status!=='running';
+      const recovering=lostJob;
+      lostJob=false;
       renderJob(data);
       sync();
-      if(finished)void refresh();
+      if(finished || recovering)void refresh();
     } catch (err) {
       if (ticket!==poll) return;
+      lostJob=true;
       warning.textContent = 'Task status unavailable. ' + err.message;
       ready = false;
       sync();
@@ -530,6 +656,7 @@ const refreshAgents = (() => {
 
   async function sendAction(name,body,choice=null) {
     if (sending) return;
+    let accepted=false;
     sending=true;
     root.removeAttribute('aria-busy');
     ++version;
@@ -540,8 +667,10 @@ const refreshAgents = (() => {
     try {
       if (name==='run' && timeLimit.value!=='900') body.deadline_s=Number(timeLimit.value);
       const response = await api('agents/'+name,body);
+      accepted=true;
       if (name==='run') {
         tools.checked=false;
+        submitted=body.prompt;
         pendingChoice=choice ? {id:response.id,key:choice.key,label:choice.item.label} : null;
         renderJob({id:response.id,status:'running'});
       }
@@ -551,7 +680,7 @@ const refreshAgents = (() => {
       sending=false;
       sync();
       if (name==='configure'||name==='inventory') await refresh();
-      else if (job) await refreshJob(job.id);
+      else if (job && (name!=='run' || accepted)) await refreshJob(job.id);
     }
   }
   category.onchange = objective.onchange = prompt.oninput = sync;
@@ -562,6 +691,13 @@ const refreshAgents = (() => {
       for (const check of roster.querySelectorAll('input')) check.checked=false;
     }
     sync();
+  };
+  prompt.onkeydown = event => {
+    if (event.key==='Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing &&
+        !event.repeat && !run.disabled && !running()) {
+      event.preventDefault();
+      form.requestSubmit(run);
+    }
   };
   form.onsubmit = event => {
     event.preventDefault();
@@ -585,7 +721,7 @@ const refreshAgents = (() => {
     clearInterval(healthTimer);
     if(entries.some(entry=>entry.isIntersecting)) healthTimer=setInterval(()=>{
       if(visible() && !sending && !running() && !awaiting() &&
-          !roster.contains(document.activeElement) && !quickDevices.contains(document.activeElement) &&
+          !roster.contains(document.activeElement) && !download.contains(document.activeElement) &&
           !root.hasAttribute('aria-busy')) void refresh();
     },15000);
   }).observe(root);

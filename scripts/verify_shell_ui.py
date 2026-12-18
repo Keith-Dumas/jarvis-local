@@ -224,6 +224,7 @@ def main():
                 memory_form = page.locator("#memory-form").element_handle()
                 navigate("library")
                 expect(page.locator("#record-browser")).to_have_attribute("open", "")
+                page.locator("#library-narrow > summary").click()
                 page.locator("#record-query").fill("Synthetic library filter")
                 navigate("home")
                 navigate("chat")

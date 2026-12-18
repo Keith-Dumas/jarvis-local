@@ -824,8 +824,25 @@ compareForm.hidden = true;
 const learningHeading = node('div', undefined, 'workspace-heading');
 learningHeading.append(node('h2', 'Local training'),
   node('p', 'Choose a model, review examples and compare the results before switching adapters.', 'muted'));
+// Jump within the live form. No accordion is opened and no training starts.
+const learningJump=node('nav',undefined,'learning-jump');
+learningJump.setAttribute('aria-label','Training steps');
+for (const [number,title,part] of [
+  [1,'Choose model',trainingSetup],[2,'Review inbox',prioritySection],
+  [3,'Writing samples',candidateForm],[4,'Reviewed data',reviewedDetails]
+]){
+  const button=node('button',undefined,'quiet');
+  button.type='button';
+  button.append(node('span',String(number)),title);
+  button.onclick=()=>{
+    part.tabIndex=-1;
+    part.focus({preventScroll:true});
+    part.scrollIntoView({block:'start'});
+  };
+  learningJump.append(button);
+}
 learningPanel.append(
-  learningHeading, learningNotice, learningJob, trainingSetup, prioritySection, candidateForm,
+  learningHeading, learningJump, learningNotice, learningJob, trainingSetup, prioritySection, candidateForm,
   groundedDetails, reviewedDetails, adapters, idleForm
 );
 // Keep active job feedback responsive while avoiding background polling for
@@ -852,7 +869,7 @@ qwenPlan.append(planTitle,
   node('p', 'Choose a set of approved text examples. JARVIS trains once after five quiet minutes, when the chat model has unloaded and enough memory is free. New approvals require a new plan.', 'muted'),
   planStatus, planChoices);
 qwenVersions.append(node('summary', 'Personal chat adapters'),
-  node('p', 'An adapter changes personal replies for this checkpoint. Project chats and Mira stay on their original models. Switching clears the loaded model.', 'muted'),
+  node('p', 'An adapter changes personal replies for this checkpoint. Project chats keep their original model. Switching clears the loaded model.', 'muted'),
   node('p', 'JARVIS blocks activation if held-out loss increases overall or on writing style, or if the adapter fails a check the base model passed.', 'muted'),
   versionList);
 qwenPlan.hidden = qwenVersions.hidden = true;

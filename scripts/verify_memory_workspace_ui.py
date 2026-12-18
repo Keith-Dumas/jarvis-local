@@ -198,6 +198,8 @@ def main():
                 stage = "late_project_choice_refresh_preserves_current_selection"
                 navigate("library")
                 page.locator("#open-knowledge").click()
+                page.locator("#library-options > summary").click()
+                page.locator("#library-narrow > summary").click()
                 page.locator(".record-filters > summary").click()
                 expect(page.locator("#knowledge-project option")).to_have_count(3)
                 expect(page.locator("#record-project_id option")).to_have_count(3)

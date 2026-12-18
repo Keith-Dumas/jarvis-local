@@ -20,7 +20,7 @@ tokenScopeLabel.append(tokenScope);
 const tokenActions=node('div',undefined,'token-actions');
 tokenActions.append(tokenSave,tokenReload);
 tokenForm.append(tokenScopeLabel,contextLabel,responseLabel,tokenRoom,tokenActions,tokenResult);
-const qwenWindow=node('button','Use tested Qwen 4 window','quiet');
+const qwenWindow=node('button','Use Qwen 4 estimate','quiet');
 qwenWindow.type='button';qwenWindow.disabled=true;
 qwenWindow.onclick=()=>{
  if(tokenScope.value!=='qwen4'&&tokenForm.dataset.dirty==='true'&&!window.confirm('Discard your unsaved shared allocation and switch to Qwen 4?'))return;
@@ -97,10 +97,14 @@ async function refreshTokenSettings(force=false){
  try{data=await api('model-settings');}catch(error){if(request!==tokenSettingsRequest)return;tokenNotice.textContent='Token settings could not be loaded. '+error.message;throw error;}
  if(request!==tokenSettingsRequest)return;
  tokenSettingsData=data;
+ capacityModels(data);
  state.promptLimits=data.prompt_limits;
  state.nativeDefault=data.native_default;
+ state.chatQwenBudget=data.qwen4_budget;
+ state.chatSharedBudget=data.token_budget;
+ renderChatBudget();
  refreshPromptLimit();
- tokenNotice.textContent='Qwen 4 supports up to '+data.qwen4_limit.toLocaleString()+' tokens. Current free memory allows a new window of up to '+data.qwen4_context_max.toLocaleString()+' tokens. An idle model can lower this estimate.';
+ tokenNotice.textContent='';
  if(!currentTokenScope)tokenScope.value=data.native_default?'qwen4':'shared';
  const limits=data.token_limits;
  contextInput.min=String(limits.context_min);contextInput.max=String(tokenScope.value==='qwen4'?data.qwen4_limit:limits.context_max);
@@ -140,4 +144,119 @@ tokenForm.onsubmit=async event=>{
 tokenReload.onclick=async()=>{
  tokenForm.dataset.dirty='false';tokenResult.textContent='';
  try{await refreshTokenSettings(true);}catch(error){tokenNotice.textContent='Token settings could not be reloaded. '+error.message;}
+};
+
+// Open the saved limits for this selection. An unfinished edit in Settings
+// takes precedence, so the shortcut never discards or saves it.
+$('chat-model-icon').append(uiIcon('computers',17));
+$('chat-tokens').prepend(uiIcon('settings',16));
+$('chat-tokens').onclick=()=>{
+ if(state.busy||tokenSettingsSaving)return;
+ if(tokenForm.dataset.dirty!=='true'){
+  currentTokenScope=tokenScope.value=chatUsesQwen()?'qwen4':'shared';
+  tokenResult.textContent='';
+  if(tokenSettingsData)loadTokenScope();
+ }
+ selectWorkspaceSection('settings','tokens');
+};
+
+// A read-only check. Selecting an estimate edits the existing form only.
+const capacityPanel=node('section',undefined,'capacity-panel');
+capacityPanel.id='model-capacity';
+const capacityTitle=node('h3','How much context can I use?');
+capacityTitle.prepend(uiIcon('computers',20));
+const capacityPick=node('select');
+capacityPick.id='capacity-model';
+capacityPick.setAttribute('aria-label','Model to check');
+const capacityCheck=node('button','Check hardware','primary');
+capacityCheck.id='check-capacity';
+capacityCheck.type='button';
+const capacityMessage=node('p','','muted');
+capacityMessage.setAttribute('role','status');
+const capacityView=node('div');
+capacityView.id='capacity-result';
+const capacityControls=node('div',undefined,'capacity-controls');
+capacityControls.append(capacityPick,capacityCheck);
+capacityPanel.append(capacityTitle,node('p','Choose a model installed on this computer. Checking reads local hardware and model details without loading any weights.','muted'),capacityControls,capacityMessage,capacityView);
+tokenNotice.before(capacityPanel);
+let capacityRequest=0;
+function capacityModels(data) {
+ const pick=$('model').value;
+ const preferred=pick||({qwen4:'jarvis-qwen4:latest',qwen4_abliterated:'jarvis-qwen4-abliterated:latest'}[data.policy]);
+ const names=(data.models||[]).filter(x=>typeof x==='string' && !/embedding|:cloud$|-cloud(:latest)?$|jarvis-coder-next/i.test(x));
+ capacityPick.replaceChildren();
+ for(const name of names){
+   const title=Array.from($('model').options).find(item=>item.value===name)?.textContent||name;
+   const item=node('option',title);item.value=name;capacityPick.append(item);
+ }
+ if(names.includes(preferred))capacityPick.value=preferred;
+ capacityPick.disabled=!names.length;
+ capacityPick.onchange();
+}
+capacityPick.onchange=()=>{
+ ++capacityRequest;
+ capacityCheck.disabled=!capacityPick.value;
+ capacityView.replaceChildren();
+ capacityMessage.textContent=capacityPick.value?'':'No installed chat models found. Open Models to check your setup.';
+};
+function showCapacity(info) {
+ const format=n=>Number.isSafeInteger(n)?n.toLocaleString():'Unknown';
+ const size=b=>Number.isFinite(b)?(b/1073741824).toFixed(1)+' GiB':'unknown';
+ const h=info.hardware;
+ const stats=node('div',undefined,'capacity-stats');
+ for(const [label,value] of [
+   ['Estimated fresh load',format(info.fresh_context)],
+   ['Loaded window',info.loaded_context?format(info.loaded_context):'Not reported'],
+   [info.scope==='qwen4'?'Native ceiling':'Model ceiling',format(info.model_limit)],
+   ['JARVIS limit',format(info.app_limit)]
+ ]){
+   const stat=node('div');stat.append(node('small',label),node('strong',value));stats.append(stat);
+ }
+ const ram=size(h.available_ram_bytes)+' available of '+size(h.total_ram_bytes)+' RAM'+(h.limited?' (service limit)':'');
+ const gpu=h.gpus.map(d=>d.name+' · '+size(d.free_bytes)+' free of '+size(d.total_bytes)+' VRAM');
+ const facts=node('p',[h.threads?h.threads+' CPU threads':'CPU unknown',ram,...(gpu.length?gpu:['NVIDIA VRAM unavailable'])].join(' · '),'muted');
+ capacityView.append(stats,facts);
+ if(info.reason)capacityView.append(node('p',info.reason,'conflict'));
+ const help=node('details');
+ const method=info.scope==='qwen4'
+   ? 'JARVIS uses the native runner’s RAM and VRAM thresholds. An idle model can lower the fresh-load estimate.'
+   : 'JARVIS budgets for the entire model in system RAM, one prompt, a 16-bit attention cache and extra room for the OS and runner. It does not add GPU memory to RAM.';
+ help.append(node('summary','How this estimate works'),
+   node('p',size(info.size_bytes)+' model files · '+info.quantization+'. '+method+
+    ' A loaded window is an observed allocation. No full-length prompt was tested. Actual capacity varies with other work, model architecture and cache settings.','muted'));
+ capacityView.append(help);
+ const proposal=info.proposal;
+ if(proposal){
+   const {context_tokens:context,response_tokens:reply}=proposal;
+   const scope=info.scope==='qwen4'?'both native Qwen 4 models':'all models using the shared default';
+   const line=node('p',format(context)+' total tokens, including up to '+format(reply)+' for replies. Saving changes '+scope+'.');
+   const use=node('button','Preview allocation','quiet');use.type='button';use.id='preview-capacity';
+   use.onclick=()=>{
+     if(state.busy||tokenSettingsSaving||info.model!==capacityPick.value)return;
+     if(tokenForm.dataset.dirty==='true'&&!window.confirm('Replace the unsaved allocation in this form?'))return;
+     tokenScope.value=info.scope;
+     contextInput.value=String(context);responseInput.value=String(reply);
+     setTokenBudgetDirty();
+     tokenForm.scrollIntoView({block:'nearest'});contextInput.focus({preventScroll:true});
+   };
+   capacityView.append(line,use);
+ }
+}
+capacityCheck.onclick=async()=>{
+ const id=++capacityRequest;
+ const model=capacityPick.value;
+ capacityCheck.disabled=true;
+ capacityView.replaceChildren();
+ capacityMessage.textContent='Checking available memory and model limits…';
+ try{
+   const info=await api('model-capacity',{model});
+   if(id!==capacityRequest||model!==capacityPick.value)return;
+   if(info.model!==model)throw new Error('The selected model changed. Check again.');
+   showCapacity(info);
+   capacityMessage.textContent='Checked locally at '+new Date().toLocaleTimeString()+'. Windows below are in tokens.';
+ }catch(error){
+   if(id===capacityRequest)capacityMessage.textContent=error.message;
+ }finally{
+   if(id===capacityRequest)capacityCheck.disabled=false;
+ }
 };

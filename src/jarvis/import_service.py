@@ -23,7 +23,7 @@ from .import_store import ImportStore
 from .inbox_classification import inspect_file
 from .inbox_images import check_image, ignored_image, image_name, instagram_image_path
 from .inbox_organizer import InboxOrganizer, relative, visible
-from .ingestion import chunk_text
+from .ingestion import iter_chunks
 from .read_snapshot import snapshot
 from .warm_runner import release_idle
 from .workspace import Workspace
@@ -442,7 +442,7 @@ class ImportService:
                     )
                     c.executemany(
                         "INSERT INTO chunks(document_id,ordinal,start_line,end_line,text) VALUES (?,?,?,?,?)",
-                        [
+                        (
                             (
                                 document_id,
                                 ch["ordinal"],
@@ -450,8 +450,8 @@ class ImportService:
                                 ch["end_line"],
                                 ch["text"],
                             )
-                            for ch in chunk_text(text)
-                        ],
+                            for ch in iter_chunks(text)
+                        ),
                     )
                 c.execute(
                     "INSERT OR IGNORE INTO record_origins(import_id,record_id,member,locator) VALUES (?,?,?,?)",

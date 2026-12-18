@@ -281,7 +281,7 @@ class NodeWebTests(test_qwen_warm.WarmWebFixture):
         chat = projects.new_conversation(pid, "Private")
         for extra in (dict(conversation_id=chat), dict(project_id=pid), dict(model=coder.MODEL)):
             self.api("agents/run", dict(self.task, **extra), 400)
-        for secret in (self.app.token, self.app.companion_token, self.app.agent_token):
+        for secret in (self.app.token, self.app.agent_token):
             self.api("agents/run", dict(self.task, prompt="prefix " + secret), 400)
         self.exchange.assert_not_called()
 

@@ -34,6 +34,22 @@ wait several seconds before any text appears. The 12 parallel tasks used
 7,074 bytes of application request and response payload on the worker link,
 excluding health probes, SSH, transport overhead and initial setup.
 
+## JARVIS 2.1.1 application memory
+
+These local microbenchmarks use fictional text. The numbers measure peak
+temporary Python allocations with `tracemalloc` during each operation.
+They exclude the input, the running model and the rest of the application.
+
+| Operation | Previous peak | New peak |
+| --- | ---: | ---: |
+| Encode a 1,024-message chat before compression, 4.25 MB output | 34.0 MB | 4.32 MB |
+| Iterate text chunks for a 120,000-line note, 3.24 MB input | 17.91 MB | 0.018 MB |
+
+The chat produced the same bytes and the note produced the same 2,449
+chunks. Chunk iteration took about 75 ms instead of 34 ms on this host.
+The lower peak comes at a small CPU cost. These are decimal units and
+do not predict model speed, total process memory or end-to-end import time.
+
 ## Repeat the experiment
 
 Start JARVIS, [connect a trusted worker](deploy/agents/README.md), and use

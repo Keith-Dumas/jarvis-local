@@ -334,7 +334,7 @@ def lexical(db, query, limit=10, filters=None, *, inbox=None, owner_only=False):
     fts = db._fts_query(query)
     if inbox is not None:
         if not fts:
-            return []  # The companion can search, but cannot browse the corpus.
+            return []  # A scoped inbox search requires actual terms.
         prefix = str(inbox).rstrip("/") + "/"
         # Bound by the indexed receipt path. The slash excludes similarly
         # named sibling directories, and a range can use the input path index.

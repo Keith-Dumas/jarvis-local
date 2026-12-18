@@ -262,7 +262,7 @@ class WarmWebTests(WarmWebFixture):
             ("model-unload", self.model),
         ]:
             status, *_ = self.request(
-                "/api/" + method, data, {"Authorization": "Bearer " + self.app.companion_token}
+                "/api/" + method, data, {"Authorization": "Bearer " + self.app.agent_token}
             )
             self.assertEqual(status, 403)
         self.api("model-load", {"model": "unknown"}, 400)
