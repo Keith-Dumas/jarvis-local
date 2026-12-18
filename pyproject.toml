@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-local"
-version = "2.2.0"
-description = "A local-first, model-agnostic personal AI foundation"
+version = "2.3.0"
+description = "A local-first Linux prototype for searchable archives, reviewed memory and multi-device AI tasks"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["pypdf>=5,<7", "ijson>=3.4,<4", "Pillow>=12,<13"]

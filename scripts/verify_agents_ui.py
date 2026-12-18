@@ -341,15 +341,22 @@ def exercise(page, app, server):
         status="done",
         answer="Final result",
         results=[
-            dict(agent="local", answer="Local draft", first_text_s=0.235),
+            dict(
+                agent="local",
+                answer="Local draft",
+                first_text_s=0.235,
+                generated_tokens=18,
+                token_limit=1820,
+            ),
             dict(
                 agent="helper",
                 answer="Different solution",
                 generated_tokens=25,
+                token_limit=780,
                 request_bytes=50,
                 response_bytes=70,
             ),
-            dict(agent="synthesis", answer="Final result"),
+            dict(agent="synthesis", answer="Final result", generated_tokens=75, token_limit=3720),
         ],
     )
     data["job"] = dict(job)
@@ -357,9 +364,11 @@ def exercise(page, app, server):
     expect(panel).to_contain_text("Final result")
     expect(panel).to_contain_text("The replies differ")
     expect(panel).to_contain_text("First text 0.23 s")
-    expect(panel).to_contain_text("25 output tokens")
+    for counts in ["18 / 1820", "25 / 780", "75 / 3720"]:
+        expect(panel).to_contain_text(counts + " output tokens")
     expect(panel).to_contain_text("120 bytes of task data")
     expect(task).to_have_value("Solve these independently")
+    expect(refresh).to_have_attribute("title", re.compile("never resends"))
     count = len(actions)
     offline = True
     refresh.click()
@@ -385,6 +394,7 @@ def exercise(page, app, server):
     expect(worker).not_to_be_checked()
     mobile.check()
     expect(worker).to_be_disabled()
+    expect(panel.locator("#agent-token-hint")).to_have_text("iPhone keeps its own token limit.")
     expect(run).to_be_enabled()
     expect(panel).to_contain_text("Only iPhone · HTTPS")
     task.fill("x" * 11001)
@@ -428,7 +438,7 @@ def exercise_workflow(page, app, server):
 
     @contextmanager
     def coordinator(*_):
-        yield lambda task: dict(answer="Local answer for " + task, tokens_per_second=5)
+        yield lambda task, **budget: dict(answer="Local answer for " + task, tokens_per_second=5)
 
     def exchange(root, item, request, cancel, timeout):
         assert root == registry.root and item == dict(original, enabled=True)
@@ -516,6 +526,7 @@ def exercise_workflow(page, app, server):
             tools = panel.get_by_role("checkbox", name="Allow agents")
             expect(tools).not_to_be_checked()
             tools.check()
+            expect(panel.locator("#agent-token-hint")).to_contain_text("fixed token limit")
             run.click()
             expect(request).to_contain_text(filename)
             expect(request).to_contain_text(content.strip())
@@ -653,14 +664,20 @@ def exercise_live_window(page, app, server):
     expect(panel.get_by_role("button", name="Cancel task")).to_be_visible()
     toggle.click()
     final = "Use an ordered pair for the cursor."
-    suggestion = "Try a compound cursor. " + UNSAFE
+    suggestion = "Try a compound cursor. " + UNSAFE + "\n" + "cursor\n" * 520 + "End."
     job.update(
         status="done",
         stage="Laptop reviewed the team’s work",
         answer=final,
         results=[
             role,
-            dict(agent="helper", answer=suggestion, elapsed_s=1.7),
+            dict(
+                agent="helper",
+                answer=suggestion,
+                elapsed_s=1.7,
+                generated_tokens=1280,
+                token_limit=8178,
+            ),
             dict(agent="synthesis", answer=final, elapsed_s=2.3),
         ],
     )
@@ -671,10 +688,26 @@ def exercise_live_window(page, app, server):
     opened = panel.locator("#agent-reports details[open]")
     expect(opened).to_contain_text(suggestion)
     check_agent_icons(panel)
-    for width in (360, 768, 1440):
-        page.set_viewport_size(dict(width=width, height=880))
+    for width, height in ((320, 568), (375, 680), (768, 880), (1440, 900)):
+        page.set_viewport_size(dict(width=width, height=height))
+        live.click()
+        # Worker answers may be many screens tall. Land on their heading and budget.
+        summary = opened.locator("summary")
+        expect(summary).to_be_in_viewport(ratio=0.95)
+        expect(summary).to_be_focused()
+        expect(summary).to_contain_text("1280 / 8178 output tokens")
         assert window.evaluate("d=>d.scrollWidth<=d.clientWidth+2")
         assert panel.evaluate("d=>d.scrollWidth<=d.clientWidth+2")
+        summary.click()
+        # A new route can reuse the same worker IDs. Never open the old answer.
+        editor.fill("New task")
+        live.click()
+        expect(panel.locator('details[data-id="helper"] summary')).to_be_focused()
+        expect(opened).to_have_count(0)
+        panel.locator(".agent-step").filter(has_text="Laptop · Plan").click()
+        expect(editor).to_be_focused()
+        editor.fill(task)
+    live.click()
     opened.get_by_role("button", name="Ask about this reply").click()
     expect(panel.locator("#agent-mode")).to_have_value("solo")
     assert suggestion in editor.input_value() and task in editor.input_value()
@@ -690,6 +723,16 @@ def exercise_live_window(page, app, server):
     expect(window).not_to_be_visible()
     expect(panel).to_be_visible()
     assert suggestion in editor.input_value()
+    # A browser counts UTF-16 units, while the server accepts Unicode code points.
+    exact = "🧪" * 11994 + "TARGET"
+    editor.fill(exact)
+    assert editor.input_value() == exact
+    expect(editor).to_have_attribute("aria-invalid", "false")
+    expect(run).to_be_enabled()
+    editor.fill("🧪" * 12001)
+    expect(editor).to_have_attribute("aria-invalid", "true")
+    expect(run).to_be_disabled()
+    editor.press("Control+Enter")
     assert len(actions) == 1 and not errors, errors
 
 
@@ -699,7 +742,7 @@ def exercise_diagnostics(page, app, server):
     remote = dict(REMOTE, label="Lab PC", model="Test code model")
     phone = dict(PHONE, online=True, enabled=True)
     info = dict(agents=[LOCAL, remote, phone], installed=True, job=None)
-    report = "JARVIS Local 2.2.0 is this local Python application.\n[agents.py:450] Overall deadline 60 s."
+    report = "JARVIS Local 2.3.0 is this local Python application.\n[agents.py:450] Overall deadline 60 s."
     legacy = False
     replies = [
         dict(agent="local", answer="Local comment", elapsed_s=12.345),
@@ -752,10 +795,16 @@ def exercise_diagnostics(page, app, server):
     note = p.locator("#agent-deadline-note")
     run = p.locator("button[type=submit]").first
     expect(p.locator("#agent-status")).to_have_text("3 of 3 ready")
+    token_hint = p.locator("#agent-token-hint")
+    expect(token_hint).to_be_visible()
+    expect(token_hint).to_contain_text("adapt to time left, model context and measured speed")
+    expect(limit).to_have_attribute("aria-describedby", "agent-token-hint")
     mode.select_option("parallel")
     for peer in ["helper", "iphone"]:
         p.locator(f'.agent-picks [data-device="{peer}"]').click()
     limit.select_option("60")
+    expect(token_hint).to_contain_text("iPhone keeps its own limit")
+    expect(limit).to_have_attribute("aria-describedby", "agent-token-hint agent-deadline-note")
     expect(note).to_be_visible()
     note.get_by_role("button", name="Use 5 minutes").click()
     expect(limit).to_have_value("300")
@@ -790,6 +839,7 @@ def exercise_diagnostics(page, app, server):
     assert p.evaluate("el=>el.scrollWidth <= el.clientWidth+2")
     p.locator("#agent-resume").click()
     expect(mode).to_have_value("solo")
+    expect(p).to_contain_text("recalculates the laptop token limit")
     expect(limit).to_have_value("300")
     expect(p.locator("#agent-recipients")).to_have_text("Laptop only")
     expect(p.locator("#agent-roster input:checked")).to_have_count(0)

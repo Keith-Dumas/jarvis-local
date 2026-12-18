@@ -1346,8 +1346,67 @@ kbd { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 1
 #agent-panel #agent-window-toggle { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
 #agent-panel .agent-flow { padding:15px 18px 18px; margin-bottom:20px; background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 9%,var(--panel)),var(--panel)); border:1px solid var(--line); border-radius:18px; }
 #agent-panel .agent-flow h4 { margin:0; font-size:14px; }
-#agent-lead { font-size:13px; padding:6px 11px; background:var(--panel); min-height:32px; }
+:is(#agent-lead,#agent-cloud-lead,#agent-subscription-lead) { font-size:13px; padding:6px 11px; background:var(--panel); min-height:32px; }
 #agent-lead[aria-pressed=true] { color:var(--accent); border-color:var(--accent); }
+#agent-cloud-lead[aria-pressed=true], #agent-openai-review strong { color:var(--iris); border-color:var(--iris); }
+#agent-subscription-lead[aria-pressed=true] { color:var(--mint); border-color:var(--mint); }
+#agent-openai,#agent-subscription,#agent-manual-review {
+  display:grid; gap:10px; margin-top:12px; padding:14px; border:1px solid color-mix(in srgb,var(--iris) 35%,var(--line));
+  background:color-mix(in srgb,var(--iris) 5%,var(--panel)); border-radius:14px;
+}
+#agent-subscription,#agent-manual-review {
+  grid-template-columns:minmax(0,1fr); border-color:color-mix(in srgb,var(--mint) 34%,var(--line));
+  background:color-mix(in srgb,var(--mint) 5%,var(--panel)); overflow-wrap:anywhere;
+}
+#agent-provider { min-width:0; max-width:100%; padding:7px 10px; }
+#agent-provider-status { flex:1 1 180px; }
+#agent-subscription details { font-size:13px; line-height:1.55; color:var(--muted); }
+#agent-subscription summary,#agent-subscription a { color:var(--accent); }
+#agent-subscription ol { margin:6px 0; padding-inline-start:20px; }
+#agent-subscription li+li { margin-top:5px; }
+#agent-provider,#agent-subscription label,.agent-manual label { font-size:13px; font-weight:600; }
+#agent-subscription small,.agent-manual small { font-size:13px; line-height:1.5; }
+#agent-panel #agent-manual-review textarea {
+  padding:10px; background:var(--bg); border:1px solid var(--input-line); border-radius:10px;
+  min-height:95px; resize:vertical;
+}
+#agent-panel #agent-manual-review textarea:focus { border-color:var(--accent); }
+#agent-panel #agent-manual-review h4,#agent-panel #agent-manual-review .notice { margin:0; }
+#agent-panel #agent-manual-review button { justify-self:start; }
+#agent-manual-review .notice:empty { display:none; }
+#agent-subscription-review .agent-manual { display:grid; gap:7px; }
+.agent-transfer { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-bottom:4px; }
+.agent-transfer a { color:var(--accent); font-size:14px; font-weight:600; }
+#agent-plan-codes { width:100%; font-size:16px; letter-spacing:.1em; text-transform:uppercase; }
+#agent-plan-codes[aria-invalid=true] { border-color:var(--attention); }
+#agent-plan-codes[aria-invalid=true]+small { color:var(--attention); }
+#agent-openai :is(label,small,a,button,select,input) { font-size:13px; }
+#agent-openai :is(label,a) { font-weight:600; }
+#agent-openai :is(input,select) { padding:7px 10px; }
+#agent-openai-link { color:var(--accent); }
+#agent-openai-link:hover { text-decoration:underline; }
+#agent-openai-status { flex:1 1 200px; }
+#agent-openai-connect { background:var(--panel); border-color:var(--input-line); }
+#agent-openai-connect:enabled:hover { background:var(--hover); }
+#agent-openai .agent-cloud-input { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:7px; }
+#agent-openai .agent-cloud-input .agent-title { grid-column:1/-1; }
+:is(#agent-openai-review,#agent-subscription-review) { width:min(540px,94vw); border-radius:18px; padding:clamp(16px,4vw,26px); overscroll-behavior:contain; }
+:is(#agent-openai-review,#agent-subscription-review) h2 { margin:0 0 8px; }
+:is(#agent-openai-review,#agent-subscription-review) p { margin:10px 0; }
+:is(#agent-openai-review,#agent-subscription-review) ul { margin:-6px 0 12px; padding-left:20px; color:var(--muted); }
+:is(#agent-openai-review,#agent-subscription-review,#agent-manual-review) pre {
+  white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:26dvh;
+  padding:12px; background:var(--bg); border:1px solid var(--line); border-radius:10px;
+}
+:is(#agent-subscription-review,#agent-manual-review) pre { margin:0; font-size:13px; }
+@media (max-width:460px) {
+  #agent-subscription-review pre { max-height:19dvh; }
+  #agent-subscription-review p { font-size:13px; }
+}
+@container agents (max-width:485px) {
+  #agent-openai .agent-cloud-input { grid-template-columns:minmax(0,1fr); }
+  #agent-openai-model,#agent-provider { width:100%; }
+}
 .agent-route { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr)); gap:14px; margin-top:12px; }
 #agent-panel .agent-step { text-align:left; padding:11px; background:var(--panel); border:1px solid var(--line); border-radius:13px; justify-content:flex-start; gap:10px; color:var(--text); position:relative; }
 #agent-panel .agent-step:hover { border-color:var(--accent); background:var(--hover); }
@@ -1388,3 +1447,11 @@ kbd { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 1
 #agent-panel #agent-resume { margin:12px 0 6px; }
 #agent-panel #agent-reports > small { display:block; line-height:1.5; }
 #agent-panel .agent-editor:has(.agent-context-note:not([hidden])) textarea { height:clamp(195px,34dvh,440px); }
+
+/* Local presets never submit a task. */
+.agent-team-box { margin:14px 0; padding:12px 14px; border:1px solid var(--line); background:var(--panel); border-radius:14px; }
+#agent-teams label { font-weight:600; font-size:14px; }
+#agent-team-list { display:block; width:100%; min-width:0; font-size:13px; text-overflow:ellipsis; margin:8px 0; }
+#agent-teams small { display:block; line-height:1.45; margin-top:6px; overflow-wrap:anywhere; }
+#agent-teams button { font-size:13px; min-height:30px; padding:4px 9px; }
+.agent-team-row { display:flex; gap:8px; align-items:center; justify-content:space-between; }

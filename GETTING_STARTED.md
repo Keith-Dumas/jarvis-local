@@ -1,4 +1,4 @@
-# Start using JARVIS Local 2.2
+# Start using JARVIS Local 2.3
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
@@ -14,6 +14,10 @@ A Linux VM is an option to investigate on a Windows computer. Use the
 browser inside the VM. GPU, USB and service integration in a VM or WSL
 have not been verified.
 
+Upgrading from an earlier version? Back up the library, stop the old
+server when idle and install in a new directory. Keep the old installation
+and the backup until you have verified the new version.
+
 ### Fresh install
 
 Extract a trusted release to a new, writable folder. From the folder containing
@@ -27,7 +31,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.2.0`. The installer creates a private `.venv` and checks the
+Expect `2.3.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
@@ -218,6 +222,14 @@ cancellation. Check the device before retrying because it may still be finishing
 - A ready PC or phone can answer a separate task in **One remote agent**
   mode without loading the laptop model. Coding clients use a
   [restricted API](AGENT_CLIENT.md) and cannot approve actions or manage PCs.
+
+### Optional outside review
+
+In **Agents**, choose **Use subscription** to review the task with Codex
+or exchange text manually with another assistant. **OpenAI API** is billed
+separately. Both modes need the native laptop worker. Read the
+[setup and sharing guide](SUBSCRIPTIONS.md) before sending a task.
+For local work, leave the laptop in charge and select only trusted devices.
 
 ## 6. Keep control of your data
 

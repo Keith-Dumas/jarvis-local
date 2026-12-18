@@ -147,6 +147,10 @@ def context_capacity(memory, gpu):
     return STANDARD_CONTEXT
 
 
+def _prompt_bound(request_bytes, message_count):
+    return request_bytes + 1024 + message_count * 32
+
+
 def request_window(ceiling, reply, request_bytes, message_count):
     """Size long-context sessions by the actual request, including tool schemas.
 
@@ -155,7 +159,7 @@ def request_window(ceiling, reply, request_bytes, message_count):
     """
     if ceiling <= STANDARD_CONTEXT:
         return ceiling
-    needed = request_bytes + reply + 1024 + message_count * 32
+    needed = _prompt_bound(request_bytes, message_count) + reply
     return min(ceiling, max(MTP_MAX_CONTEXT, 1 << (needed - 1).bit_length()))
 
 
@@ -291,11 +295,22 @@ def _verify_adapter(address, path):
     raise StreamError("Qwen 4 could not verify the adapter. Select the base model in Learning.")
 
 
+_RESPONSE_LIMIT = "Qwen 4 reached its response limit. Try a shorter request."
+
+
+class ResponseLimit(StreamError):
+    """Confirmed text-only token limit. The streamed text remains an incomplete draft."""
+
+    def __init__(self, timings=None):
+        super().__init__(_RESPONSE_LIMIT)
+        self.timings = timings if isinstance(timings, dict) else None
+
+
 def _read_events(response, allowed_tools=()):
     # Hold calls until the provider confirms completion. Text and partial
     # arguments never become executable requests.
     pending = MessageAccumulator()
-    stopped = False
+    reason = None
     final_timings = None
     while True:
         line = response.readline(1048577)
@@ -307,8 +322,12 @@ def _read_events(response, allowed_tools=()):
             raise StreamError("Unexpected Qwen 4 stream record")
         raw = line[5:].strip()
         if raw == b"[DONE]":
-            if not stopped:
+            if reason is None:
                 raise StreamError("Qwen 4 stream ended without a completed answer")
+            # Only an intact, explicitly terminated text stream can supply a
+            # limited worker draft. Never emit a successful completion for it.
+            if reason == "length":
+                raise ResponseLimit(final_timings)
             calls = pending.finish().get("tool_calls", [])
             if any(call["function"]["name"] not in allowed_tools for call in calls):
                 raise StreamError("Qwen 4 requested a tool outside the active tool policy")
@@ -321,10 +340,15 @@ def _read_events(response, allowed_tools=()):
             record = json.loads(raw)
             (choice,) = record["choices"]
             delta = choice["delta"]
-            if not isinstance(delta, dict) or stopped:
+            if not isinstance(delta, dict) or reason is not None:
                 raise ValueError
             reason = choice.get("finish_reason")
-            if delta.get("function_call"):
+            if delta.get("role", "assistant") != "assistant" or delta.get("refusal") not in (
+                None,
+                "",
+            ):
+                raise StreamError("Unexpected Qwen 4 response type")
+            if delta.get("function_call") is not None:
                 raise StreamError("Unexpected legacy Qwen 4 tool call")
             calls = delta.get("tool_calls")
             if calls is not None:
@@ -341,9 +365,9 @@ def _read_events(response, allowed_tools=()):
                     ):
                         raise StreamError("Invalid Qwen 4 tool fragment")
                 pending.add({"tool_calls": calls})
-            if reason == "length":
-                raise StreamError("Qwen 4 reached its response limit. Try a shorter request.")
-            if reason not in (None, "stop", "tool_calls"):
+            if reason == "length" and (allowed_tools or pending.calls):
+                raise StreamError(_RESPONSE_LIMIT)
+            if reason not in (None, "stop", "tool_calls", "length"):
                 raise StreamError("Qwen 4 did not finish its answer")
             stopped = reason is not None
             if stopped and (reason == "tool_calls") != bool(pending.calls):
@@ -430,7 +454,10 @@ class ModelTurn:
         self.cancel = cancel
         self.model = model
         self.context = context
+        self._launch_capacity = context
         self.response_tokens = response_tokens
+        self.fit_reply = False
+        self.last_reply_limit = 0
         self.timeout = timeout
         self.deadline = None
         self.address = None
@@ -463,13 +490,19 @@ class ModelTurn:
             )
 
     @contextmanager
-    def _runner(self, startup_deadline):
+    def _runner(self, startup_deadline, *, fit=False):
         self._validate()
         window = self.window or self.context
         installation = assets(self.model)
         if installation is None:
             raise StreamError("The verified local Qwen 4 model and runner are required")
         gpu = gpu_snapshot()
+        memory = memory_snapshot()
+        # Record headroom before loading weights. A warm runner's own VRAM
+        # allocation would make a second hardware check misleading.
+        self._launch_capacity = context_capacity(memory, gpu)
+        if fit:
+            self.window = window = min(window, self._launch_capacity)
         self.cpu = cpu = gpu["state"] != "observed"
         minimum_ram = CPU_MIN_RAM_GIB if cpu else MIN_RAM_GIB
         if window > STANDARD_CONTEXT and not cpu:
@@ -479,7 +512,7 @@ class ModelTurn:
                     f"Long Qwen 4 requests need {LONG_MIN_FREE_MIB:,} MiB of free GPU memory. "
                     "Unload other models or shorten the chat."
                 )
-        if (memory_snapshot()["available_gib"] or 0) < minimum_ram:
+        if (memory["available_gib"] or 0) < minimum_ram:
             suffix = " in CPU mode while NVIDIA is unavailable" if cpu else ""
             raise StreamError(f"Qwen 4 needs at least {minimum_ram} GiB of available RAM{suffix}")
         if cpu and window > CPU_MAX_CONTEXT:
@@ -637,7 +670,7 @@ class ModelTurn:
         ):
             return None
 
-    def _grow(self, size, deadline):
+    def _grow(self, size, deadline, *, fit=False):
         if self.address is not None and size <= self.window:
             return
         if self.cancel.is_set():
@@ -649,16 +682,41 @@ class ModelTurn:
         self.window = size
         if self.progress:
             self.progress("loading", size)
-        self.address = self.resources.enter_context(self._runner(deadline))
+        self.address = self.resources.enter_context(self._runner(deadline, fit=fit))
+
+    def _fit_agent_payload(self, request, count, ceiling):
+        """Keep the full task, reducing only this request's output allowance."""
+        if ceiling - count < MIN_REASONING_REPLY and "reasoning_effort" in request:
+            # A reasoning pass can consume the entire remaining answer. Switching
+            # to direct output changes the template, so measure the new one.
+            request.pop("reasoning_effort")
+            request["chat_template_kwargs"] = {"enable_thinking": False}
+            count = self._prompt_tokens(json.dumps(request, ensure_ascii=False).encode())
+            if count is None:
+                raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
+        if count >= ceiling:
+            detail = " with available GPU memory and RAM" if ceiling < self.context else ""
+            raise StreamError(
+                f"The prompt leaves no room for a reply in {ceiling:,} tokens{detail}. "
+                "Shorten the input."
+            )
+        request["max_tokens"] = min(self.response_tokens, ceiling - count)
+        return json.dumps(request, ensure_ascii=False).encode(), count
 
     def _prepare_window(self, request, size, deadline, *, payload=None):
-        needed = request_window(self.context, self.response_tokens, size, len(request["messages"]))
-        if self.context <= STANDARD_CONTEXT:
+        """Return the wire payload, fitting only opted-in, text-only agent drafts."""
+        reply = self.response_tokens
+        messages = len(request["messages"])
+        needed = request_window(self.context, reply, size, messages)
+        fit = self.fit_reply and "tools" not in request
+        if self.context <= STANDARD_CONTEXT and not fit:
             self._grow(needed, deadline)
-            return
+            return payload
         # JSON and the full tool catalog can be many times larger in bytes
         # than in tokens. Preserve the fast 16K path for short ordinary turns.
-        compact = size <= 24576 and self.response_tokens <= MTP_MAX_CONTEXT // 2
+        compact = (
+            self.context > STANDARD_CONTEXT and size <= 24576 and reply <= MTP_MAX_CONTEXT // 2
+        )
         initial = MTP_MAX_CONTEXT if compact else needed
         # Plain text, Unicode, and tools often encode to much less than one
         # token per UTF-8 byte. Count with the resident tokenizer before growth.
@@ -666,24 +724,35 @@ class ModelTurn:
             initial = min(needed, 65536 if size <= 131072 else 131072)
         # Even a 16K resident window may fit a large JSON envelope. Measure
         # before deciding to replace it at any size, including a tool return.
-        self._grow(self.window or initial, deadline)
-        if needed > self.window or size + self.response_tokens + 1024 >= self.context:
-            if payload is None:
-                payload = json.dumps(request, ensure_ascii=False).encode()
-            count = self._prompt_tokens(payload)
-            if count is not None:
-                required = count + self.response_tokens
-                if required > self.context:
-                    raise StreamError(
-                        f"Qwen 4 needs {required:,} tokens including the reply. "
-                        "Shorten the input or lower the maximum response in Settings → Tokens."
-                    )
-                if required <= self.window:
-                    return
-                needed = min(self.context, 1 << (required + 127).bit_length())
-            self._grow(needed, deadline)
+        self._grow(self.window or initial, deadline, fit=fit)
+        ceiling = min(self.context, self._launch_capacity) if fit else self.context
+        needed = min(needed, ceiling)
+        near_limit = _prompt_bound(size, messages if fit else 0) + reply >= ceiling
+        if needed <= self.window and not near_limit:
+            return payload
+        if payload is None:
+            payload = json.dumps(request, ensure_ascii=False).encode()
+        count = self._prompt_tokens(payload)
+        if fit and near_limit and count is None:
+            raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
+        if count is not None:
+            if fit and count + reply > ceiling:
+                payload, count = self._fit_agent_payload(request, count, ceiling)
+                reply = request["max_tokens"]
+            required = count + reply
+            if required > ceiling:
+                raise StreamError(
+                    f"Qwen 4 needs {required:,} tokens including the reply. "
+                    "Shorten the input or lower the maximum response in Settings → Tokens."
+                )
+            if required <= self.window:
+                return payload
+            needed = min(ceiling, 1 << (required + 127).bit_length())
+        self._grow(needed, deadline)
+        return payload
 
     def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False, reason=False):
+        self.last_reply_limit = 0
         if self.cancel.is_set():
             raise Cancelled("Turn cancelled")
         # Only JARVIS supplies schemas. llama.cpp's built-in agent stays disabled.
@@ -729,7 +798,8 @@ class ModelTurn:
         deadline = time.monotonic() + timeout
         self.deadline = deadline
         try:
-            self._prepare_window(request, len(payload), deadline, payload=payload)
+            payload = self._prepare_window(request, len(payload), deadline, payload=payload)
+            self.last_reply_limit = request["max_tokens"]
             del request
             if self.progress:
                 self.progress("reading", self.window)

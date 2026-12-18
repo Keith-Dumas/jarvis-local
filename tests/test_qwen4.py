@@ -44,6 +44,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         frames = [({"role": "assistant", "content": None}, None), ({"content": "Cedar"}, None), ({}, "stop")]
         last = body["messages"][-1]
+        if last["content"] == "Limited fixture":
+            frames = [({"content": "Partial"}, None), ({"content": " draft"}, "length")]
         if last["role"] == "user" and last["content"].startswith("Save the cedar fixture"):
             arguments = {"path": "cedar.txt", "content": "Birch"}
             if last["content"].endswith("unknown field"):
@@ -250,6 +252,183 @@ class Qwen4Tests(unittest.TestCase):
             self.assertNotIn("temperature", default)
             self.assertNotIn("reasoning_effort", default)
             self.assertFalse(default["chat_template_kwargs"]["enable_thinking"])
+
+    def test_agent_reply_fits_each_prompt_without_reloading_or_changing_budget(self):
+        large = [{"role": "system", "content": "x" * 9000}]
+        task = [{"role": "user", "content": "Synthetic task"}]
+        incoming = self.folder / "incoming.json"
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", side_effect=[7200, 7000, 100]) as count,
+        ):
+            self.assertFalse(turn.fit_reply)
+            turn.fit_reply = True
+            self.assertTrue(list(turn.chat_stream(large + task))[-1]["done"])
+            address = turn.address
+            request = json.loads(incoming.read_text())
+            self.assertEqual(request["messages"], large + task)
+            self.assertEqual(request["max_tokens"], 992)
+            self.assertEqual(turn.last_reply_limit, 992)
+            self.assertEqual(turn.window, 8192)
+            with self.assertRaises(qwen4.ResponseLimit):
+                list(turn.chat_stream(large + [{"role": "user", "content": "Limited fixture"}]))
+            self.assertEqual(turn.last_reply_limit, 1192)
+            self.assertEqual(json.loads(incoming.read_text())["max_tokens"], 1192)
+            self.assertEqual(turn.response_tokens, 2048)
+            list(turn.chat_stream(large + task))
+            self.assertEqual(turn.last_reply_limit, 2048)
+            self.assertEqual(json.loads(incoming.read_text())["max_tokens"], 2048)
+            turn.response_tokens = 32
+            list(turn.chat_stream(task))
+            self.assertEqual(turn.last_reply_limit, 32)
+            self.assertEqual(count.call_count, 3)
+            self.assertEqual(address, turn.address)
+        self.assert_cleanup()
+
+    def test_agent_tight_fit_recounts_direct_template_before_generation(self):
+        messages = [{"role": "user", "content": "x" * 8500}]
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", side_effect=[7800, 7810]) as count,
+        ):
+            turn.fit_reply = True
+            list(turn.chat_stream(messages, reason=True))
+            first, second = (json.loads(call.args[0]) for call in count.call_args_list)
+            self.assertEqual(first["reasoning_effort"], "low")
+            self.assertFalse(second["chat_template_kwargs"]["enable_thinking"])
+            self.assertNotIn("reasoning_effort", second)
+            sent = json.loads((self.folder / "incoming.json").read_text())
+            self.assertEqual(sent, {**second, "max_tokens": 382})
+            self.assertEqual(turn.last_reply_limit, 382)
+        self.assert_cleanup()
+
+    def test_agent_refuses_unverified_or_full_prompt_and_resets_previous_limit(self):
+        with self.client.qwen_turn(threading.Event()) as turn:
+            turn.fit_reply = True
+            list(turn.chat_stream([{"role": "user", "content": "Short"}]))
+            self.assertEqual(turn.last_reply_limit, 2048)
+            for count in (None, 8192, 9100):
+                with (
+                    self.subTest(count=count),
+                    patch.object(turn, "_prompt_tokens", return_value=count),
+                    self.assertRaisesRegex(StreamError, "Shorten the input"),
+                ):
+                    list(turn.chat_stream([{"role": "user", "content": "x" * 9500}]))
+                self.assertEqual(turn.last_reply_limit, 0)
+            with (
+                patch.object(turn, "_prompt_tokens", side_effect=[7800, None]),
+                self.assertRaisesRegex(StreamError, "verify the prompt size"),
+            ):
+                list(turn.chat_stream([{"role": "user", "content": "x" * 9500}], reason=True))
+            self.assertEqual(
+                len((self.folder / "request-launches.txt").read_text().splitlines()), 1
+            )
+        self.assert_cleanup()
+
+    def test_long_window_fits_only_opted_in_text_and_still_checks_memory(self):
+        messages = [{"role": "user", "content": "x" * 70000}]
+        schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
+        self.client.context_tokens = 65536
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", return_value=64536),
+        ):
+            list(turn.chat_stream([{"role": "user", "content": "Warm"}]))
+            address = turn.address
+            for fit, tools in ((False, None), (True, schemas)):
+                turn.fit_reply = fit
+                with (
+                    self.subTest(fit=fit),
+                    self.assertRaisesRegex(StreamError, "Shorten the input"),
+                ):
+                    list(turn.chat_stream(messages, tools))
+                self.assertEqual(turn.address, address)
+            with self.assertRaisesRegex(StreamError, "GPU memory"):
+                list(turn.chat_stream(messages))
+            self.assertEqual(turn.last_reply_limit, 0)
+        self.assert_cleanup()
+
+    def test_agent_long_prompt_reuses_resident_window_and_fits_configured_ceiling(self):
+        self.client.context_tokens = 65536
+        self.client.response_tokens = 32768
+        gpu = {
+            "state": "observed",
+            "devices": [{"total_vram_bytes": 6144 * 2**20, "used_vram_bytes": 500 * 2**20}],
+        }
+        with (
+            patch.object(qwen4, "gpu_snapshot", return_value=gpu),
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 39}),
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", return_value=35000) as count,
+        ):
+            turn.fit_reply = True
+            list(turn.chat_stream([{"role": "user", "content": "Warm"}]))
+            address = turn.address
+            self.assertEqual(turn.window, 65536)
+            self.assertEqual(turn.last_reply_limit, 32768)
+            list(turn.chat_stream([{"role": "user", "content": "x" * 70100}], reason=True))
+            count.assert_called_once()
+            self.assertEqual(turn.address, address)
+            self.assertEqual(turn.last_reply_limit, 30536)
+            self.assertEqual(turn.response_tokens, 32768)
+            request = json.loads((self.folder / "incoming.json").read_text())
+            self.assertEqual(request["max_tokens"], 30536)
+            self.assertEqual(request["reasoning_effort"], "low")
+        self.assert_cleanup()
+
+    def test_agent_large_reply_respects_hardware_capacity_and_reuses_warm_slot(self):
+        self.client.context_tokens = 131072
+        self.client.response_tokens = 32768
+        messages = [{"role": "user", "content": "Small task"}]
+        for gpu, capacity in (
+            ({"state": "observed"}, 32768),
+            ({"state": "unavailable"}, 16384),
+        ):
+            with (
+                self.subTest(capacity=capacity),
+                patch.object(qwen4, "CPU_SCOPE", []),
+                patch.object(qwen4, "gpu_snapshot", return_value=gpu) as observe,
+                self.client.qwen_turn(threading.Event()) as turn,
+                patch.object(turn, "_prompt_tokens", return_value=95),
+            ):
+                turn.fit_reply = True
+                for _ in range(2):
+                    self.assertTrue(list(turn.chat_stream(messages))[-1]["done"])
+                    self.assertEqual(turn.window, capacity)
+                    self.assertEqual(turn.last_reply_limit, capacity - 95)
+                    self.assertEqual(turn.context, 131072)
+                    self.assertEqual(turn.response_tokens, 32768)
+                observe.assert_called_once()
+                sent = json.loads((self.folder / "incoming.json").read_text())
+                self.assertEqual(sent["max_tokens"], capacity - 95)
+            self.assert_cleanup()
+
+    def test_agent_growth_after_planning_fits_low_memory_and_keeps_minimum_ram_guard(self):
+        self.client.context_tokens = 131072
+        messages = [{"role": "user", "content": "Small task"}]
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", return_value=95),
+        ):
+            turn.fit_reply = True
+            turn.response_tokens = 32
+            list(turn.chat_stream(messages))
+            self.assertEqual(turn.window, 16384)
+            turn.response_tokens = 32768
+            list(turn.chat_stream(messages))
+            self.assertEqual(turn.window, 32768)
+            self.assertEqual(turn.last_reply_limit, 32768 - 95)
+        self.assert_cleanup()
+        self.client.response_tokens = 32768
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 19}),
+            patch.object(qwen4.subprocess, "Popen") as launch,
+            self.assertRaisesRegex(StreamError, "20 GiB"),
+        ):
+            turn.fit_reply = True
+            list(turn.chat_stream(messages))
+        launch.assert_not_called()
 
     def test_required_native_tool_keeps_catalog_but_checks_selected_name(self):
         schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
@@ -585,6 +764,99 @@ class Qwen4Tests(unittest.TestCase):
         for data in examples:
             with self.subTest(data=data), self.assertRaises(StreamError):
                 list(qwen4._read_events(BytesIO(data)))
+
+    def test_limited_generation_propagates_through_turn_without_ending_runner(self):
+        with self.client.qwen_turn(threading.Event()) as turn:
+            messages = [{"role": "user", "content": "Limited fixture"}]
+            stream = turn.chat_stream(messages, greedy=True)
+            self.assertEqual(next(stream)["message"]["content"], "Partial")
+            self.assertEqual(next(stream)["message"]["content"], " draft")
+            with self.assertRaises(qwen4.ResponseLimit):
+                next(stream)
+            self.assertIsNone(turn.deadline)
+            next_task = list(turn.chat_stream([{"role": "user", "content": "Second fixture"}]))
+            self.assertEqual(next_task[0]["message"]["content"], "Cedar")
+            self.assertTrue(next_task[-1]["done"])
+        self.assert_cleanup()
+
+    def test_confirmed_text_limit_preserves_visible_frames_and_final_timings(self):
+        data = (
+            b'data: {"choices":[{"delta":{"reasoning_content":"internal"}}]}\n'
+            b'data: {"choices":[{"delta":{"content":"Draft"}}]}\n'
+            b'data: {"choices":[{"delta":{"content":" fragment"},"finish_reason":"length"}],'
+            b'"timings":{"predicted_n":2048,"predicted_ms":68900}}\n\n'
+            b": keepalive\n"
+            b"data: [DONE]\n"
+        )
+        stream = qwen4._read_events(BytesIO(data))
+        first, last = next(stream), next(stream)
+        self.assertFalse(first["done"] or last["done"])
+        self.assertEqual(first["message"]["content"] + last["message"]["content"], "Draft fragment")
+        with self.assertRaises(qwen4.ResponseLimit) as caught:
+            next(stream)
+        self.assertIsInstance(caught.exception, StreamError)
+        self.assertEqual(caught.exception.timings, {"predicted_n": 2048, "predicted_ms": 68900})
+        self.assertNotIn("internal", str(caught.exception))
+        self.assertNotIn("Draft", str(caught.exception))
+
+    def test_confirmed_limit_never_promotes_reasoning_or_malformed_stats(self):
+        for timings in (b"", b',"timings":[]', b',"timings":null'):
+            record = (
+                b'data: {"choices":[{"delta":{"content":null,"reasoning_content":"hidden"},'
+                b'"finish_reason":"length"}]' + timings + b"}\ndata: [DONE]\n"
+            )
+            with self.subTest(timings=timings), self.assertRaises(qwen4.ResponseLimit) as caught:
+                next(qwen4._read_events(BytesIO(record)))
+            self.assertIsNone(caught.exception.timings)
+
+    def test_incomplete_malformed_or_tool_streams_never_signal_recoverable_limit(self):
+        limit = b'data: {"choices":[{"delta":{"content":"note"},"finish_reason":"length"}]}\n'
+        done = b"data: [DONE]\n"
+        tool = (
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+            b'"function":{"name":"read_file","arguments":"{"}}]}}]}\n'
+        )
+        for data, tools in (
+            (limit, ()),
+            (limit + limit + done, ()),
+            (limit + b"data: invalid\n" + done, ()),
+            (limit.replace(b'"note"', b"42") + done, ()),
+            (limit.replace(b'"content":"note"', b'"function_call":{}') + done, ()),
+            (limit + done, {"read_file"}),
+            (tool + limit + done, {"read_file"}),
+            (tool + limit + done, ()),
+        ):
+            with self.subTest(data=data, tools=tools), self.assertRaises(StreamError) as caught:
+                list(qwen4._read_events(BytesIO(data), tools))
+            self.assertNotIsInstance(caught.exception, qwen4.ResponseLimit)
+
+    def test_unexpected_roles_and_refusals_never_become_answers_or_partial_drafts(self):
+        for field in (
+            {"role": "tool"},
+            {"role": "user"},
+            {"role": None},
+            {"refusal": "Refused"},
+            {"refusal": {"message": "Refused"}},
+        ):
+            for finish in ("length", "stop"):
+                delta = {"content": "Untrusted", **field}
+                frame = {"choices": [{"delta": delta, "finish_reason": finish}]}
+                raw = b"data: " + json.dumps(frame).encode() + b"\ndata: [DONE]\n"
+                with (
+                    self.subTest(field=field, finish=finish),
+                    self.assertRaises(StreamError) as caught,
+                ):
+                    next(qwen4._read_events(BytesIO(raw)))
+                self.assertNotIsInstance(caught.exception, qwen4.ResponseLimit)
+        for empty in (b"null", b'""'):
+            raw = (
+                b'data: {"choices":[{"delta":{"role":"assistant","refusal":'
+                + empty
+                + b',"content":"Cedar"},"finish_reason":"stop"}]}\ndata: [DONE]\n'
+            )
+            answer, done = qwen4._read_events(BytesIO(raw))
+            self.assertEqual(answer["message"]["content"], "Cedar")
+            self.assertTrue(done["done"])
 
     def test_reasoning_frames_keep_timings_without_exposing_internal_text(self):
         data = (

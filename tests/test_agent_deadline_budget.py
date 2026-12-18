@@ -126,7 +126,7 @@ class AgentBudgetTests(test_release.Fixture):
         self.assertAlmostEqual(final[2], 27.9)
         self.assertLessEqual(final[1], int(27.9 * 18))
         self.assertFalse(self.turn.chat_stream.call_args.kwargs["reason"])
-        self.assertEqual(self.ssh.call_args.args[0]["limit"], 448)
+        self.assertEqual(self.ssh.call_args.args[0]["limit"], (36 - 5) * 14)
         self.assertIn("under 80 words", self.phone.call_args.args[1])
         self.assertEqual(self.phone.call_args.kwargs, {"expected_expiry": "original"})
         self.assertEqual((self.turn.response_tokens, self.turn.timeout), (32768, 1800))
@@ -274,12 +274,12 @@ class AgentBudgetTests(test_release.Fixture):
             send.assert_not_called()
             self.assertEqual(self.phone.call_count, 4)
 
-    def test_default_deadline_retains_existing_ordinary_answer_budget_and_prompts(self):
+    def test_default_deadline_adapts_each_stage_and_keeps_original_prompts(self):
         result = self.run_job(self.submit(deadline=900))
         self.assertEqual(result["answer"], "Final")
-        self.assertEqual([c[1] for c in self.calls], [2048, 2048])
+        self.assertEqual([c[1] for c in self.calls], [(585 - 5) * 18, (900 - 5) * 18])
         self.assertEqual(self.calls[0][0][0]["content"], agents.PROMPT)
-        self.assertEqual(self.ssh.call_args.args[0]["limit"], 1024)
+        self.assertEqual(self.ssh.call_args.args[0]["limit"], agent_nodes.LEGACY_DRAFT_TOKENS)
         self.assertEqual(self.phone.call_args.args[1], "Return exactly the requested JSON")
 
     def test_compact_limit_never_expands_a_smaller_user_budget(self):

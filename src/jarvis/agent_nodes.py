@@ -17,11 +17,17 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .agent_requests import parse_proposal
 from .streaming import Cancelled
 
 MAX_WORKERS = 8
 HEALTH_TTL = 8
 MAX_RETRY_SECONDS = 60
+LEGACY_DRAFT_TOKENS = 1536
+CONTEXT_TOKENS = 8192
+CONTEXT_RESERVE = 32
+MAX_RESPONSE_CHARS = 65536
+MAX_GENERATION_SECONDS = 1800
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,25}")
 PROFILES = {
     "nine": "Qwen3.5 9B Q4",
@@ -30,6 +36,69 @@ PROFILES = {
     "cpu": "Qwen3.5 9B Q4 CPU",
 }
 SUBNETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+class ResponseLimit(ValueError):
+    """The model stopped at its limit. The peer is still reachable."""
+
+    def __init__(self):
+        super().__init__("Worker reached its response limit before finishing.")
+
+
+class ContextLimit(ValueError):
+    """The worker cannot reserve enough space to answer this prompt."""
+
+    def __init__(self):
+        super().__init__("Worker needs a shorter task to fit its context window.")
+
+
+def _token_limit(value, requested):
+    """Verify the worker's allowance against the request and its context window."""
+    limit = value.get("token_limit", requested)
+    prompt_tokens = value.get("prompt_tokens")
+    capacity = CONTEXT_TOKENS - CONTEXT_RESERVE
+    if (
+        type(limit) is not int
+        or not 1 <= limit <= min(requested, capacity - 1)
+        or (requested > LEGACY_DRAFT_TOKENS and "token_limit" not in value)
+    ):
+        raise ResponseLimit
+    if limit < requested:
+        # A long task can leave fewer tokens for generation. Accept a reduced
+        # ceiling only when the reported prompt and answer fill the usable window.
+        if limit < 512 or type(prompt_tokens) is not int or prompt_tokens + limit != capacity:
+            raise ResponseLimit
+    return limit
+
+
+def _draft(value, limit):
+    """An untrusted draft may be reviewed as text. Never admit tool requests."""
+    text = value.get("draft")
+    prompt_tokens = value.get("prompt_tokens")
+    if (
+        value.keys()
+        - {"error", "draft", "tokens", "prompt_tokens", "tokens_per_second", "token_limit"}
+        or type(value.get("tokens")) is not int
+        or value["tokens"] != limit
+        or (
+            prompt_tokens is not None
+            and (type(prompt_tokens) is not int or not 0 <= prompt_tokens < CONTEXT_TOKENS - limit)
+        )
+        or not isinstance(text, str)
+        or not text.strip()
+        or len(text) > (MAX_RESPONSE_CHARS if limit > LEGACY_DRAFT_TOKENS else 16000)
+        or "\x00" in text
+        or re.search(r"</?(?:tool_call|think)\b", text, re.I)
+    ):
+        raise ResponseLimit
+    try:
+        text.encode()
+        proposal = parse_proposal(text)
+    except (ValueError, RecursionError):
+        raise ResponseLimit from None
+    if proposal is not None:
+        raise ResponseLimit
+    return text
 
 
 def valid_name(name):
@@ -116,6 +185,11 @@ def exchange(root, item, request, cancel, timeout):
     raw = json.dumps(request, ensure_ascii=False).encode()
     if len(raw) > 100000:
         raise ValueError("Task too large")
+    # JSON may escape each character with six bytes. Retain the original
+    # transport limit for health probes, legacy workers and short answers.
+    max_reply = 100000
+    if request.get("limit", 0) > LEGACY_DRAFT_TOKENS:
+        max_reply = 6 * MAX_RESPONSE_CHARS + 4096
     args = [
         "/usr/bin/ssh",
         "-F",
@@ -170,7 +244,7 @@ def exchange(root, item, request, cancel, timeout):
                                 eof = True
                                 break
                             response.extend(chunk)
-                            if len(response) > 100000:
+                            if len(response) > max_reply:
                                 raise ValueError("Worker response too large")
             if proc.wait(timeout=2) != 0:
                 raise ValueError("SSH connection failed")
@@ -178,7 +252,12 @@ def exchange(root, item, request, cancel, timeout):
             if proc.poll() is None:
                 proc.kill()
         value = json.loads(response)
-        if not isinstance(value, dict) or value.get("error"):
+        if not isinstance(value, dict) or (
+            value.get("error")
+            and not (
+                request["type"] == "ask" and value["error"] in ("response_limit", "context_limit")
+            )
+        ):
             raise ValueError("Worker unavailable or response incomplete")
         return value, len(raw), len(response)
 
@@ -268,6 +347,9 @@ class Registry:
             ):
                 raise ValueError
             row.update(online=True, capabilities=caps)
+            # Older bridges omit this field. Only negotiate the known upgrade.
+            if type(result.get("draft_tokens")) is int and result["draft_tokens"] == CONTEXT_TOKENS:
+                row["draft_tokens"] = CONTEXT_TOKENS
         except (
             ValueError,
             OSError,
@@ -379,39 +461,61 @@ class Registry:
             snapshots = [pair for pair in snapshots if pair[0]["id"] in selected]
         return self._rows(snapshots)
 
-    def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None):
+    def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None, allow_partial=False):
+        if type(allow_partial) is not bool:
+            raise ValueError("Choose whether to allow a partial draft.")
         item, stamp = self._read(name, with_stamp=True)
         if expected_revision is not None and revision(name, stamp) != expected_revision:
             raise ValueError("Worker registration changed")
-        if not self._rows([(item, stamp)])[0]["online"]:
+        row = self._rows([(item, stamp)])[0]
+        if not row["online"]:
             raise ValueError("Worker unavailable")
+        if type(limit) is not int or not 1 <= limit <= row.get("draft_tokens", LEGACY_DRAFT_TOKENS):
+            raise ValueError("Unsupported worker token limit.")
         if self._read(name, with_stamp=True) != (item, stamp) or item["expires"] <= time.time():
             raise ValueError("Worker unavailable")
         try:
+            timeout = MAX_GENERATION_SECONDS + 20 if limit > LEGACY_DRAFT_TOKENS else 440
             value, tx, rx = exchange(
-                self.root, item, dict(type="ask", prompt=prompt, limit=limit), cancel, 440
+                self.root, item, dict(type="ask", prompt=prompt, limit=limit), cancel, timeout
             )
-            text = value["answer"]
-            if not isinstance(text, str) or not text.strip() or len(text) > 16000:
-                raise ValueError
-            text.encode()
+            if value.get("error") == "context_limit":
+                raise ContextLimit
+            partial = value.get("error") == "response_limit"
+            limit = _token_limit(value, limit)
+            if partial:
+                if not allow_partial:
+                    raise ResponseLimit
+                text = _draft(value, limit)
+            else:
+                if value.get("error") or "draft" in value or "partial" in value:
+                    raise ValueError
+                text = value["answer"]
+                max_chars = MAX_RESPONSE_CHARS if limit > LEGACY_DRAFT_TOKENS else 16000
+                if not isinstance(text, str) or not text.strip() or len(text) > max_chars:
+                    raise ValueError
+                text.encode()
             speed = value.get("tokens_per_second")
             if (
                 type(speed) not in (int, float)
-                or not math.isfinite(speed)
                 or not 0 < speed < 100000
+                or not math.isfinite(speed)
             ):
                 speed = None
             result = dict(answer=text, tokens_per_second=speed, request_bytes=tx, response_bytes=rx)
+            if "token_limit" in value:
+                result["token_limit"] = limit
+            if partial:
+                result["partial"] = True
             for source, field, cap in (
                 ("tokens", "generated_tokens", limit),
-                ("prompt_tokens", "prompt_tokens", 8192),
+                ("prompt_tokens", "prompt_tokens", CONTEXT_TOKENS),
             ):
                 count = value.get(source)
                 if type(count) is int and 0 < count <= cap:
                     result[field] = count
             return result
-        except Cancelled:
+        except (Cancelled, ResponseLimit, ContextLimit):
             raise
         except (
             ValueError,

@@ -248,6 +248,10 @@ def verify(tmp, provider):
 
 
 if __name__ == "__main__":
+    # Non-interactive shells can start background jobs with SIGINT ignored.
+    # Give the test server normal Ctrl+C handling when it inherits our signals.
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     with (
         tempfile.TemporaryDirectory(prefix="jarvis-check-") as directory,
         ThreadingHTTPServer((LOCAL, 0), FixtureModel, bind_and_activate=False) as server,

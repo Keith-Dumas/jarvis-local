@@ -26,8 +26,12 @@ You can also use the [local coding client](../../AGENT_CLIENT.md).
 | `--profile cpu` (default) | Linux CPU build, zero GPU layers | Qwen3.5 9B Q4 CPU, review and reasoning |
 | `--profile nine` | NVIDIA GPU, compatible driver and CUDA build | Qwen3.5 9B Q4, review, reasoning and coding |
 
-Both use `models/nine.gguf`, six inference threads, one 8,192-token slot and a
-1,536-token reply ceiling. The kit limits CPU time to three cores, sets memory
+Both use `models/nine.gguf`, six inference threads and one 8,192-token slot.
+The bridge advertises the window during health checks. If a request might
+overflow, the local model counts the formatted prompt and reserves 32 more
+tokens before setting the reply limit. The laptop also budgets for elapsed
+time and measured speed. A bridge without this capability remains limited
+to 1,536 reply tokens. The kit limits CPU time to three cores, sets memory
 high at 11 GiB and hard-limits host memory to 14 GiB with service swap disabled.
 These limits do not cap VRAM. The `nine` profile requests full offload to CUDA0
 with automatic fitting off. Check available VRAM for both weights and context.

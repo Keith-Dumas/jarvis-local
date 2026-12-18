@@ -347,7 +347,7 @@ function installQuickFind(){
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
-    agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window',
+    agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
     guide:'guide tips troubleshoot',
   };
@@ -526,7 +526,7 @@ function installGettingStarted(){
     link('Check accounts','memory','accounts'),link('Review facts','memory','review'),link('Open Learning','learning'));
   const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
   topic('agents','Use agents for coding or a second opinion',
-    'Use Open agent window → Laptop leads and select your workers. The laptop assigns roles and checks their answers. Click a completed step to read its reply. Follow up prepares editable text on the laptop. Check the recipient beside Run task before sending.',
+    'Choose Laptop leads for local coordination. Choose Use subscription for Codex with ChatGPT sign-in, or copy a task and drafts to Claude or another app. OpenAI API is billed separately. Review the task and devices before sending. Save team remembers your selection in this browser.',
     agentsLink,link('Manage computers','settings','computers'));
   topic('projects','Continue a project',
     'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',

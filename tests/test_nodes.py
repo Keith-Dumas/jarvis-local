@@ -232,7 +232,11 @@ class NodeWebTests(test_qwen_warm.WarmWebFixture):
         self.assertEqual(result["answer"], "Sample repair")
         self.assertEqual(result["status"], "done")
         self.assertEqual(result["results"][0]["tokens_per_second"], 21.4)
-        self.assertEqual(self.sent, [dict(type="ask", prompt=self.task["prompt"], limit=1024)])
+        self.assertEqual(
+            self.sent,
+            [dict(type="ask", prompt=self.task["prompt"], limit=agent_nodes.LEGACY_DRAFT_TOKENS)],
+        )
+        self.assertEqual(result["results"][0]["token_limit"], agent_nodes.LEGACY_DRAFT_TOKENS)
         self.assertFalse((self.root / "incoming.json").exists())
         self.assertEqual(self.ready()["name"], qwen4.ABLITERATED_MODEL)
         self.assertEqual(self.launch()["pid"], launch["pid"])

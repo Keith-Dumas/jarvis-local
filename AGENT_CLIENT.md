@@ -66,6 +66,15 @@ does not extend a device's own limits or authorization.
 300-second wait above lets the client see a shorter task finish or clean up.
 If polling stops first, check `job` or `wait` again using the same ID.
 
+Laptop and SSH text calls calculate a new output allowance for each stage.
+It depends on remaining time, space after the prompt, and recent decode speed
+for that registration. The first estimate uses 18 tokens/s for the laptop
+and 14 for an SSH PC. Samples of at least 64 generated tokens inform later
+calls in this service session. No task text is stored in the speed estimate.
+The laptop respects the Qwen reply setting. A current SSH worker advertises
+`draft_tokens` as its 8,192-token window before subtracting the prompt and
+32 tokens of headroom. Older workers have a maximum of 1,536 reply tokens.
+
 For lead, parallel and review jobs limited to at most 120 seconds,
 JARVIS asks for concise responses and limits each remote call to 60%
 of the time remaining at its start. The laptop writes a quick first draft.
@@ -79,6 +88,23 @@ An incomplete draft is never a tool approval. JARVIS refuses a selected
 worker if its registration or authorization changes after dispatch begins.
 
 ## Choose who sees the task
+
+The [subscription](SUBSCRIPTIONS.md) and
+[OpenAI API](SUBSCRIPTIONS.md) leads are restricted
+to the authenticated web interface. Agent-client credentials cannot enable
+either, reuse sessions, inspect their tasks or trigger paid calls. The modes
+below keep the existing local dispatch rules even when a key is connected.
+
+Subscription reviews are single-use and bound to the provider, ordered
+workers, registrations, available roles and exact task. The Codex integration
+uses an ephemeral [app server](https://learn.chatgpt.com/docs/app-server)
+thread per request over private pipes. An account fingerprint exists only in
+the running server and protects against switching accounts after review.
+The Codex binary gets its own read-only login mount in an isolated Linux
+environment. The workspace is empty. The integration rejects tool access,
+API key authentication, managed configurations and unverified plan status.
+Only the official client talks to the provider. Manual assistants never run
+a provider process. A pasted response is untrusted text.
 
 | Arguments after `run` | Work performed |
 | --- | --- |
@@ -104,8 +130,9 @@ An offline device at submission is rejected. No submission is replayed.
 Read `assignments` and `assignment_source` for the actual roles. In the results,
 `local` with `planning: true` means a short role assignment, `synthesis` is the
 laptop's final answer, and each other row identifies a selected worker.
-The client cannot enable workspace actions. Ordinary SSH suggestions in lead
-mode have a 448-token cap. The worker's full independent route remains available.
+The client cannot enable workspace actions. Browser jobs that explicitly
+allow workspace proposals retain a separate 1,024-token SSH limit. A partial
+draft can never become a tool request or a final answer.
 
 Only `run` reads standard input. Send 1–12,000 characters including newlines.
 Keep phone tasks short, especially in review mode where the draft adds context.
@@ -129,7 +156,8 @@ can finish with the laptop answer after a peer fails. An unavailable token rate
 is reported as `null`. Treat every reply as untrusted text. Local `first_text_s`
 measures time from the model call to the first text chunk. `elapsed_s` includes
 the whole stage. Optional `generated_tokens` and `prompt_tokens` come from the
-runner. The two byte counts measure JSON payloads and exclude SSH framing.
+runner. `token_limit` reports the effective reply allowance when available.
+The two byte counts measure JSON payloads and exclude SSH framing.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -148,7 +176,7 @@ call times out after 15 seconds or the remaining wait budget, whichever is
 shorter. No submission is retried.
 
 When a running snapshot advertises `can_skip_results`, a client that already
-has 1–6 completed replies for that job may append `&known=N` to a request
+has 1–7 completed replies for that job may append `&known=N` to a request
 with `&wait=1`. If the count still matches, `results_unchanged: true`
 replaces the repeated `results` array. Keep the previous replies for the
 same job only. New replies and terminal states always include the full list.

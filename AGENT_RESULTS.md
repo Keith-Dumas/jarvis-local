@@ -132,3 +132,42 @@ A useful next comparison is a laptop drafting and revising its own answer
 with a similar time and token budget. The core and holdout scripts support
 `--mode solo-two-pass`. Use fresh questions and repeat each configuration
 before drawing broader conclusions.
+
+## One Codex-led coding task
+
+During development of 2.3, a live browser run used **Agents → Use subscription**
+with a signed-in Codex CLI, one laptop and one SSH worker. The separate paid
+API connection was off. The test used a synthetic question and no personal
+records or workspace tools.
+
+> Write a Python function `first_repeat(values)`. Given a possibly one-shot
+> iterable of integers, return the first value encountered for a second time,
+> or `None` if all are unique. For example, `[9, 2, 2, 9]` should return `2`.
+> Use one pass, expected O(n) time, and do not mutate the input. Return only
+> the Python function, no imports, tests or Markdown.
+
+| Stage | Observed time | What happened |
+| --- | ---: | --- |
+| Codex planning | 2.81 s | Codex assigned implementation and verification roles. |
+| Laptop | 21.23 s | Implementation draft, 356 output tokens at 27.90 tokens/s. |
+| Second PC | 34.52 s | Verification draft, 717 output tokens at 21.38 tokens/s. |
+| Codex review | 4.62 s | The final answer matched the result displayed in the browser. |
+
+The workers ran concurrently. The full task took **41.94 seconds** and two
+Codex requests. Both drafts fit the 4,500-character review limit per worker.
+Opening the result in another tab recovered all four stages without a new
+submission.
+
+The [offline replay](scripts/replay_codex_example.py) includes the reviewed
+function and a separate reference implementation. Run it from the repository
+root with Python 3.11 or newer.
+
+```sh
+python3 -I scripts/replay_codex_example.py
+```
+
+The function passed 21,849 input sequences supplied three ways, plus an
+early-exit test. All **65,548 checks cover one coding problem**. The replay
+tests a fixed answer. It makes no requests and cannot measure how often Codex
+would solve the problem again. This run is separate from the 18-task local
+comparison above.

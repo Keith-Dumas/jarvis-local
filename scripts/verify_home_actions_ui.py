@@ -158,7 +158,11 @@ def exercise(page, server):
     page.keyboard.press("Enter")
     expect(page.locator("#agent-prompt")).to_be_focused()
     page.locator("#open-home").click()
-    shortcuts.get_by_role("button", name="Manage PCs", exact=True).focus()
+    manage = shortcuts.get_by_role("button", name="Manage PCs", exact=True)
+    manage.focus()
+    # Complete a dashboard refresh after focus lands but before activating the shortcut.
+    page.evaluate("() => refreshHome()")
+    expect(manage).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator("#settings-tab-computers")).to_have_attribute("aria-selected", "true")
     expect(page.locator("#computer-panel")).to_be_visible()

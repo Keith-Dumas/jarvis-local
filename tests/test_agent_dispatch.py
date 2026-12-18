@@ -97,7 +97,7 @@ class DispatchTests(test_release.Fixture):
 
     @contextmanager
     def coordinator(self, app, job, cancel):
-        def ask(prompt, *, planning=False):
+        def ask(prompt, *, planning=False, **budget):
             self.prompts.append(prompt)
             if len(self.prompts) == 2:
                 self.during_synthesis = self.team.get(
@@ -161,7 +161,7 @@ class DispatchTests(test_release.Fixture):
     def test_lead_cancellation_before_any_transmission(self):
         @contextmanager
         def cancel_plan(app, key, cancel):
-            def ask(task, *, planning):
+            def ask(task, *, planning, deadline):
                 self.assertTrue(planning)
                 cancel.set()
                 return dict(answer="V")
@@ -182,7 +182,7 @@ class DispatchTests(test_release.Fixture):
             result = self.task("lead", client=True)
         self.assertEqual(result["answer"], "Checked")
         self.assertFalse(result["requests"])
-        self.assertEqual(call.call_args.kwargs["limit"], 448)
+        self.assertEqual(call.call_args.kwargs["limit"], agent_nodes.LEGACY_DRAFT_TOKENS)
         self.assertNotIn("spruce", str(self.sent))
 
     def test_browser_progress_shows_only_actual_stages_and_stays_out_of_client(self):
@@ -230,7 +230,7 @@ class DispatchTests(test_release.Fixture):
         # Fire the watchdog during peer inference, after the draft completed.
         with patch.object(agents.threading, "Timer") as timer:
 
-            def after_timeout(name, prompt, cancel, *, expected_revision):
+            def after_timeout(name, prompt, cancel, *, expected_revision, limit):
                 timer.call_args.args[1]()
                 return {"answer": "Too late"}
 
@@ -246,7 +246,7 @@ class DispatchTests(test_release.Fixture):
         self.assertEqual(len(self.prompts), 1)
 
     def test_manual_stop_cannot_publish_a_late_worker_error(self):
-        def stopped(name, prompt, cancel, *, expected_revision):
+        def stopped(name, prompt, cancel, *, expected_revision, limit):
             self.team.interrupt(self.team.running["id"])
             raise ValueError("Connection closed")
 

@@ -271,7 +271,7 @@ class LocalApiTests(test_release.Fixture):
             "&id=other",
             "&known=1",
             "&wait=1&known=",
-            "&wait=1&known=7",
+            "&wait=1&known=8",
             "&wait=1&known=01",
             "&wait=1&known=1&known=2",
             "&wait=1&known=-1",
@@ -281,7 +281,7 @@ class LocalApiTests(test_release.Fixture):
     def test_cancel_running_job(self):
         started = threading.Event()
 
-        def answer(name, prompt, cancel):
+        def answer(name, prompt, cancel, *, limit):
             started.set()
             if cancel.wait(4):
                 raise Cancelled("stopped")

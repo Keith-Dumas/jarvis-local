@@ -33,6 +33,20 @@ class OllamaError(RuntimeError):
     pass
 
 
+def new_qwen_turn(cancel, model, *, context, response_tokens, timeout=300):
+    """Use the same chat defaults for new, preloaded and agent-warmed runners."""
+    adaptive = timeout == 300 and context > qwen4.STANDARD_CONTEXT
+    turn = qwen4.ModelTurn(
+        cancel,
+        context=context,
+        response_tokens=response_tokens,
+        timeout=1800 if adaptive else timeout,
+        model=model,
+    )
+    turn.adaptive_timeout = adaptive
+    return turn
+
+
 class OllamaClient:
     def __init__(
         self,
@@ -50,19 +64,13 @@ class OllamaClient:
         self.keep_alive = keep_alive
 
     def qwen_turn(self, cancel, model=qwen4.MODEL):
-        turn = qwen4.ModelTurn(
+        return new_qwen_turn(
             cancel,
+            model,
             context=self.context_tokens,
             response_tokens=self.response_tokens,
-            # Preserve caller-imposed short deadlines. A long prompt may need
-            # several minutes of prefill before the first reply token arrives.
-            timeout=1800
-            if self.timeout == 300 and self.context_tokens > qwen4.STANDARD_CONTEXT
-            else self.timeout,
-            model=model,
+            timeout=self.timeout,
         )
-        turn.adaptive_timeout = self.timeout == 300 and self.context_tokens > qwen4.STANDARD_CONTEXT
-        return turn
 
     def chat_stream(
         self, model, messages, tools=None, cancel=None, *, native_turn=None, required_tool=None

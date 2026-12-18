@@ -1,34 +1,35 @@
-# JARVIS Local 2.2.0
+# JARVIS Local · Working prototype
 
-JARVIS is a single-user assistant for Linux. Search your own archives,
-check answers against the original records, and keep reviewed memories
-available across conversations and local models.
+**2.3.0 · Linux · Single user · Source available for personal use**
 
-[Two-agent results](AGENT_RESULTS.md) · [Watch the 34-second walkthrough](docs/tour.webm) · [Install on Linux](GETTING_STARTED.md) · [Import your first archive](EXPORT_GUIDE.md) · [Architecture](docs/architecture.svg)
+JARVIS turns your exported conversations and documents into a searchable
+library on your computer. Ask a local model a question, open the record it
+cites and decide what it should remember across chats. Switch models and
+keep the same library.
 
-![Fictional hiking project on the JARVIS home screen](docs/home.png)
+You can also give a coding problem to two computers. One proposes a fix,
+the other checks it, and you can compare both replies with the final answer.
+You choose the devices and whether an outside assistant sees the task.
 
-## Does adding a second computer help?
+[Watch the 34-second tour](docs/tour.webm) · [Try the offline demo](#try-the-offline-demo) · [See the test results](AGENT_RESULTS.md) · [Licensing and acquisition inquiries](#licensing-and-acquisition-inquiries)
 
-On 18 synthetic tasks, **Parallel answers** passed **17/18**, compared with
-**12/18** for the laptop alone. The extra checks took time. The parallel
-route averaged 22.6 seconds per task and the laptop alone averaged 6.5.
-The two-device setup also used more model calls, so the test cannot say
-how much of the gain came from the second computer.
+![Fictional hiking project in the JARVIS Local interface](docs/home.png)
 
-[See all four routes, the architecture diagram and the one-minute experiment](AGENT_RESULTS.md)
+## What you can evaluate
 
-## Start here
+| Try this | What to look for |
+| --- | --- |
+| [Import a conversation](EXPORT_GUIDE.md) | Search messages from multiple exports, check the speaker and open the original source. Reimporting a renamed ZIP should leave one copy in the index. |
+| [Review a memory](docs/memory.png) | Choose which proposed facts to save. The library and approved memories persist when you unload a model. |
+| [Compare two answers](AGENT_RESULTS.md) | Assign different roles to independent models. Inspect the drafts, elapsed time and final review. |
+| [Change who leads](SUBSCRIPTIONS.md) | Keep coordination on the laptop, use an eligible Codex sign-in, or transfer a task and replies by hand to another assistant. |
 
-On first launch choose **Try a sample note** to practice searching a
-fictional file. Open **Tokens → Check hardware** for a model-specific
-context estimate. **Agents → Devices** shows which computers are ready.
-Use **Ctrl+K** to find any of these from another screen.
+## Try the offline demo
 
-Download the source from **Code → Download ZIP** and extract it. In the
-extracted folder on Linux with Python 3.11 or newer, preview installation
-and create a private Python environment. Installation uses PyPI by default.
-The [setup guide](GETTING_STARTED.md) also covers an offline installation.
+Use **Code → Download ZIP** and extract the source. On Linux with Python
+3.11 or newer, run these commands in the extracted folder. The installer
+uses PyPI by default. The [setup guide](GETTING_STARTED.md) also covers
+installation from local wheels.
 
 ```sh
 python3 install.py --dry-run
@@ -37,59 +38,75 @@ python3 install.py
 .venv/bin/python scripts/demo_archive.py
 ```
 
-The final command runs a fictional import. Your own archives and model
-weights are unnecessary for this check.
+The last command works offline without a model, account or personal files.
+It imports a fictional Instagram conversation into a temporary library,
+renames the ZIP and scans again. Expect **one import, two messages** and the
+answer **“Meet at Fernlight Bridge at nine.”** The demo prints the exact
+JSON location and removes the temporary library.
 
-Upgrading from a previous release? Back up your library, stop the old
-server when idle and install in a new directory. Keep the previous
-installation until you have verified the new one.
+To try the interface, run `.venv/bin/jarvis serve --open` and choose
+**Try a sample note**. This starts the regular app with persistent storage.
+[Check the inbox and storage settings](GETTING_STARTED.md) before starting
+it on a machine that already has JARVIS data.
 
-## Use your own data
+## New in 2.3 · Choose who reviews the work
 
-1. Follow the [installation guide](GETTING_STARTED.md) to install JARVIS,
-   connect a local model and open the browser interface.
-2. Follow [Export your data](EXPORT_GUIDE.md) to request an archive, drop it
-   in `~/JarvisInbox`, and check the import. Start with a small test file.
-3. Confirm account labels in **Memory → Accounts**. Review proposed
-   memories separately. Ask a question with a distinctive search term and
-   check the cited source before relying on an answer.
+![A simulated Codex review of a laptop and second PC solving a pagination problem](docs/subscription.png)
 
-## What the demo checks
+*Fictional task and simulated timings. The [live Codex test](AGENT_RESULTS.md#one-codex-led-coding-task)
+used a different problem.*
 
-The demo imports two fictional Instagram messages into a temporary library,
-renames the ZIP and checks that the second scan creates no duplicate.
-It searches for “Fernlight” and shows who asked the question, who replied
-and the exact JSON location for the answer. The demo runs offline, needs no
-model and removes its temporary library on exit.
+- **Agents → Use subscription** offers a Codex plan and final review through
+  the signed-in CLI. ChatGPT, Claude and other assistants also have a manual
+  copy-and-paste workflow. **OpenAI API** is a separate, metered option.
+- PC workers adapt their reply limits to context space, time remaining and
+  measured speed. JARVIS labels unfinished drafts and shows individual replies.
+- **Review on laptop** lets you reuse available work after a timeout.
+  Review the new draft before submitting it.
 
-## Follow a record through JARVIS
+Outside review shares the submitted task and excerpts of worker replies.
+JARVIS leaves your library out of agent tasks unless you supply material
+yourself. [Check prerequisites, recipients and costs](SUBSCRIPTIONS.md).
 
-Explore the fictional hiking project from [search](docs/library.png) to
-[review](docs/memory.png) to [a new chat](docs/chat.png). The project and
-the [devices in Agents](docs/agents.png) are simulated. The desktop works
-with every optional device disconnected.
+## Does adding a second computer help?
 
-![Data flow from archive to local search, reviewed memory, optional training and separate agent tasks](docs/architecture.png)
+In one comparison on 18 synthetic tasks, **Parallel answers** passed
+**17/18** and the laptop alone passed **12/18**. The parallel route took
+**22.6 seconds** per task on average versus **6.5 seconds** on the laptop.
+It also made more model calls. The experiment cannot isolate the effect of
+the extra computer. [See the methods, limitations and all four routes](AGENT_RESULTS.md).
 
-## What changed in 2.2
+## Prototype scope
 
-- **Open agent window** shows each step, the devices receiving the task
-  and the individual replies. Try **Laptop leads** to assign a focus to
-  each selected worker, or **Parallel answers** for independent drafts.
-- **Check JARVIS** prepares a diagnostic preview. **Add code** puts a
-  small source file into a local draft. Review the text and recipients
-  before sharing anything with another device.
-- **Review on laptop** can reuse completed replies after a timeout.
-  Short tasks reserve time for the final check. Connection recovery
-  keeps the draft without resubmitting it.
-- Opening an older chat preserves earlier pages. The memory review
-  screen checks for conflicts across pages in one query. Agent updates
-  skip replies the browser already holds.
+Text search and the demo work without a GPU. Local chat needs a separate
+model server such as Ollama. Laptop-led and subscription tasks currently
+require the specific native Qwen 4 SC117 setup. A trusted remote worker can
+handle a separate task independently. Model weights, training runtimes and
+remote hosts are separate installations.
 
-![Laptop reviewing a worker’s SQL suggestion in the expanded Agents window](docs/agents.png)
+This proof of concept targets one Linux user. Keep the interface on
+loopback. A production deployment would need independent security review,
+broader hardware testing and validation on new tasks. Check source citations
+and test proposed code before relying on an answer.
 
-*Fictional trail-log example. The devices, answers and timings in this
-screenshot are simulated.*
+[Explore the architecture](docs/architecture.svg) · [View the library](docs/library.png) · [See a local chat](docs/chat.png) · [Compare local agents](docs/agents.png)
+
+## Licensing and acquisition inquiries
+
+**The author welcomes inquiries about commercial licensing or acquiring
+the project.** On this repository, choose **Issues → New issue** and title
+it **Licensing inquiry** or **Acquisition inquiry**. A brief introduction
+and the use case you have in mind are enough. Issues are public. Keep
+contact details, financial terms, private data and documents out of the
+issue. Agree on a private channel before discussing specifics.
+
+Under the [JARVIS Local Personal Use License](LICENSE), individuals can
+install, use and modify JARVIS privately for free for personal, noncommercial
+purposes. You can share this repository link. Contact the original repository
+owner for written permission before commercial use, hosting for others or
+redistribution. GitHub's built-in rights, including forking on GitHub, remain
+intact. This is source-available software with limits on reuse. The license
+does not cover third-party models or your personal data.
 
 ## Find your way around
 
@@ -115,12 +132,6 @@ screenshot are simulated.*
   Agents can give incorrect answers. Review the suggested change and test
   it before applying it.
 
-Regular chat works with a local Ollama model. **Laptop only** tasks and
-multi-device synthesis require the separate native Qwen 4 SC117 setup.
-A ready remote device can work independently. Only add trusted devices.
-Review and parallel modes share task text with the selected devices. Review
-also sends the first draft. Check the recipient label before submitting.
-
 ## Protect your data
 
 JARVIS binds its web interface to loopback. Open it only from the intended
@@ -131,20 +142,10 @@ screenshots of imported records and use synthetic examples in bug reports.
 Local processing still creates sensitive copies and does not protect a
 compromised computer. Check third-party model and app settings separately.
 
-Model downloads, training runtimes, OCR and remote hosts are optional and are not bundled. Check their own requirements
+Optional model downloads, training runtimes, OCR and remote hosts have separate requirements
 and licenses before use. The code under `scripts` includes utilities that can
 download large third-party files or start local services. Read each utility
 before running it.
-
-## Personal use and commercial inquiries
-
-Under the [JARVIS Local Personal Use License](LICENSE), individuals can
-install, use and modify JARVIS privately for free for personal, noncommercial
-purposes. You can share this repository link. Contact the original repository
-owner for written permission before commercial use, hosting for others or
-redistribution. GitHub's built-in rights, including forking on GitHub, remain
-intact. This is source-available software with limits on reuse. The license
-does not cover third-party models or your personal data.
 
 ## Check your installation
 

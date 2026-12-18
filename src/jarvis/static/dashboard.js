@@ -247,6 +247,13 @@ function homeSetup(){
   }
   return guides;
 }
+function replaceHomePanels(before,after){
+  // Keep quick actions attached. Moving them during a refresh loses keyboard
+  // focus if the user has already tabbed to a shortcut while counts loaded.
+  for(const child of Array.from(homeContent.children))if(child!==homeMore)child.remove();
+  homeContent.prepend(...before);
+  homeContent.append(...after);
+}
 function renderHome(data){
   const {inbox,imports,memory,health}=data;
   const alerts=node('div',undefined,'home-alerts');
@@ -260,7 +267,7 @@ function renderHome(data){
     !inbox.scanned&&!Object.values(imports).some(Boolean)&&!Object.values(data.ocr).some(Boolean);
   updateGreeting(firstRun);
   if(firstRun){
-    homeContent.replaceChildren(alerts,homeSetup(),homeMore,homeDiagnostics(data));
+    replaceHomePanels([alerts,homeSetup()],[homeDiagnostics(data)]);
     return;
   }
   const metrics=node('div',undefined,'home-metrics');
@@ -316,13 +323,13 @@ function renderHome(data){
   if(active.length)review.append(...active.slice(0,visibleProjects).map(projectRow));
   else review.append(homeRow('projects','Start a project','',()=>selectWorkspace('projects')));
   panels.append(recent,review);
-  const content=[alerts,panels,metrics,homeMore];
+  const after=[];
   if(active.length>visibleProjects){
     const more=homeDetails('Other active projects ('+(active.length-visibleProjects)+')');
     more.append(...active.slice(visibleProjects).map(projectRow));
-    content.push(more);
+    after.push(more);
   }
-  homeContent.replaceChildren(...content,homeDiagnostics(data));
+  replaceHomePanels([alerts,panels,metrics],[...after,homeDiagnostics(data)]);
 }
 let homeRefreshVersion=0;
 async function refreshHome(){

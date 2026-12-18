@@ -43,7 +43,7 @@ from .dashboard import project_brief
 from .dashboard import snapshot as dashboard_snapshot
 from .health import snapshot as health_snapshot
 from .import_service import ImportService, InboxWatcher
-from .ollama import OllamaClient
+from .ollama import OllamaClient, new_qwen_turn
 from .profile import ProfileService, token
 from .projects import ProjectService
 from .routing import MODELS, QWEN_POLICIES
@@ -168,11 +168,14 @@ class WebApp:
                 self.warm.drop()
                 release_idle(self.agent.settings.database)
                 context, reply = budget["context_tokens"], budget["response_tokens"]
-                turn = self.agent.ollama.qwen_turn(cancel, model)
+                turn = new_qwen_turn(
+                    cancel,
+                    model,
+                    context=context,
+                    response_tokens=reply,
+                    timeout=self.agent.ollama.timeout,
+                )
                 turn.adapter = adapter
-                turn.context, turn.response_tokens = context, reply
-                turn.timeout = 1800 if context > qwen4.STANDARD_CONTEXT else turn.timeout
-                turn.adaptive_timeout = context > qwen4.STANDARD_CONTEXT
                 turn._grow(qwen4.request_window(context, reply, 4096, 2), time.monotonic() + 120)
                 if not self.warm.park(None, turn):
                     raise ValueError(

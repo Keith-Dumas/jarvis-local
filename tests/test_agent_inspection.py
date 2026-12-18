@@ -89,6 +89,20 @@ class InspectionTests(unittest.TestCase):
         ):
             self.assertIn(fact, report)
 
+    def test_planner_attempt_and_actual_role_selection_are_distinct(self):
+        self.job.update(
+            mode="subscription",
+            provider="codex",
+            results=[dict(agent="planner", elapsed_s=1.0, planning=True)],
+            assignment_source="capabilities",
+        )
+        report = self.report()
+        self.assertIn("Codex planning", report)
+        self.assertIn("JARVIS assigned default roles", report)
+        for source in ("codex", self.secret, None):
+            self.job["assignment_source"] = source
+            self.assertNotIn("default roles", self.report())
+
     def test_scope_isolation_and_empty_client(self):
         self.assertIn("No task history", self.report(client=True))
         self.team.jobs[True] = dict(status="running", deadline_s=300, results=[])

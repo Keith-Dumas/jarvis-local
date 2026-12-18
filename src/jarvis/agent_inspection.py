@@ -28,7 +28,13 @@ def _job_lines(job):
         lines.append("Time limit reached. Completed stages can survive cancellation.")
     rows = job.get("results")
     started = job.get("_started")
-    if type(rows) is not list or len(rows) > 6:
+    cloud = job.get("mode") in ("openai", "subscription")
+    leader = (
+        "OpenAI"
+        if job.get("mode") == "openai"
+        else ("Codex" if job.get("provider") == "codex" else "manual")
+    )
+    if type(rows) is not list or len(rows) > (7 if cloud else 6):
         return lines + ["Stage records unavailable."]
     timings = []
     combined = False
@@ -38,18 +44,25 @@ def _job_lines(job):
         name = row["agent"]
         if name == "synthesis":
             combined = True
-            label = "final laptop review"
+            label = f"final {leader} review" if cloud else "final laptop review"
+        elif cloud and name == "planner":
+            label = f"{leader} planning"
         elif name == "local":
             label = "laptop planning" if row.get("planning") is True else "laptop"
         else:
             label = "phone" if name == "iphone" else "remote PC"
         if row.get("error"):
             label += " (error)"
+        elif row.get("partial"):
+            label += " (partial draft at response limit)"
         timings.append(f"{label} {_seconds(row.get('elapsed_s'))}")
     if timings:
         lines.append("Stage durations may overlap. " + ", ".join(timings) + ".")
-    if not combined and type(started) is list and "synthesis" in started[:6]:
-        lines.append("Final laptop review started. No review result recorded.")
+    if job.get("assignment_source") == "capabilities":
+        lines.append("JARVIS assigned default roles using the selected workers’ capabilities.")
+    if not combined and type(started) is list and "synthesis" in started[:7]:
+        reviewer = leader if cloud else "laptop"
+        lines.append(f"Final {reviewer} review started. No review result recorded.")
     return lines
 
 
@@ -101,7 +114,7 @@ def snapshot(app, client=False):
         f"JARVIS Local {__version__} is this local Python application.",
         f"[web.py:{LocalServer.__init__.__code__.co_firstlineno}] The web server binds to loopback only.",
         f"[agents.py:{Team._run.__code__.co_firstlineno}] A single deadline covers all stages, "
-        "including the laptop's final review. Parallel answers can overlap.",
+        "including final review. Parallel answers can overlap.",
         f"[agent_requests.py:{Requests.decide.__code__.co_firstlineno}] "
         "A workspace proposal needs permission and explicit user approval before execution.",
         *_history(app, client),
