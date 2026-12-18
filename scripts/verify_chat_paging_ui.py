@@ -81,6 +81,26 @@ def main():
                 assert len(ids) == len(set(ids))
                 report["checks"]["conversation_list_bounded_and_cursor_paged"] = True
 
+                # Opening an older result used to re-fetch page one, losing
+                # the selected chat and every page that had been appended.
+                sidebar_reads = []
+
+                def record_sidebar(req):
+                    if "/api/conversations?" in req.url:
+                        sidebar_reads.append(req.url)
+
+                page.on("request", record_sidebar)
+                page.locator("#conversation-items button").last.click()
+                selected = page.locator("#conversation-items button.selected")
+                expect(selected).to_have_attribute("data-conversation", ids[-1])
+                expect(page.locator("#conversation-items button")).to_have_count(80)
+                page.locator("#new-chat").click()
+                expect(selected).to_have_count(0)
+                expect(page.locator("#conversation-items button")).to_have_count(80)
+                page.remove_listener("request", record_sidebar)
+                assert not sidebar_reads, sidebar_reads
+                report["checks"]["open_and_new_keep_loaded_pages_without_refetch"] = True
+
                 page.locator("#conversation-query").fill("Cedar user")
                 page.locator("#conversation-query").press("Enter")
                 expect(page.locator("#conversation-items button")).to_have_count(1)
@@ -222,6 +242,7 @@ def main():
                 delta_pattern = re.compile(rf"/api/conversations/{large}\?limit=80&after=10000$")
                 page.route(delta_pattern, hold_open)
                 page.evaluate("window.chatOpenHeld=false")
+                page.on("request", record_sidebar)
                 previous = page.locator(".answer-evidence-button").count()
                 page.locator("#prompt").fill("Synthetic latest question")
                 page.locator("#send").click()
@@ -237,6 +258,10 @@ def main():
                 assert page.evaluate("()=>state.transcript.messages.length") == 82
                 assert page.evaluate("()=>state.transcript.page.has_older") is True
                 page.unroute(delta_pattern, hold_open)
+                page.remove_listener("request", record_sidebar)
+                assert not sidebar_reads, sidebar_reads
+                expect(selected).to_have_attribute("data-conversation", str(large))
+                report["checks"]["listed_chat_reply_skips_repeating_history_search"] = True
                 report["checks"]["new_turn_uses_exact_cursor_and_keeps_history"] = True
                 report["checks"]["matching_turn_evidence_lock_survives_bounded_refresh"] = True
 

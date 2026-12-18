@@ -294,7 +294,7 @@ const phonePanel = (() => {
   el('agents').onclick = () => $('open-agents').click();
   el('forget').onclick = () => void agent('forget');
   new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void agent(); }).observe(root);
-  setInterval(() => void agent(), 15000);
+  pollVisible(15000, () => agent(), error => status(error.message));
   el('draft').onclick = () => {
     const prompt = $('prompt'), reply = el('answer').textContent;
     if (prompt.value) return status('Your chat already has a draft. Clear it in Chat or copy the reply manually.');

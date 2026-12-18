@@ -40,6 +40,18 @@ To interrupt a running job, run `python3 -I scripts/jarvis_agents.py cancel "$jo
 from a second terminal, then check `job` again. A cancellation request can arrive
 after work has finished. It cannot recall text already sent to a device.
 
+## Inspect a previous client task
+
+```sh
+python3 -I scripts/jarvis_agents.py inspect
+```
+
+This reads the latest CLI task measurements for the current service
+session. It does not send a prompt, read browser history or run a model.
+The report excludes file contents, paths, device labels, logs, requests,
+replies and credentials. Copy only the necessary evidence into the next
+task. Check that a model's claims are supported before acting on them.
+
 ## Choose a time limit
 
 `run --deadline` gives JARVIS **10–1800 seconds** for the whole job, including
@@ -54,18 +66,46 @@ does not extend a device's own limits or authorization.
 300-second wait above lets the client see a shorter task finish or clean up.
 If polling stops first, check `job` or `wait` again using the same ID.
 
+For lead, parallel and review jobs limited to at most 120 seconds,
+JARVIS asks for concise responses and limits each remote call to 60%
+of the time remaining at its start. The laptop writes a quick first draft.
+For final review, it enables bounded reasoning only if both the remaining
+time and the configured reply limit allow at least 640 tokens. A worker
+may finish locally after the wait ends. The overall
+deadline still applies. A task that runs out of time has a
+`timeout_phase` of `queued`, `planning`, `local`, `workers` or `synthesis`.
+Read any completed replies in `results` before submitting another job.
+An incomplete draft is never a tool approval. JARVIS refuses a selected
+worker if its registration or authorization changes after dispatch begins.
+
 ## Choose who sees the task
 
 | Arguments after `run` | Work performed |
 | --- | --- |
 | None, or `--mode solo` | Only the laptop answers. |
+| `--mode lead --agent worker1` | The laptop assigns a role, checks the response and writes the answer. |
 | `--mode delegate --agent worker1` | The worker answers alone. |
 | `--mode parallel --agent worker1` | The laptop and worker answer independently. The laptop combines their answers. |
 | `--mode review --agent worker1` | The worker receives both the task and the laptop's draft. The laptop revises the answer. |
 
-For parallel and review tasks, repeat `--agent ID` to select up to four different
+For lead, parallel and review tasks, repeat `--agent ID` to select up to four different
 peers. A phone must first be explicitly authorized in **Home → Connect iPhone**.
 A working phone chat or USB cable alone does not enroll the phone.
+
+In **lead** mode you choose the workers. The laptop gives each worker a
+focus from a fixed list supported by that device. The laptop has no way
+to enroll another device through a prompt. Invalid role selections use
+a deterministic capability match. Each worker receives the same submitted
+task and a short, fixed instruction. No other worker's reply is sent.
+The laptop evaluates the suggestions as untrusted text. If all workers
+fail after dispatch, the laptop answers directly and reports the fallback.
+An offline device at submission is rejected. No submission is replayed.
+
+Read `assignments` and `assignment_source` for the actual roles. In the results,
+`local` with `planning: true` means a short role assignment, `synthesis` is the
+laptop's final answer, and each other row identifies a selected worker.
+The client cannot enable workspace actions. Ordinary SSH suggestions in lead
+mode have a 448-token cap. The worker's full independent route remains available.
 
 Only `run` reads standard input. Send 1–12,000 characters including newlines.
 Keep phone tasks short, especially in review mode where the draft adds context.
@@ -107,6 +147,13 @@ timeout is 900 seconds. Choose 1–3600 seconds with `--timeout`. Each HTTP
 call times out after 15 seconds or the remaining wait budget, whichever is
 shorter. No submission is retried.
 
+When a running snapshot advertises `can_skip_results`, a client that already
+has 1–6 completed replies for that job may append `&known=N` to a request
+with `&wait=1`. If the count still matches, `results_unchanged: true`
+replaces the repeated `results` array. Keep the previous replies for the
+same job only. New replies and terminal states always include the full list.
+Older clients continue to get the full list on every poll.
+
 JARVIS tracks one current task across the interface and command line. All users of
 the same scoped key share one latest client job. The next accepted client job
 replaces that result. A service restart clears in-memory jobs. Browser and
@@ -123,6 +170,7 @@ a shell argument, log or chat. Keep the browser and phone credentials separate.
 | Command | Method | Endpoint |
 | --- | --- | --- |
 | `status` | GET | `/api/agents` |
+| `inspect` | GET | `/api/agents/inspection` |
 | `run` | POST | `/api/agents/run` |
 | `job ID`, `wait ID` | GET | `/api/agents/job?id=ID` with optional `&wait=1` |
 | `cancel ID` | POST | `/api/agents/cancel` |
@@ -146,6 +194,15 @@ Run the synthetic checks with
 They use disposable credentials, an ephemeral loopback port and fake workers.
 
 ## Use the browser instead
+
+Choose **Agents → Open agent window → Laptop leads**. Select the PCs
+you want in **Devices**, review the recipients and choose **Run task**.
+Click an active worker to inspect its details. Click a finished step for
+its reply. **Ask about this reply** and **Follow up** put editable excerpts
+in the task box. Enter a question above them. The destination resets to the
+laptop, and you must explicitly choose another worker to share that text.
+The draft and running task survive **Dock window** and Escape. Only
+**Cancel task** requests cancellation. No new login or listener is created.
 
 Open **Agents** in the sidebar or choose **Home → Use agents**.
 **Manage PCs** opens **Settings → Computers** for the registered Linux

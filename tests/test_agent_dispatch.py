@@ -97,10 +97,12 @@ class DispatchTests(test_release.Fixture):
 
     @contextmanager
     def coordinator(self, app, job, cancel):
-        def ask(prompt):
+        def ask(prompt, *, planning=False):
             self.prompts.append(prompt)
             if len(self.prompts) == 2:
-                self.during_synthesis = self.team.get(job)
+                self.during_synthesis = self.team.get(
+                    job, self.team.jobs.get(True) is self.team.running
+                )
             return dict(answer=self.local[len(self.prompts) - 1])
 
         yield ask
@@ -111,6 +113,77 @@ class DispatchTests(test_release.Fixture):
         fn, *args = self.team.app.executor.submit.call_args.args
         fn(*args)
         return self.team.get(job["id"], client)
+
+    def test_laptop_assigns_selected_roles_and_checks_untrusted_answers(self):
+        self.local = ["VV", "Checked on the laptop"]
+        self.replies["cedar"] = "Untrusted suggestion"
+        state = self.task("lead", ["cedar", "spruce"])
+        self.assertEqual(state["status"], "done")
+        self.assertEqual(state["answer"], self.local[1])
+        self.assertEqual(state["assignment_source"], "laptop")
+        self.assertEqual(state["assignments"], {"cedar": "Verification", "spruce": "Verification"})
+        self.assertTrue(state["results"][0]["planning"])
+        self.assertEqual(state["results"][-1]["agent"], "synthesis")
+        self.assertIn("Untrusted suggestion", self.prompts[1])
+        self.assertIn("Second answer", self.prompts[1])
+        self.assertIn("Synthetic task", self.prompts[1])
+        self.assertNotIn("Untrusted suggestion", self.prompts[0])
+        self.phone_ask.assert_not_called()
+        self.assertEqual(sorted(n for n, t in self.sent if t == "ask"), ["cedar", "spruce"])
+
+    def test_planner_cannot_inject_extra_instructions_or_approve_a_tool(self):
+        self.local = [PROPOSAL, "Safe answer"]
+        self.replies["cedar"] = PROPOSAL
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as call:
+            state = self.task("lead", tools=True)
+        self.assertEqual(state["assignment_source"], "capabilities")
+        self.assertNotIn("only-for-review", call.call_args.args[1])
+        self.assertNotIn("only-for-review", json.dumps(state["results"]))
+        self.assertNotIn("only-for-review", self.prompts[1])
+        self.assertEqual(state["requests"][0]["status"], "pending")
+        self.assertEqual(self.prompts[-1], "Synthetic task")
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs["limit"], 1024)
+
+    def test_lead_bound_to_original_registration_and_no_replay(self):
+        self.local = ["V", "Fallback"]
+        task = self.team.start("Synthetic task", "lead", ["cedar"], False)
+        fn, *args = self.team.app.executor.submit.call_args.args
+        path = self.registry.root / "cedar.key"
+        path.write_text("changed")
+        fn(*args)
+        result = self.team.get(task["id"])
+        self.assertEqual(result["answer"], "Fallback")
+        self.assertIn("no completed peer", result["stage"])
+        self.assertEqual(self.sent, [("cedar", "health")])
+        self.assertEqual(self.prompts[1], "Synthetic task")
+
+    def test_lead_cancellation_before_any_transmission(self):
+        @contextmanager
+        def cancel_plan(app, key, cancel):
+            def ask(task, *, planning):
+                self.assertTrue(planning)
+                cancel.set()
+                return dict(answer="V")
+
+            yield ask
+
+        with patch.object(agents, "coordinator", cancel_plan):
+            self.assertEqual(self.task("lead")["status"], "cancelled")
+        self.assertEqual(self.sent, [("cedar", "health")])
+
+    def test_lead_requires_a_peer_and_respects_scoped_permissions(self):
+        with self.assertRaises(ValueError):
+            self.task("lead", [])
+        with self.assertRaises(ValueError):
+            self.task("lead", ["cedar"], tools=True, client=True)
+        self.local = ["V", "Checked"]
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as call:
+            result = self.task("lead", client=True)
+        self.assertEqual(result["answer"], "Checked")
+        self.assertFalse(result["requests"])
+        self.assertEqual(call.call_args.kwargs["limit"], 448)
+        self.assertNotIn("spruce", str(self.sent))
 
     def test_browser_progress_shows_only_actual_stages_and_stays_out_of_client(self):
         state = self.task("review")
@@ -157,7 +230,7 @@ class DispatchTests(test_release.Fixture):
         # Fire the watchdog during peer inference, after the draft completed.
         with patch.object(agents.threading, "Timer") as timer:
 
-            def after_timeout(name, prompt, cancel):
+            def after_timeout(name, prompt, cancel, *, expected_revision):
                 timer.call_args.args[1]()
                 return {"answer": "Too late"}
 
@@ -173,7 +246,7 @@ class DispatchTests(test_release.Fixture):
         self.assertEqual(len(self.prompts), 1)
 
     def test_manual_stop_cannot_publish_a_late_worker_error(self):
-        def stopped(name, prompt, cancel):
+        def stopped(name, prompt, cancel, *, expected_revision):
             self.team.interrupt(self.team.running["id"])
             raise ValueError("Connection closed")
 
@@ -204,6 +277,28 @@ class DispatchTests(test_release.Fixture):
         self.assertEqual(results[0]["status"], "done")
         self.assertFalse(self.team.waiting)
         self.assertNotIn("_finished", results[0])
+
+    def test_wait_elides_only_unchanged_running_results_for_matching_job(self):
+        key = self.team.start("Example", "parallel", ["cedar"])["id"]
+        row = dict(agent="cedar", answer="Synthetic " * 4000)
+        self.team.running["results"].append(row)
+        self.team.waiting.add(False)
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.team.wait(key, True, known=1)
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.team.wait("wrong", known=1)
+        update = self.team.wait(key, known=1)
+        self.assertTrue(update["results_unchanged"])
+        self.assertNotIn("results", update)
+        self.assertEqual(self.team.wait(key)["results"], [row])
+        self.assertEqual(self.team.wait(key, known=2)["results"], [row])
+        self.team.running["results"].append(dict(agent="local", answer="Another"))
+        self.assertEqual(len(self.team.wait(key, known=1)["results"]), 2)
+        for status in ("done", "cancelled", "error"):
+            self.team.running["status"] = status
+            full = self.team.wait(key, known=2)
+            self.assertEqual(len(full["results"]), 2)
+            self.assertNotIn("results_unchanged", full)
 
     def test_rejected_submit_does_not_leave_team_permanently_busy(self):
         self.team.app.executor.submit.side_effect = RuntimeError("executor shutdown")

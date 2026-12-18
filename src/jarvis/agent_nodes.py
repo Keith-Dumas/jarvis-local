@@ -379,8 +379,10 @@ class Registry:
             snapshots = [pair for pair in snapshots if pair[0]["id"] in selected]
         return self._rows(snapshots)
 
-    def ask(self, name, prompt, cancel, limit=1024):
+    def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None):
         item, stamp = self._read(name, with_stamp=True)
+        if expected_revision is not None and revision(name, stamp) != expected_revision:
+            raise ValueError("Worker registration changed")
         if not self._rows([(item, stamp)])[0]["online"]:
             raise ValueError("Worker unavailable")
         if self._read(name, with_stamp=True) != (item, stamp) or item["expires"] <= time.time():

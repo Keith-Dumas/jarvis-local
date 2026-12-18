@@ -398,11 +398,8 @@ const inboxOrganizer = (() => {
     limitsDirty = false;
     notify('Background limits saved.');
   });
-  let polling = false;
-  setInterval(async () => {
-    if (polling || !panel.isConnected || !panel.getClientRects().length || document.hidden) return;
-    polling = true;
-    try { await refreshState(); } catch (error) { notify(error.message); } finally { polling = false; }
-  }, 4000);
+  pollVisible(4000, () => {
+    if (panel.isConnected && panel.checkVisibility()) return refreshState();
+  }, error => notify(error.message));
   return {panel, open};
 })();

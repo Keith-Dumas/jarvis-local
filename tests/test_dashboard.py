@@ -123,6 +123,13 @@ class DashboardTests(test_release.Fixture):
         )
         self.assertEqual(labels("K0123456789abcdef outside brackets"), set())
 
+    def test_unclosed_citation_runs_do_not_cross_lines(self):
+        from jarvis.citations import labels
+
+        incomplete = "[" * 12000 + "K0123456789abcdef"
+        text = incomplete + "\n] [[M0000000000000000]] [] " + incomplete
+        self.assertEqual(labels(text), {"M0000000000000000"})
+
     def test_snapshot_and_brief_never_run_models_imports_or_mutate_the_library(self):
         path = self.settings.inbox / "pending.txt"
         path.write_text("Cedar waiting for review")

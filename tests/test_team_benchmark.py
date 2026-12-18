@@ -299,6 +299,25 @@ class TeamBenchmark(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(rows[0]["status"], "cancelled")
 
+    def test_short_deadline_and_independent_participant_grades(self):
+        code, rows, _ = self.run_cli(
+            "--mode", "parallel", "--worker", WORKER, "--holdout", "--deadline", "60"
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(all(b["deadline_s"] == 60 for b in self.submissions))
+        self.assertTrue(all(row["deadline_s"] == 60 for row in rows))
+        self.assertTrue(all(not row["participants"]["worker"]["exact"] for row in rows))
+        results = [
+            dict(agent="local", answer="Planning", planning=True),
+            dict(agent=WORKER, answer=json.dumps(FIXTURE_ANSWERS[0])),
+            dict(agent="synthesis", answer=json.dumps(FIXTURE_ANSWERS[1])),
+        ]
+        stats = bench.participants({"results": results}, WORKER, bench.HOLDOUT[0])
+        self.assertNotIn("exact", stats["local"])
+        self.assertTrue(stats["worker"]["exact"])
+        self.assertFalse(stats["synthesis"]["exact"])
+        self.assertNotIn("answer", str(stats))
+
     def test_invalid_modes_or_implicit_workers_send_nothing(self):
         for opts in (
             [],
@@ -306,6 +325,8 @@ class TeamBenchmark(unittest.TestCase):
             ["--mode", "review"],
             ["--mode", PRIVATE],
             ["--worker", WORKER, "--timeout", "-1"],
+            ["--worker", WORKER, "--deadline", "9"],
+            ["--worker", WORKER, "--deadline", "1801"],
             ["--worker", WORKER, "--smoke", "--bundle"],
             ["--mode", "solo", "--holdout", "--smoke"],
             ["--mode", "solo-two-pass", "--holdout", "--bundle"],

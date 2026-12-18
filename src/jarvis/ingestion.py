@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import mimetypes
 import os
 import re
+import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +46,7 @@ TEXT_EXTENSIONS = {
     ".go",
     ".rs",
 }
+EMBEDDING_SPOOL_BYTES = 1024**2
 IGNORED_DIRECTORIES = {".git", ".venv", "venv", "node_modules", "__pycache__"}
 
 
@@ -174,9 +177,14 @@ class Ingester:
 
     def _ingest_file(self, file_path: Path, force: bool) -> IngestResult:
         with file_path.open("rb") as stream:
-            raw = stream.read(20 * 1024**2 + 1)
-        if len(raw) > 20 * 1024**2:
-            raise ValueError("Document exceeds 20 MiB")
+            # BufferedReader.read(limit) allocates the entire limit even for
+            # a tiny note. Size the read from the open handle and check for races.
+            size = os.fstat(stream.fileno()).st_size
+            if size > 20 * 1024**2:
+                raise ValueError("Document exceeds 20 MiB")
+            raw = stream.read(size)
+            if len(raw) != size or stream.read(1):
+                raise ValueError("Document size changed during import. Retry when stable.")
         digest = hashlib.sha256(raw).hexdigest()
         canonical_path = str(file_path.resolve())
         unchanged = self.database.document_hash(canonical_path) == digest
@@ -187,27 +195,48 @@ class Ingester:
         ):
             return IngestResult(canonical_path, 0, True, "unchanged")
         text, mime_type = _read_document(file_path, raw)
+        del raw
         chunks = chunk_text(text)
-        embedded = False
-        if chunks:
-            try:
-                vectors = []
-                for offset in range(0, len(chunks), 16):
-                    vectors.extend(
-                        self.ollama.embed(
-                            self.embed_model, [c["text"] for c in chunks[offset : offset + 16]]
+        del text
+        # Complete model requests before taking a SQLite write lock. Keep just
+        # one batch of vectors in Python and stage larger results privately.
+        with tempfile.SpooledTemporaryFile(
+            max_size=EMBEDDING_SPOOL_BYTES,
+            mode="w+",
+            encoding="ascii",
+            dir=self.database.path.parent,
+        ) as spool:
+            embedded = False
+            if chunks:
+                try:
+                    self._stage_embeddings(chunks, spool)
+                    spool.seek(0)
+                    embedded = True
+                except OllamaError:
+                    if unchanged:
+                        return IngestResult(
+                            canonical_path, 0, False, "unchanged; embedding unavailable"
                         )
-                    )
-                if len(vectors) != len(chunks):
-                    raise OllamaError("Unexpected embedding count")
-                for chunk, vector in zip(chunks, vectors, strict=True):
-                    chunk["embedding"] = vector
+            if embedded:
+                for chunk in chunks:
                     chunk["embedding_model"] = self.embed_model
-                embedded = True
-            except OllamaError:
-                if unchanged:
-                    return IngestResult(
-                        canonical_path, 0, False, "unchanged; embedding unavailable"
-                    )
-        self.database.replace_document(canonical_path, digest, mime_type, chunks)
+            self.database.replace_document(
+                canonical_path,
+                digest,
+                mime_type,
+                chunks,
+                encoded_embeddings=(line.rstrip("\n") for line in spool) if embedded else None,
+            )
         return IngestResult(canonical_path, len(chunks), embedded, "ingested")
+
+    def _stage_embeddings(self, chunks, spool):
+        encode = json.JSONEncoder(separators=(",", ":")).encode
+        for offset in range(0, len(chunks), 16):
+            texts = [chunk["text"] for chunk in chunks[offset : offset + 16]]
+            vectors = self.ollama.embed(self.embed_model, texts)
+            if len(vectors) != len(texts):
+                raise OllamaError("Unexpected embedding count")
+            for vector in vectors:
+                spool.write(encode(vector))
+                spool.write("\n")
+            del vectors

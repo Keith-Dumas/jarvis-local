@@ -72,6 +72,69 @@ class LibraryFastPathTests(LibraryFixture):
                 )
                 self.assertTrue(second["has_more"])
 
+    def test_memory_discovery_only_walks_selected_import_and_deduplicates_origins(self):
+        self.bulk()
+        target = f"{5000:064x}"
+        import_id = self.origin(9, target)
+        self.origin(9, target, member="also-here.txt")
+        self.origin(9, f"{4999:064x}")
+        with self.db.connect() as c:
+            c.execute("INSERT INTO import_identities VALUES ('github','Fixture','now')")
+            c.execute("UPDATE import_records SET role='assistant' WHERE id=?", (f"{4999:064x}",))
+        with self.bounded_queries():
+            for scope in ((None, None), ("github", "Fixture")):
+                rows = self.store._proposal_records(*scope, import_id)
+                self.assertEqual([row["id"] for row in rows], [target])
+            self.assertFalse(list(self.store._proposal_records(None, None, "c" * 64)))
+
+    def test_discovery_keeps_id_order_across_duplicate_origins_at_page_boundary(self):
+        self.bulk(502)
+        import_id = self.origin(9, f"{500:064x}", member="also-here.txt")
+        with self.db.connect() as c:
+            c.execute("INSERT INTO import_identities VALUES ('github','Fixture','now')")
+            c.execute(
+                "INSERT INTO record_origins SELECT ?,id,'main','row' FROM import_records",
+                (import_id,),
+            )
+        rows = self.store._proposal_records(None, None, import_id)
+        self.assertEqual([row["id"] for row in rows], [f"{i:064x}" for i in range(1, 503)])
+
+    def test_review_uses_one_lookup_for_multiple_keys_including_off_page_revisions(self):
+        self.proposals(125)
+        with self.db.connect() as c:
+            c.execute("UPDATE memory_proposals SET key='test.'||id")
+            c.execute("UPDATE memory_proposals SET status='rejected' WHERE id=?", (f"{1:064x}",))
+            c.executemany(
+                "INSERT INTO memory_proposal_revisions(proposal_id,key,value,created_at) "
+                "VALUES (?,?,?,'now')",
+                [
+                    (f"{i:064x}", f"test.{key:064x}", value)
+                    for i, key, value in (
+                        (101, 1, "One"),
+                        (102, 1, "Two"),
+                        (103, 2, "Different"),
+                        (104, 3, "Value 3"),
+                    )
+                ],
+            )
+        statements = []
+        connect = self.db.connect
+
+        @contextmanager
+        def traced():
+            with connect() as c:
+                c.set_trace_callback(statements.append)
+                yield c
+
+        with patch.object(self.db, "connect", side_effect=traced):
+            page = self.store.proposals_page(status="all", limit=100)
+        reads = [sql for sql in statements if "effective_memory_proposals" in sql]
+        self.assertLessEqual(len(reads), 2)
+        self.assertEqual(
+            [row["id"] for row in page["proposals"] if row["alternatives"]],
+            [f"{1:064x}", f"{2:064x}"],
+        )
+
     def test_common_term_falls_back_if_hidden_or_unmatched_rows_exhaust_prefix(self):
         expected = [self.record(1, extra_chunk=True), self.record(2)]
         self.record(3, metadata={"withdrawn": True})

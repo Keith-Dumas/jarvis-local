@@ -236,7 +236,7 @@ def metric(row, field):
     return None
 
 
-def participants(job, worker):
+def participants(job, worker, task=None):
     rows = job.get("results", [])
     if not isinstance(rows, list) or len(rows) > 3:
         raise client.ClientError("Invalid result count")
@@ -266,19 +266,25 @@ def participants(job, worker):
                 )
             },
         )
+        if task is not None and task.expected and not row.get("planning"):
+            grade = grade_fixture(task, row.get("answer"))
+            stats[role]["exact"] = bool(
+                not row.get("error") and grade["valid"] and grade["cases"] == grade["checks"]
+            )
     return stats
 
 
-def run_once(prompt, mode, worker, timeout):
+def run_once(prompt, mode, worker, timeout, *, deadline=None, task=None):
     """Return raw text only to the in-process grader or local second pass."""
     peers = [] if mode == "solo" else [worker]
     stats = {}
     server_s = None
     answer = ""
     try:
-        submitted = client.request(
-            "/run", dict(prompt=prompt, mode=mode, agents=peers, allow_tools=False)
-        )
+        body = dict(prompt=prompt, mode=mode, agents=peers, allow_tools=False)
+        if deadline is not None:
+            body["deadline_s"] = deadline
+        submitted = client.request("/run", body)
         job_id = submitted.get("id")
         if not isinstance(job_id, str) or not client.JOB_ID.fullmatch(job_id):
             raise client.ClientError("Invalid submission")
@@ -287,7 +293,7 @@ def run_once(prompt, mode, worker, timeout):
         if status not in ("timeout", "done", "cancelled", "error"):
             raise client.ClientError("Unknown status")
         server_s = metric(job, "elapsed_s")
-        stats = participants(job, worker if peers else None)
+        stats = participants(job, worker if peers else None, task)
         if status == "done":
             required = {"solo": {"local"}, "delegate": {"worker"}}.get(
                 mode, {"local", "worker", "synthesis"}
@@ -320,17 +326,19 @@ def revision_prompt(task, draft):
     return prefix + json.dumps(draft)
 
 
-def measure(task, mode, worker, timeout):
+def measure(task, mode, worker, timeout, *, deadline=None):
     """Measure request to terminal poll, including both jobs for the local revision."""
     begin = time.monotonic()
     first_mode = "solo" if mode == TWO_PASS else mode
-    status, server_s, stats, answer = run_once(task.prompt, first_mode, worker, timeout)
+    status, server_s, stats, answer = run_once(
+        task.prompt, first_mode, worker, timeout, deadline=deadline, task=task
+    )
     attempts = 1
     if mode == TWO_PASS and status == "done":
         draft = stats["local"]
         attempts += 1
         status, second_s, stats, answer = run_once(
-            revision_prompt(task, answer), "solo", None, timeout
+            revision_prompt(task, answer), "solo", None, timeout, deadline=deadline, task=task
         )
         stats["draft"] = draft
         server_s = None if server_s is None or second_s is None else round(server_s + second_s, 3)
@@ -341,6 +349,7 @@ def measure(task, mode, worker, timeout):
         mode=mode,
         status=status,
         api_attempts=attempts,
+        deadline_s=deadline if deadline is not None else 900,
         elapsed_s=round(elapsed, 3),
         server_elapsed_s=server_s,
         participants=stats,
@@ -386,11 +395,14 @@ def main(argv=None):
     parser.add_argument("--worker", help="Explicit worker ID for all non-solo modes.")
     parser.add_argument(
         "--mode",
-        choices=(*MODES, TWO_PASS),
+        choices=(*MODES, "lead", TWO_PASS),
         action="append",
-        help="Repeat to select modes. Default all four API modes. solo-two-pass runs two local jobs.",
+        help="Repeat to select modes. Default solo, delegate, parallel and review. Use lead for laptop orchestration. solo-two-pass runs two local jobs.",
     )
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
+    parser.add_argument(
+        "--deadline", type=int, help="Server budget per job, 10–1800 seconds. Default 900."
+    )
     parser.add_argument(
         "--timeout", type=int, default=900, help="Wait limit per job, 1–3600 seconds."
     )
@@ -406,6 +418,8 @@ def main(argv=None):
         args = parser.parse_args(argv)
         modes = args.mode or MODES
         if not 1 <= args.timeout <= 3600 or len(set(modes)) != len(modes):
+            raise ValueError
+        if args.deadline is not None and not 10 <= args.deadline <= 1800:
             raise ValueError
         if any(mode not in ("solo", TWO_PASS) for mode in modes):
             if not args.worker or args.worker == "synthesis":
@@ -428,7 +442,7 @@ def main(argv=None):
             # Interleave the same questions and rotate first mover across tasks.
             offset = i % len(modes)
             for mode in modes[offset:] + modes[:offset]:
-                row = measure(task, mode, args.worker, args.timeout)
+                row = measure(task, mode, args.worker, args.timeout, deadline=args.deadline)
                 rows[mode].append(row)
                 report(dict(repeat=1 + i // len(tasks), **row))
                 if row["status"] in ("client_error", "timeout", "cancelled", "invalid_result"):

@@ -439,7 +439,7 @@ function renderImportHistory(batches) {
   }
 }
 function resetRecordPage(){recordCursor='';recordNextCursor=null;recordCursors=[];recordOffset=0;}
-async function loadRecordProjects(){const request=++recordProjectsRequest;const items=await api('projects/list');if(request!==recordProjectsRequest)return;const previous=recordFilterFields.project_id.value;recordFilterFields.project_id.replaceChildren();const all=node('option','Whole library');all.value='';recordFilterFields.project_id.append(all);for(const project of items){const option=node('option',project.name+(project.status==='archived'?' · archived':''));option.value=project.id;recordFilterFields.project_id.append(option);}recordFilterFields.project_id.value=previous;}
+async function loadRecordProjects(projects=api('projects/list')){const request=++recordProjectsRequest;const items=await projects;if(request!==recordProjectsRequest)return;const previous=recordFilterFields.project_id.value;recordFilterFields.project_id.replaceChildren();const all=node('option','Whole library');all.value='';recordFilterFields.project_id.append(all);for(const project of items){const option=node('option',project.name+(project.status==='archived'?' · archived':''));option.value=project.id;recordFilterFields.project_id.append(option);}recordFilterFields.project_id.value=previous;}
 function recordParams(){
   const [platform='',kind='']=$('record-category').value.split('/');
   const params={q:$('record-query').value.trim(),platform,kind};for(const [key,input] of Object.entries(recordFilterFields))if(input.value.trim())params[key]=input.value.trim();return params;
@@ -554,7 +554,7 @@ async function refreshProposals(force=false){
     if(item.edited){if(item.method!=='model_discovery')card.append(node('p','Edited suggestion · original wording and quote retained.','muted'));card.append(proposalHistory(item));}
     if(item.status==='pending'){
       const edit=node('button','Edit suggestion','quiet proposal-edit-button');edit.onclick=()=>editProposal(item,card);card.append(edit);
-      for(const decision of ['reject','approve']){const button=node('button',decision==='reject'?'Reject':item.conflict?'Replace current memory':'Save memory',decision==='approve'?'primary':'quiet');button.dataset.reviewAction=decision;button.onclick=safely(async()=>{if(proposalReviewBusy())return;await api('import-review',{id:item.id,decision,review_token:item.review_token});await refreshProposals(true);await memories();notice('Memory proposal '+(decision==='approve'?'approved.':'rejected.'));});card.append(button);}
+      for(const decision of ['reject','approve']){const button=node('button',decision==='reject'?'Reject':item.conflict?'Replace current memory':'Save memory',decision==='approve'?'primary':'quiet');button.dataset.reviewAction=decision;button.onclick=safely(async()=>{if(proposalReviewBusy())return;await api('import-review',{id:item.id,decision,review_token:item.review_token});await refreshProposals(true);if(profileSection.checkVisibility())await memories();notice('Memory proposal '+(decision==='approve'?'approved.':'rejected.'));});card.append(button);}
     }
     $('import-proposals').append(card);
   }
@@ -572,4 +572,9 @@ proposalSearch.oninput=()=>{proposalRequest++;if(proposalReviewBusy()){proposalS
 $('record-close').onclick=()=>$('record-dialog').close();
 $('proposal-status').onchange=safely(async()=>{if(proposalReviewBusy()){$('proposal-status').value=proposalQueueStatus;proposalEditor.form.querySelector('.proposal-edit-result').textContent='Save or cancel your wording before changing the review queue.';return;}await refreshProposals(true);});
 $('proposal-form').onsubmit=async event=>{event.preventDefault();try{await api('import-propose',{key:$('proposal-key').value,value:$('proposal-value').value,record_id:selectedRecord,quote:$('proposal-quote').value});$('proposal-result').textContent='Added to the review queue. Close this record to review it.';await refreshProposals();}catch(error){$('proposal-result').textContent=error.message;}};
-setInterval(()=>{if(!state.token||$('shell').hidden||$('record-dialog').open)return;if($('imports').checkVisibility()&&!document.activeElement.closest('#imports form'))refreshImports().catch(error=>{$('import-status').textContent=error.message;});if($('import-proposals').checkVisibility()&&!proposalReviewBusy())refreshProposals().catch(error=>notice(error.message));},8000);
+pollVisible(8000,()=>{
+  if($('record-dialog').open)return;
+  if($('imports').checkVisibility()&&!document.activeElement.closest('#imports form'))
+    return refreshImports().catch(error=>{$('import-status').textContent=error.message;});
+  if($('import-proposals').checkVisibility()&&!proposalReviewBusy())return refreshProposals();
+},error=>notice(error.message));

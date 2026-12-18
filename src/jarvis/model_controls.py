@@ -75,13 +75,21 @@ def validate_token_budget(context_tokens, response_tokens, *, native=False):
     return {"context_tokens": context_tokens, "response_tokens": response_tokens}
 
 
-def read_token_budget(db, context_default, response_default, *, native=False):
+def _budget_values(db):
     with db.connect() as connection:
-        rows = connection.execute(
-            "SELECT name,value FROM app_settings WHERE name IN "
-            "('context_tokens','response_tokens','qwen4_context_tokens','qwen4_response_tokens')"
-        ).fetchall()
-    values = {row[0]: row[1] for row in rows}
+        return dict(
+            connection.execute(
+                "SELECT name,value FROM app_settings WHERE name IN "
+                "('context_tokens','response_tokens','qwen4_context_tokens','qwen4_response_tokens')"
+            )
+        )
+
+
+def read_token_budget(db, context_default, response_default, *, native=False):
+    return _resolve_budget(_budget_values(db), context_default, response_default, native=native)
+
+
+def _resolve_budget(values, context_default, response_default, *, native=False):
     if native and "qwen4_context_tokens" in values and "qwen4_response_tokens" in values:
         try:
             return validate_token_budget(
@@ -147,11 +155,12 @@ def native_default(agent, policy):
 
 
 def token_profiles(agent, policy):
-    shared = read_token_budget(
-        agent.database, agent.token_budget_defaults[0], agent.response_default
-    )
-    native = read_token_budget(
-        agent.database, shared["context_tokens"], shared["response_tokens"], native=True
+    # Both profiles must reflect the same saved state even if another tab
+    # changes the shared default during a status refresh.
+    values = _budget_values(agent.database)
+    shared = _resolve_budget(values, agent.token_budget_defaults[0], agent.response_default)
+    native = _resolve_budget(
+        values, shared["context_tokens"], shared["response_tokens"], native=True
     )
     return {
         "token_budget": shared,

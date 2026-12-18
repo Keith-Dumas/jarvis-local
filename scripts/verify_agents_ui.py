@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -63,8 +64,8 @@ def check_agent_icons(panel):
     """Only the fixed, locally defined interface icons may render as vectors."""
     expect(panel.locator("img")).to_have_count(0)
     assert panel.locator("svg").evaluate_all(
-        """icons => icons.every(icon => ['computers','agents','phone','up','pages',
-        'activity','clock','refresh'].some(key => [16,17,20].some(size =>
+        """icons => icons.every(icon => ['computers','agents','phone','up','pages','logo',
+        'activity','clock','refresh'].some(key => [16,17,19,20].some(size =>
         uiIcon(key,size).isEqualNode(icon))))"""
     )
 
@@ -586,6 +587,308 @@ def exercise_workflow(page, app, server):
     assert not errors, errors
 
 
+def exercise_live_window(page, app, server):
+    """Open, dock and follow up on one task without leaking a private draft."""
+    errors, actions = [], []
+    role = dict(agent="local", planning=True, answer="Implementation", elapsed_s=0.4)
+    remote = dict(REMOTE, label="Studio PC", model="Code model")
+    data = dict(agents=[LOCAL, remote], job=None, installed=True)
+    job = dict(
+        id="live1",
+        status="running",
+        stage="Selected agents working",
+        assignments={"helper": "Implementation"},
+        assignment_source="laptop",
+        participants=[dict(agent="local", phase="finished"), dict(agent="helper", phase="working")],
+        results=[role],
+        requests=[],
+    )
+
+    def route(r):
+        if r.request.method == "POST":
+            actions.append(r.request.post_data_json)
+            data["job"] = dict(job)
+            r.fulfill(json=dict(id=job["id"]))
+        elif "/job?" in r.request.url:
+            r.fulfill(json=job)
+        else:
+            r.fulfill(json=data)
+
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.set_default_timeout(6000)
+    page.route("**/api/agents**", route)
+    page.route("**/api/runtime", lambda r: r.fulfill(json=RUNTIME))
+    page.goto(server.origin + "/#token=" + app.token)
+    open_workspace(page, "chat")
+    page.locator("#prompt").fill("Never send this chat draft")
+    page.locator("#open-agents").click()
+    panel = page.locator("#agent-panel")
+    window = page.locator("#agent-window")
+    toggle = page.locator("#agent-window-toggle")
+    editor = panel.locator("#agent-prompt")
+    task = "Review pagination. Explain how to avoid duplicate rows."
+    editor.fill(task)
+    toggle.click()
+    expect(window).to_be_visible()
+    expect(editor).to_have_value(task)
+    expect(panel).to_have_count(1)
+    expect(panel.locator("#agent-status")).to_have_text("2 of 2 ready")
+    panel.locator("#agent-lead").click()
+    expect(panel.locator("#agent-mode")).to_have_value("lead")
+    pick = panel.locator('.agent-picks [data-device="helper"]')
+    pick.click()
+    expect(panel.locator("#agent-recipients")).to_have_text("Laptop + Studio PC")
+    assert actions == []
+    panel.get_by_role("button", name="Run task").click()
+    live = panel.locator(".agent-step").filter(has_text="Studio PC")
+    expect(live).to_have_attribute("data-phase", "working")
+    expect(live).to_contain_text("Implementation")
+    expect(panel.locator("#agent-status")).to_have_text("0 of 2 ready")
+    live.click()
+    expect(panel.locator('details[data-id="helper"][open]')).to_have_count(1)
+    assert actions == [dict(prompt=task, mode="lead", agents=["helper"], allow_tools=False)]
+    page.keyboard.press("Escape")
+    expect(window).not_to_be_visible()
+    expect(editor).to_have_value(task)
+    expect(panel.get_by_role("button", name="Cancel task")).to_be_visible()
+    toggle.click()
+    final = "Use an ordered pair for the cursor."
+    suggestion = "Try a compound cursor. " + UNSAFE
+    job.update(
+        status="done",
+        stage="Laptop reviewed the team’s work",
+        answer=final,
+        results=[
+            role,
+            dict(agent="helper", answer=suggestion, elapsed_s=1.7),
+            dict(agent="synthesis", answer=final, elapsed_s=2.3),
+        ],
+    )
+    data["job"] = dict(job)
+    page.locator("#refresh-agents").click()
+    expect(panel.locator(".agent-final")).to_have_text(final)
+    live.click()
+    opened = panel.locator("#agent-reports details[open]")
+    expect(opened).to_contain_text(suggestion)
+    check_agent_icons(panel)
+    for width in (360, 768, 1440):
+        page.set_viewport_size(dict(width=width, height=880))
+        assert window.evaluate("d=>d.scrollWidth<=d.clientWidth+2")
+        assert panel.evaluate("d=>d.scrollWidth<=d.clientWidth+2")
+    opened.get_by_role("button", name="Ask about this reply").click()
+    expect(panel.locator("#agent-mode")).to_have_value("solo")
+    assert suggestion in editor.input_value() and task in editor.input_value()
+    run = panel.get_by_role("button", name="Run task")
+    expect(run).to_be_disabled()
+    editor.press("Home")
+    page.keyboard.insert_text("Which cursor should I use?")
+    expect(run).to_be_enabled()
+    assert "Never send" not in editor.input_value()
+    expect(panel.locator("input[type=checkbox]").first).not_to_be_checked()
+    assert len(actions) == 1
+    toggle.click()
+    expect(window).not_to_be_visible()
+    expect(panel).to_be_visible()
+    assert suggestion in editor.input_value()
+    assert len(actions) == 1 and not errors, errors
+
+
+def exercise_diagnostics(page, app, server):
+    """The original timeout, evidence preview, legacy fallback and recovery with no real peers."""
+    errors, sent, inspections = [], [], []
+    remote = dict(REMOTE, label="Lab PC", model="Test code model")
+    phone = dict(PHONE, online=True, enabled=True)
+    info = dict(agents=[LOCAL, remote, phone], installed=True, job=None)
+    report = "JARVIS Local 2.2.0 is this local Python application.\n[agents.py:450] Overall deadline 60 s."
+    legacy = False
+    replies = [
+        dict(agent="local", answer="Local comment", elapsed_s=12.345),
+        dict(agent="helper", answer="Unverified 215 ms claim " + UNSAFE, elapsed_s=20.432),
+        dict(agent="iphone", answer="Phone comment", elapsed_s=32.127),
+    ]
+    job = dict(
+        id="timeout",
+        results=replies,
+        deadline_s=60,
+        elapsed_s=60.17,
+        stage="Time limit reached",
+        timeout_phase="synthesis",
+        status="cancelled",
+        answer="",
+        error="No task was replayed.",
+        requests=[],
+    )
+
+    def route(r):
+        path = r.request.url.split("/api/agents")[-1]
+        if path == "/inspection":
+            inspections.append(path)
+            if legacy:
+                r.fulfill(status=400, json=dict(error="Unknown route"))
+            else:
+                r.fulfill(json=dict(report=report))
+        elif r.request.method == "POST":
+            assert path == "/run"
+            sent.append(r.request.post_data_json)
+            info["job"] = dict(job)
+            r.fulfill(json=dict(id=job["id"]))
+        elif path.startswith("/job?"):
+            r.fulfill(json=job)
+        else:
+            r.fulfill(json=info)
+
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.set_default_timeout(5000)
+    page.route("**/api/agents**", route)
+    page.route("**/api/runtime", lambda r: r.fulfill(json=RUNTIME))
+    page.goto(server.origin + "/#token=" + app.token)
+    open_workspace(page, "chat")
+    page.locator("#prompt").fill("Never send my private draft")
+    page.locator("#open-agents").click()
+    p = page.locator("#agent-panel")
+    editor = p.locator("#agent-prompt")
+    mode = p.locator("#agent-mode")
+    limit = p.locator("#agent-deadline")
+    note = p.locator("#agent-deadline-note")
+    run = p.locator("button[type=submit]").first
+    expect(p.locator("#agent-status")).to_have_text("3 of 3 ready")
+    mode.select_option("parallel")
+    for peer in ["helper", "iphone"]:
+        p.locator(f'.agent-picks [data-device="{peer}"]').click()
+    limit.select_option("60")
+    expect(note).to_be_visible()
+    note.get_by_role("button", name="Use 5 minutes").click()
+    expect(limit).to_have_value("300")
+    expect(note).to_be_hidden()
+    limit.select_option("60")
+    editor.fill("Check JARVIS for errors in this sample job")
+    expect(run).to_have_text("Preview report")
+    editor.press("Control+Enter")
+    expect(editor).to_have_value(re.compile(r".*JARVIS Local evidence.*", re.S))
+    assert not sent and len(inspections) == 1
+    assert report in editor.input_value() and "Never send" not in editor.input_value()
+    expect(run).to_have_text("Run task")
+    expect(limit).to_have_value("60")
+    run.click()
+    expect(p.locator("#agent-resume")).to_be_visible()
+    expect(p.locator("#agent-reports")).to_contain_text("3 completed replies")
+    expect(p.locator("#agent-reports")).to_contain_text("the final laptop review")
+    expect(p.locator(".agent-step").filter(has_text="Laptop · Final")).to_contain_text("Timed out")
+    expect(p.locator("#agent-reports details")).to_have_count(3)
+    assert sent == [
+        dict(
+            prompt=editor.input_value(),
+            mode="parallel",
+            agents=["helper", "iphone"],
+            allow_tools=False,
+            deadline_s=60,
+        )
+    ]
+    p.locator("#agent-window-toggle").click()
+    page.set_viewport_size(dict(width=360, height=805))
+    expect(p.locator("#agent-resume")).to_be_visible()
+    assert p.evaluate("el=>el.scrollWidth <= el.clientWidth+2")
+    p.locator("#agent-resume").click()
+    expect(mode).to_have_value("solo")
+    expect(limit).to_have_value("300")
+    expect(p.locator("#agent-recipients")).to_have_text("Laptop only")
+    expect(p.locator("#agent-roster input:checked")).to_have_count(0)
+    text = editor.input_value()
+    assert all(row["answer"] in text for row in replies)
+    assert "Never send" not in text
+    assert len(sent) == 1
+    check_agent_icons(p)
+    editor.fill("")
+    legacy = True
+    p.locator("#agent-inspect").click()
+    expect(editor).to_have_value(re.compile(r".*Recorded|.*32\.1 s.*", re.S))
+    body = editor.input_value()
+    assert "60.2 s" in body and "Unverified 215 ms" not in body and "Lab PC" not in body
+    assert len(inspections) == 2 and len(sent) == 1
+    page.keyboard.press("Escape")
+    editor.fill("Review these lines.")
+    mode.select_option("parallel")
+    p.locator('.agent-picks [data-device="helper"]').click()
+    selector = p.locator("#agent-code-file")
+    for name, content in [
+        (".env", b"secret"),
+        ("photo.jpg", b"skip"),
+        ("binary.py", b"x\x00y"),
+        ("key.txt", b"password=syntheticSecret"),
+        ("large.txt", b"x" * 12001),
+    ]:
+        selector.set_input_files(dict(name=name, mimeType="text/plain", buffer=content))
+        expect(editor).to_be_enabled()
+        expect(editor).to_have_value("Review these lines.")
+        assert not editor.input_value().endswith(content.decode())
+    selector.set_input_files(
+        dict(name="sample.py", mimeType="text/plain", buffer=b"def first(items): return items[0]")
+    )
+    expect(editor).to_have_value(re.compile(r".*def first.*", re.S))
+    expect(mode).to_have_value("solo")
+    expect(p.locator("#agent-recipients")).to_have_text("Laptop only")
+    assert "sample.py" not in editor.input_value()
+    assert len(sent) == 1 and not errors, errors
+    page.set_viewport_size(dict(width=1280, height=800))
+
+
+def exercise_job_recovery(page, app, server):
+    """An immediate wait reply and a stale job must not create a busy retry loop."""
+    errors, sent, reads, retries = [], [], [], []
+    info = dict(agents=[LOCAL], can_wait=True, can_skip_results=True, installed=True, job=None)
+    job = dict(id="synthetic", status="running", stage="Checking", requests=[])
+    draft = "Keep this local task in the editor after a server restart."
+
+    def route(r):
+        path = r.request.url.split("/api/agents")[-1]
+        if r.request.method == "POST":
+            sent.append((path, r.request.post_data_json))
+            r.fulfill(json=dict(id=job["id"]))
+        elif path.startswith("/job?"):
+            reads.append((path, time.monotonic()))
+            if len(reads) == 1:
+                # Another tab owns the sole waiter, so this GET returns immediately.
+                r.fulfill(json=dict(job, results=[dict(agent="local", answer="Saved draft")]))
+            elif len(reads) == 2:
+                r.fulfill(json=dict(job, stage="Reviewing", results_unchanged=True))
+            else:
+                r.fulfill(status=400, json=dict(error="Unknown or superseded agent task"))
+        elif len(reads) >= 3:
+            retries.append(time.monotonic())
+            if len(retries) == 1:
+                r.fulfill(status=503, json=dict(error="Temporarily unavailable"))
+            else:
+                r.fulfill(json=info)
+        else:
+            r.fulfill(json=info)
+
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/api/agents**", route)
+    page.route("**/api/runtime", lambda r: r.fulfill(json=RUNTIME))
+    page.goto(server.origin + "/#token=" + app.token)
+    open_workspace(page, "chat")
+    page.locator("#open-agents").click()
+    panel = page.locator("#agent-panel")
+    editor = panel.locator("#agent-prompt")
+    editor.fill(draft)
+    run = panel.locator("button[type=submit]").first
+    run.click()
+    expect(panel.locator("#agent-stage")).to_contain_text("Reviewing")
+    expect(panel.locator("#agent-reports")).to_contain_text("Saved draft")
+    expect(panel).to_contain_text("No tasks were resent", timeout=14000)
+    expect(editor).to_have_value(draft)
+    expect(editor).to_be_enabled()
+    expect(run).to_be_visible()
+    expect(run).to_be_enabled()
+    assert len(sent) == 1 and sent[0][0] == "/run" and sent[0][1]["prompt"] == draft
+    assert len(reads) == 3 and all("&wait=1" in path for path, _ in reads), reads
+    assert "&known=" not in reads[0][0] and all("&known=1" in path for path, _ in reads[1:])
+    assert all(b[1] - a[1] >= 0.8 for a, b in zip(reads, reads[1:])), reads
+    assert len(retries) == 2 and retries[0] - reads[2][1] >= 1.4, retries
+    assert retries[1] - retries[0] >= 2.8, retries
+    assert not errors, errors
+
+
 def main():
     with (
         tempfile.TemporaryDirectory() as temp,
@@ -624,7 +927,13 @@ def main():
             with sync_playwright() as p:
                 browser = p.chromium.launch()
                 try:
-                    for check in (exercise, exercise_workflow):
+                    for check in (
+                        exercise,
+                        exercise_live_window,
+                        exercise_diagnostics,
+                        exercise_job_recovery,
+                        exercise_workflow,
+                    ):
                         page = browser.new_page()
                         check(page, app, server)
                         page.close()
@@ -637,7 +946,8 @@ def main():
             thread.join(2)
     print(
         "Verified synthetic agents in Chromium with real local approvals, denial, tool audit, "
-        "cancellation, offline fallback, registration rollback, privacy and mobile layout."
+        "cancellation, bounded job recovery, offline fallback, registration rollback, "
+        "privacy and mobile layout."
     )
 
 

@@ -1,4 +1,4 @@
-# Start using JARVIS Local 2.1
+# Start using JARVIS Local 2.2
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
@@ -27,7 +27,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.1.1`. The installer creates a private `.venv` and checks the
+Expect `2.2.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
@@ -180,6 +180,23 @@ and capabilities of each registered device. **Refresh** updates the roster.
 The app checks for changes while this page is visible and idle. Choose a
 ready device, use **Try an example**, read the recipient and select **Run task**.
 The task box is separate from chat. No other computer is required for normal chat.
+
+Choose **Open agent window** to see the task move between devices. Select
+a finished step to read its reply. **Dock window** returns to the same task.
+In **Laptop leads**, the laptop chooses a role for each selected device.
+In **Parallel answers**, the laptop and each device start independently.
+[Compare the results on synthetic tasks](AGENT_RESULTS.md).
+
+Choose **Check JARVIS** to prepare an editable report of the most recent
+task. The report includes timing and runtime facts. No model runs during
+the preview. **Add code** opens a small text file into your draft and
+resets the recipient to the laptop. Check for sensitive information yourself
+before including a worker. Each chosen device sees the submitted text.
+
+If a task times out, **Review on laptop** opens a new draft with excerpts
+of completed replies. Edit it and select **Run task** when ready. Reconnecting
+to the service never submits the task a second time. Restarting the service
+clears in-memory task results. Save any answers you need first.
 
 Open **Time limit → Stop waiting after** to choose 1, 2, 5, 15 or 30 minutes.
 The default is 15 minutes for the whole task. At the limit JARVIS requests

@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -17,6 +18,8 @@ from .streaming import Cancelled, MessageAccumulator, StreamError
 
 MODEL = "jarvis-qwen4:latest"
 ABLITERATED_MODEL = "jarvis-qwen4-abliterated:latest"
+REASONING_BUDGET = 320
+MIN_REASONING_REPLY = 2 * REASONING_BUDGET
 MIN_RAM_GIB = 20
 MAX_CONTEXT = 1048576
 STANDARD_CONTEXT = 32768
@@ -228,7 +231,7 @@ def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, a
         "--reasoning-format",
         "deepseek",
         "--reasoning-budget",
-        "320",
+        str(REASONING_BUDGET),
     ]
 
 
@@ -402,6 +405,22 @@ def _chat_messages(messages):
                     break
         result.append(item)
     return result
+
+
+# llama.cpp's compact tokenizer reply may contain a million token IDs. Check
+# the entire JSON envelope before counting separators. Possessive repetition
+# keeps the match stack bounded even on a long or truncated response.
+_TOKEN_IDS = re.compile(rb'\{"tokens":\[(?:0|[1-9][0-9]{0,9}+)(?:,(?:0|[1-9][0-9]{0,9}+))*+\]\}')
+
+
+def _token_count(raw):
+    if _TOKEN_IDS.fullmatch(raw):
+        return 1 + raw.count(b",")
+    # Preserve compatibility with extra metadata or a different JSON layout.
+    tokens = json.loads(raw)["tokens"]
+    if isinstance(tokens, list) and tokens and all(type(t) is int for t in tokens):
+        return len(tokens)
+    return None
 
 
 class ModelTurn:
@@ -581,7 +600,7 @@ class ModelTurn:
         except (OSError, http.client.HTTPException, ValueError, RecursionError):
             return False
 
-    def _prompt_tokens(self, request):
+    def _prompt_tokens(self, payload):
         # Ask the same local runner to render the actual template, including
         # tool schemas. No model generation or tool execution occurs here.
         def post(path, body):
@@ -589,23 +608,25 @@ class ModelTurn:
                 client.request(
                     "POST",
                     path,
-                    json.dumps(body, ensure_ascii=False).encode(),
+                    body,
                     {"Content-Type": "application/json"},
                 )
                 with client.getresponse() as response:
                     raw = response.read(12 * 2**20 + 1)
                     if response.status != 200 or len(raw) > 12 * 2**20:
                         raise ValueError("Tokenizer unavailable")
-                    return json.loads(raw)
+                    return raw
 
         try:
-            prompt = post("/apply-template", request)["prompt"]
+            prompt = json.loads(post("/apply-template", payload))["prompt"]
             if not isinstance(prompt, str):
                 return None
-            tokens = post(
-                "/tokenize", {"content": prompt, "parse_special": True, "add_special": True}
-            )["tokens"]
-            return len(tokens) if isinstance(tokens, list) and tokens else None
+            body = json.dumps(
+                {"content": prompt, "parse_special": True, "add_special": True},
+                ensure_ascii=False,
+            ).encode()
+            del prompt
+            return _token_count(post("/tokenize", body))
         except (
             OSError,
             http.client.HTTPException,
@@ -630,7 +651,7 @@ class ModelTurn:
             self.progress("loading", size)
         self.address = self.resources.enter_context(self._runner(deadline))
 
-    def _prepare_window(self, request, size, deadline):
+    def _prepare_window(self, request, size, deadline, *, payload=None):
         needed = request_window(self.context, self.response_tokens, size, len(request["messages"]))
         if self.context <= STANDARD_CONTEXT:
             self._grow(needed, deadline)
@@ -647,7 +668,9 @@ class ModelTurn:
         # before deciding to replace it at any size, including a tool return.
         self._grow(self.window or initial, deadline)
         if needed > self.window or size + self.response_tokens + 1024 >= self.context:
-            count = self._prompt_tokens(request)
+            if payload is None:
+                payload = json.dumps(request, ensure_ascii=False).encode()
+            count = self._prompt_tokens(payload)
             if count is not None:
                 required = count + self.response_tokens
                 if required > self.context:
@@ -677,7 +700,7 @@ class ModelTurn:
         }
         # Separate the bounded internal budget from the visible answer. Keep
         # ordinary chat, tool selection and short replies on the direct path.
-        if reason and not tools and self.response_tokens >= 640:
+        if reason and not tools and self.response_tokens >= MIN_REASONING_REPLY:
             request.pop("chat_template_kwargs")
             request["reasoning_effort"] = "low"
         # Independent agent work uses greedy decoding like the SSH worker.
@@ -706,7 +729,8 @@ class ModelTurn:
         deadline = time.monotonic() + timeout
         self.deadline = deadline
         try:
-            self._prepare_window(request, len(payload), deadline)
+            self._prepare_window(request, len(payload), deadline, payload=payload)
+            del request
             if self.progress:
                 self.progress("reading", self.window)
             with closing(UnixHTTP(self.address, max(0.001, deadline - time.monotonic()))) as client:
@@ -716,6 +740,8 @@ class ModelTurn:
                     payload,
                     {"Content-Type": "application/json"},
                 )
+                # Release the serialized chat before a potentially long decode.
+                del payload
                 with client.getresponse() as response:
                     if response.status != 200:
                         raise StreamError(

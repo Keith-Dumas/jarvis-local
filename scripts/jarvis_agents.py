@@ -30,12 +30,15 @@ def parse_args(argv):
     parser = Arguments(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("status", help="Show devices and the latest client job ID.")
+    commands.add_parser(
+        "inspect", help="Read a local report about the latest client task without sending it."
+    )
     run = commands.add_parser(
         "run", allow_abbrev=False, help="Submit one task from standard input."
     )
     run.add_argument(
         "--mode",
-        choices=("solo", "delegate", "parallel", "review"),
+        choices=("solo", "lead", "delegate", "parallel", "review"),
         default="solo",
         help="Default solo. Review also sends the laptop draft to selected agents.",
     )
@@ -75,7 +78,7 @@ def parse_args(argv):
             )
         ):
             raise ValueError(
-                "Solo takes no agents. Delegate takes one. Parallel and review take 1–4 distinct remote IDs."
+                "Solo takes no agents. Delegate takes one. Lead, parallel and review take 1–4 distinct remote IDs."
             )
     return args
 
@@ -139,6 +142,11 @@ def request(path, body=None, timeout=15):
 
 
 def execute(args):
+    if args.action == "inspect":
+        report = request("/inspection").get("report")
+        if not isinstance(report, str) or not 1 <= len(report) <= 3000:
+            raise ClientError("Invalid inspection report.")
+        return {"report": report}, 0
     if args.action == "status":
         data = request("")
         if not isinstance(data.get("agents"), list):
@@ -166,12 +174,15 @@ def execute(args):
 
     deadline = time.monotonic() + getattr(args, "timeout", 15)
     interval = 0.1
+    known = 0
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
             return {"id": args.id, "error": "Wait timed out. No cancellation was sent."}, 4
         wait = args.action == "wait" and left > 1.25
         path = "/job?id=" + args.id + ("&wait=1" if wait else "")
+        if wait and known:
+            path += "&known=" + str(known)
         job = request(path, timeout=min(15, left))
         if (
             job.get("id") != args.id
@@ -181,7 +192,12 @@ def execute(args):
             raise ClientError("Invalid job response.")
         if args.action == "job" or job["status"] != "running":
             return job, 3 if job["status"] in ("error", "cancelled") else 0
-        time.sleep(min(0.05 if wait else interval, max(0, deadline - time.monotonic())))
+        if job.get("can_skip_results") and isinstance(job.get("results"), list):
+            known = len(job["results"])
+        remaining = max(0, deadline - time.monotonic())
+        # A duplicate waiter gets an immediate snapshot. Avoid a 20 Hz loop.
+        delay = max(0.05, 1.05 - (left - remaining)) if wait else interval
+        time.sleep(min(delay, remaining))
         interval = min(1, interval * 1.4)
 
 

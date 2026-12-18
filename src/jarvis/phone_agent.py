@@ -174,7 +174,10 @@ def describe(app):
         if s is None or s.timer is None:
             return info
         info["label"] = "iPhone · HTTPS" if s.connection["transport"] == "wifi" else "iPhone · USB"
-        busy = app.phone_lock.locked()
+        # The health check uses the same connection lock as inference. An
+        # immediate Run after Refresh must be able to wait for that probe in
+        # ask(). A real scratchpad or agent request is still exclusive.
+        busy = app.phone_lock.locked() and s.probe_done.is_set()
         enabled = not s.stop.is_set()
         if enabled and s.probe_done.is_set() and not busy and monotonic() - s.checked >= _REFRESH:
             s.probe_done.clear()
@@ -213,11 +216,13 @@ def configure(app, enabled):
     return describe(app)
 
 
-def ask(app, prompt, cancel):
+def ask(app, prompt, cancel, *, expected_expiry=None):
     state = _state(app)
     with state.lock:
         s = state.current()
         if s is None or s.timer is None or s.stop.is_set():
+            raise ValueError(_JOIN)
+        if expected_expiry is not None and s.deadline.isoformat() != expected_expiry:
             raise ValueError(_JOIN)
         guard = _Guard(s, cancel)
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 12000:

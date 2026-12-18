@@ -211,8 +211,15 @@ const instagramPeople = (() => {
     else if (job.status === 'error') status.textContent = job.error + (job.files ? ' · ' + detail + ' saved to ' + job.directory : '');
     else status.textContent = '';
     clearTimeout(poll);
-    if (running) poll = setTimeout(() => refreshJob().catch(report), 1500);
+    if (running && !document.hidden && panel.checkVisibility())
+      poll = setTimeout(pollExport, 1500);
   }
+  function pollExport() {
+    clearTimeout(poll);
+    if (!document.hidden && panel.checkVisibility() && field('save-all').disabled)
+      void refreshJob().catch(report);
+  }
+  document.addEventListener('visibilitychange', pollExport);
   async function refreshJob() {
     showJob(await request('export'));
   }

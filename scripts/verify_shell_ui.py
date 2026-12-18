@@ -158,7 +158,7 @@ def main():
                                 ),
                             )
 
-                stage = "slow_boot_preserves_early_workspace_and_subview_choice"
+                stage = "lazy_profile_preserves_early_workspace_and_subview_choice"
                 headers = {"Authorization": "Bearer " + app.token}
                 status = page.request.get(server.origin + "/api/status", headers=headers).json()
                 snapshot = page.request.get(
@@ -178,18 +178,21 @@ def main():
                     status=200, content_type="application/json", body=json.dumps(status)
                 )
                 expect(page.locator("#shell")).to_be_visible()
+                expect(page.locator("#home-content .home-metrics")).to_be_visible()
+                assert not boot_memories
+                assert page.evaluate("()=>workspaceReady")
+                navigate("memory")
                 deadline = time.monotonic() + 5
                 while not boot_memories and time.monotonic() < deadline:
                     page.wait_for_timeout(10)
                 assert len(boot_memories) == 1
-                assert page.evaluate("()=>workspaceReady") is False
-                navigate("memory")
+                expect(page.locator("#memory-form button")).to_be_disabled()
                 page.locator("#memory-tab-accounts").click()
                 page.locator("#author-filter").fill("Unsubmitted early account filter")
                 boot_memories[0].fulfill(
                     status=200, content_type="application/json", body=json.dumps(snapshot)
                 )
-                page.wait_for_function("()=>workspaceReady")
+                page.wait_for_function("()=>!memoryLoading")
                 expect(page.locator("#view-label")).to_have_text("Memory")
                 expect(page.locator("#memory-tab-accounts")).to_have_attribute(
                     "aria-selected", "true"

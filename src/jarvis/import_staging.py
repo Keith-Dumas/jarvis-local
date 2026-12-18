@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import fields
+from operator import attrgetter
 from pathlib import Path
 
 from .importers.archives import members
@@ -12,6 +14,11 @@ from .importers.git_export import GitStager
 
 MAX_IMPORT_RECORDS = 2_000_000
 MAX_IMPORT_TEXT = 2 * 1024**3
+MAX_BATCH_BYTES = 4 * 1024**2
+
+# The JSONL spool lives only for this import. Use Record's constructor order
+# instead of copying nested metadata and repeating the field names on every row.
+_record_values = attrgetter(*(field.name for field in fields(Record)))
 
 
 def stage(original, filename, directory, progress, *, skip_images=False, private=()):
@@ -24,6 +31,7 @@ def stage(original, filename, directory, progress, *, skip_images=False, private
     warnings, errors = [], []
     count, text_bytes, entries = 0, 0, 0
     last_update = 0
+    encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
     with path.open("w", encoding="utf-8") as spool:
 
         def append(record, member):
@@ -32,7 +40,8 @@ def stage(original, filename, directory, progress, *, skip_images=False, private
             text_bytes += len(record.content.encode())
             if count > MAX_IMPORT_RECORDS or text_bytes > MAX_IMPORT_TEXT:
                 raise OverflowError("Export exceeds 2 million records or 2 GiB of normalized text")
-            spool.write(json.dumps([record.data(), member], ensure_ascii=False) + "\n")
+            spool.write(encode((_record_values(record), member)))
+            spool.write("\n")
             update(member)
 
         def update(member):
@@ -107,13 +116,22 @@ def stage(original, filename, directory, progress, *, skip_images=False, private
 
 
 def batches(path, size=1000):
+    """Bound both row count and encoded bytes, keeping large records indivisible."""
     batch = []
-    with path.open(encoding="utf-8") as stream:
+    used = 0
+    with path.open("rb") as stream:
         for line in stream:
-            record, member = json.loads(line)
-            batch.append((Record(**record), member))
-            if len(batch) >= size:
+            if batch and used + len(line) > MAX_BATCH_BYTES:
                 yield batch
                 batch = []
+                used = 0
+            used += len(line)
+            record, member = json.loads(line.decode("utf-8"))
+            batch.append((Record(*record), member))
+            del line, record
+            if len(batch) >= size or used >= MAX_BATCH_BYTES:
+                yield batch
+                batch = []
+                used = 0
         if batch:
             yield batch

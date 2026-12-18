@@ -93,34 +93,76 @@ ownerAliasForm.onsubmit=csafe(async event=>{event.preventDefault();if(!ownerAlia
 const profileHistory=node('div');profileHistory.id='memory-history';continuity.append(profileHistory);
 const refreshKnowledge=node('button','Refresh jobs, notes and profile','quiet');refreshKnowledge.onclick=csafe(refreshContinuity);continuity.append(refreshKnowledge);document.body.append(continuity);
 const openContinuity=node('button','Knowledge','quiet');openContinuity.id='open-knowledge';openContinuity.onclick=csafe(async()=>{continuity.showModal();await refreshContinuity(true);});document.querySelector('.header-actions').prepend(openContinuity);
-async function refreshContinuity(skipEditing=false){
+async function refreshContinuity(){
   if(!state.token)return;
+  // A combined response serves jobs, notes, accounts and history. Only
+  // request health for Jobs and paint the subview that requested the data.
+  const panel=[jobSection,summarySection,identityList,profileHistory].find(el=>el.checkVisibility());
+  if(!panel)return;
   const request=++continuityRequest;
-  let data,health;try{[data,health]=await Promise.all([api('continuity/state'),api('health')]);}catch(error){if(request!==continuityRequest)return;throw error;}if(request!==continuityRequest)return;
-  healthStatus.textContent=health.worker_running?'Background worker running.':'Background worker stopped. '+(health.worker_error||'Restart JARVIS to resume processing.');
-  if(health.verification?.status==='complete')healthStatus.textContent+=' Database, references and search index passed at '+health.verification.progress.checked_at;
-  if(health.worker_error)healthStatus.className='conflict';else healthStatus.className='muted';
-  for(const warning of health.warnings||[])healthStatus.textContent+=' '+warning;
-  pauseInbox.textContent=data.imports_paused?'Resume automatic inbox imports':'Pause automatic inbox imports';pauseInbox.onclick=csafe(async()=>{await api('continuity/imports',{paused:!data.imports_paused});await refreshContinuity();});
-  observedJobs=data.jobs;renderBackgroundJobs();
-  summaryList.replaceChildren();for(const note of data.summaries){const card=node('article',undefined,'card');card.append(node('h3',note.title+' · '+note.status),node('small',note.coverage.excerpts+' excerpts · '+note.model),node('pre',note.body));if(note.evidence_current===false)card.append(node('p','Evidence changed or was withdrawn. Draft a fresh note; this one is excluded from recall.','conflict'));const details=node('details');details.append(node('summary','Review source excerpts'));for(const source of note.sources){const evidence=node('div',undefined,'card');evidence.append(node('strong',source.source_id+' · '+source.title),node('pre',source.text));if(source.record_id)evidence.append(recordButton(source.record_id));details.append(evidence);}card.append(details);
-    for(const status of note.status==='saved'?['archived']:['saved']){const button=node('button',status==='saved'?'Save for future chats':'Archive','quiet');button.disabled=status==='saved'&&note.evidence_current===false;button.onclick=csafe(async()=>{await api('continuity/summary',{id:note.id,status});await refreshContinuity();});card.append(button);}summaryList.append(card);
-  }if(!data.summaries.length)summaryList.append(node('p','No continuity notes yet.','muted'));
-  renderApprovedMemory(data.profile.facts);
-  renderOwnerAliases(data.profile.owner_aliases);
-  identityList.replaceChildren();for(const identity of data.profile.identities){const card=node('div',undefined,'card');card.append(node('p',identity.platform+' · '+identity.author));const unlink=node('button','Unlink this account','quiet');unlink.onclick=csafe(async()=>{await api('continuity/unlink',{platform:identity.platform,author:identity.author});await refreshContinuity(true);await refreshAuthors();});card.append(unlink);identityList.append(card);}
-  if(!data.profile.identities.length)identityList.append(node('p','No linked imported accounts yet. Matching an account does not approve its statements.','muted'));
-  profileHistory.replaceChildren(node('h3','Recent approved-fact changes'),node('p','Up to 50 recent corrections, account unlinks or owner-name changes. Suggestion wording history stays beside each reviewed suggestion.','muted'));for(const entry of data.profile.history){const detail=JSON.parse(entry.detail);profileHistory.append(node('p',entry.created_at+' · '+(entry.action==='owner_aliases'?'Updated names: '+detail.after.join(', '):entry.action==='unlink'?'Unlinked '+detail.platform+' account '+detail.author:detail.key+': '+(detail.before?.value||'(empty)')+' → '+(detail.after||'(deleted)'))));}
-  if(!data.profile.history.length)profileHistory.append(node('p','No saved profile corrections yet.','muted'));
+  let data,health;
+  try {
+    [data,health]=await Promise.all([api('continuity/state'),panel===jobSection?api('health'):null]);
+  } catch(error) {
+    if(request===continuityRequest&&panel.checkVisibility())throw error;
+    return;
+  }
+  if(request!==continuityRequest||!panel.checkVisibility())return;
+  if(panel===jobSection){
+    healthStatus.textContent=health.worker_running?'Background worker running.':'Background worker stopped. '+(health.worker_error||'Restart JARVIS to resume processing.');
+    if(health.verification?.status==='complete')healthStatus.textContent+=' Database, references and search index passed at '+health.verification.progress.checked_at;
+    if(health.worker_error)healthStatus.className='conflict';else healthStatus.className='muted';
+    for(const warning of health.warnings||[])healthStatus.textContent+=' '+warning;
+    pauseInbox.textContent=data.imports_paused?'Resume automatic inbox imports':'Pause automatic inbox imports';pauseInbox.onclick=csafe(async()=>{await api('continuity/imports',{paused:!data.imports_paused});await refreshContinuity();});
+    observedJobs=data.jobs;renderBackgroundJobs();
+  }else if(panel===summarySection){
+    summaryList.replaceChildren();for(const note of data.summaries){const card=node('article',undefined,'card');card.append(node('h3',note.title+' · '+note.status),node('small',note.coverage.excerpts+' excerpts · '+note.model),node('pre',note.body));if(note.evidence_current===false)card.append(node('p','Evidence changed or was withdrawn. Draft a fresh note; this one is excluded from recall.','conflict'));const details=node('details');details.append(node('summary','Review source excerpts'));for(const source of note.sources){const evidence=node('div',undefined,'card');evidence.append(node('strong',source.source_id+' · '+source.title),node('pre',source.text));if(source.record_id)evidence.append(recordButton(source.record_id));details.append(evidence);}card.append(details);
+      for(const status of note.status==='saved'?['archived']:['saved']){const button=node('button',status==='saved'?'Save for future chats':'Archive','quiet');button.disabled=status==='saved'&&note.evidence_current===false;button.onclick=csafe(async()=>{await api('continuity/summary',{id:note.id,status});await refreshContinuity();});card.append(button);}summaryList.append(card);
+    }if(!data.summaries.length)summaryList.append(node('p','No continuity notes yet.','muted'));
+  }else if(panel===identityList){
+    renderOwnerAliases(data.profile.owner_aliases);
+    identityList.replaceChildren();for(const identity of data.profile.identities){const card=node('div',undefined,'card');card.append(node('p',identity.platform+' · '+identity.author));const unlink=node('button','Unlink this account','quiet');unlink.onclick=csafe(async()=>{await api('continuity/unlink',{platform:identity.platform,author:identity.author});await refreshContinuity(true);await refreshAuthors();});card.append(unlink);identityList.append(card);}
+    if(!data.profile.identities.length)identityList.append(node('p','No linked imported accounts yet. Matching an account does not approve its statements.','muted'));
+  }else{
+    profileHistory.replaceChildren(node('h3','Recent approved-fact changes'),node('p','Up to 50 recent corrections, account unlinks or owner-name changes. Suggestion wording history stays beside each reviewed suggestion.','muted'));for(const entry of data.profile.history){const detail=JSON.parse(entry.detail);profileHistory.append(node('p',entry.created_at+' · '+(entry.action==='owner_aliases'?'Updated names: '+detail.after.join(', '):entry.action==='unlink'?'Unlinked '+detail.platform+' account '+detail.author:detail.key+': '+(detail.before?.value||'(empty)')+' → '+(detail.after||'(deleted)'))));}
+    if(!data.profile.history.length)profileHistory.append(node('p','No saved profile corrections yet.','muted'));
+  }
+}
+// The optimistic token covers the saved row. Source withdrawal, conflicts
+// and age flags can change independently, so compare those fields too.
+const memoryRows=new WeakMap();
+function sameFact(card,fact){
+  const previous=memoryRows.get(card);
+  return previous?.review_token===fact.review_token &&
+    previous.older_than_year===fact.older_than_year &&
+    previous.conflicts.length===fact.conflicts.length &&
+    previous.evidence_current===fact.evidence_current &&
+    JSON.stringify(previous.evidence)===JSON.stringify(fact.evidence) &&
+    !card.querySelector('.removed-memory,.changed-memory');
 }
 function renderApprovedMemory(facts){
   // Reconcile each fact independently: a draft must not hide changes to other facts.
   const active=document.activeElement;const selection=active instanceof HTMLTextAreaElement?[active.selectionStart,active.selectionEnd]:null;
-  const retained=new Map(Array.from(profileList.children).filter(card=>card.dataset.memoryKey&&(card.querySelector('[data-dirty="true"]')||card.contains(active))).map(card=>[card.dataset.memoryKey,card]));
+  const prior=Array.from(profileList.children);
+  const retained=new Map(prior.filter(card=>card.dataset.memoryKey).map(card=>[card.dataset.memoryKey,card]));
   const cards=[];
   for(const fact of facts){
-    if(retained.has(fact.key)){const card=retained.get(fact.key);if(card.dataset.reviewToken!==fact.review_token&&!card.querySelector('.changed-memory'))card.prepend(node('p','This fact or its source changed elsewhere. Your wording is retained; cancel the correction to load the latest saved fact.','conflict changed-memory'));cards.push(card);retained.delete(fact.key);continue;}
+    const previous=retained.get(fact.key);
+    if(previous){
+      retained.delete(fact.key);
+      if(sameFact(previous,fact)){
+        cards.push(previous);
+        continue;
+      }
+      if(previous.contains(active)||previous.querySelector('[data-dirty="true"]')){
+        if(!previous.querySelector('.changed-memory,.removed-memory'))
+          previous.prepend(node('p','This fact or its source changed elsewhere. Your wording is retained. Cancel the correction to load the latest saved fact.','conflict changed-memory'));
+        cards.push(previous);
+        continue;
+      }
+    }
     const card=node('div',undefined,'card');card.dataset.memoryKey=fact.key;card.dataset.reviewToken=fact.review_token;card.append(node('h3',fact.key),node('p',fact.value),node('small','Recorded by '+fact.source));
+    memoryRows.set(card,fact);
     if(fact.older_than_year)card.append(node('p','Source or review is over a year old. Check whether it still applies.','conflict'));
     if(fact.conflicts.length){card.append(node('p',fact.conflicts.length+' different proposals await review.','conflict'));const review=node('button','Review conflicting suggestions','quiet');review.onclick=()=>selectMemorySection('review');card.append(review);}
     if(fact.evidence_current===false)card.append(node('p','Supporting source was withdrawn. Review and save a correction before this fact is used again.','conflict'));
@@ -128,8 +170,8 @@ function renderApprovedMemory(facts){
     const form=node('form');const input=node('textarea');input.value=fact.value;input.maxLength=4000;input.oninput=()=>{input.dataset.dirty='true';};input.setAttribute('aria-label','Correct '+fact.key);
     const save=node('button','Save correction','quiet');const cancel=node('button','Cancel correction','quiet');cancel.type='button';
     cancel.onclick=csafe(async()=>{input.dataset.dirty='false';input.value=fact.value;input.blur();cancel.blur();card.remove();await memories();});
-    form.append(input,save,cancel);form.onsubmit=csafe(async e=>{e.preventDefault();save.disabled=true;try{await api('continuity/profile',{key:fact.key,value:input.value,review_token:fact.review_token});input.dataset.dirty='false';input.blur();save.blur();await memories();await refreshContinuity(true);}finally{save.disabled=false;}});
-    const remove=node('button','Delete','quiet');remove.onclick=csafe(async()=>{if(input.dataset.dirty==='true')throw new Error('Save or cancel this correction before deleting the fact.');await api('continuity/profile',{key:fact.key,delete:true,review_token:fact.review_token});remove.blur();card.remove();await memories();await refreshContinuity(true);});card.append(form,remove);cards.push(card);
+    form.append(input,save,cancel);form.onsubmit=csafe(async e=>{e.preventDefault();save.disabled=true;try{await api('continuity/profile',{key:fact.key,value:input.value,review_token:fact.review_token});input.dataset.dirty='false';input.blur();save.blur();await memories();}finally{save.disabled=false;}});
+    const remove=node('button','Delete','quiet');remove.onclick=csafe(async()=>{if(input.dataset.dirty==='true')throw new Error('Save or cancel this correction before deleting the fact.');await api('continuity/profile',{key:fact.key,delete:true,review_token:fact.review_token});remove.blur();card.remove();await memories();});card.append(form,remove);cards.push(card);
   }
   for(const card of retained.values()){
     if(!card.querySelector('[data-dirty="true"]'))continue;
@@ -137,9 +179,16 @@ function renderApprovedMemory(facts){
     for(const button of card.querySelectorAll('button'))if(button.textContent!=='Cancel correction')button.disabled=true;
     cards.push(card);
   }
+  // An unchanged poll preserves input selection, focus and expanded controls.
+  if(cards.length&&cards.length===prior.length&&cards.every((card,i)=>card===prior[i]))return;
+  if(!cards.length&&prior.length===1&&!prior[0].dataset.memoryKey)return;
   profileList.replaceChildren(...cards);
   if(!cards.length)profileList.append(node('p','No durable memories yet. Review suggestions or add a fact above.','muted'));
   if(active?.isConnected&&profileList.contains(active)&&active.checkVisibility()){active.focus({preventScroll:true});if(selection)active.setSelectionRange(...selection);}
 }
 
-setInterval(()=>{if(state.token&&([jobSection,summarySection,profileSection,identityList,profileHistory].some(section=>section.checkVisibility())))refreshContinuity(true).catch(error=>{continuityNotice.textContent=error.message;});},8000);
+pollVisible(8000,()=>{
+  if(profileSection.checkVisibility()){
+    if(!memoryLoading)return memories();
+  }else return refreshContinuity();
+},error=>{continuityNotice.textContent=error.message;});

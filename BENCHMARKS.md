@@ -1,5 +1,8 @@
 # When is a second computer worth the wait?
 
+**New in 2.2** · [Compare four routes on 18 tasks and see the one-minute review experiment](AGENT_RESULTS.md).
+The historical 12-task baseline below contributes to that comparison.
+
 For quick questions, choose **Agents → Laptop only**. For a harder coding
 problem, select a trusted PC and try **Parallel answers**. Both devices see
 the submitted task, answer independently and the laptop produces a final

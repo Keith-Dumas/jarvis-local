@@ -33,11 +33,50 @@ class _GuardedReader:
         self.in_string = False
         self.string_bytes = 0
         self.trailing_slashes = 0
+        self.literal_tail = b""
 
     def read(self, size=-1):
         if size == 0:
             return b""
         data = self.stream.read(min(size if size > 0 else 65536, 65536))
+        if self.literal_tail:
+            # A long number can straddle multiple short reads. Only bytes up
+            # to the opening quote belong to the previous non-string segment.
+            head = data[:128].partition(b'"')[0]
+            if _NON_STRING_TOKEN.search(self.literal_tail + head):
+                raise ValueError("JSON number or literal exceeds the token limit")
+        if not self._simple_block(data):
+            self._scan(data)
+        self.literal_tail = (
+            b"" if self.in_string else (self.literal_tail + data[-128:])[-128:].rpartition(b'"')[2]
+        )
+        return data
+
+    def _simple_block(self, data):
+        # With no escaped quotes the alternating split runs are exact.
+        # Check the entire block against the remaining string allowance and
+        # use the full scanner if any outside run could hold a long number.
+        if (
+            self.trailing_slashes
+            or self.string_bytes + len(data) > MAX_TOKEN_BYTES
+            or b'\\"' in data
+            or data.count(b'"') > 8192
+        ):
+            return False
+        runs = data.split(b'"')
+        if max(map(len, runs[int(self.in_string) :: 2]), default=0) > 128:
+            return False
+        if len(runs) % 2 == 0:
+            self.in_string = not self.in_string
+        if self.in_string:
+            tail = runs[-1]
+            self.string_bytes = len(tail) + (self.string_bytes if len(runs) == 1 else 0)
+            self.trailing_slashes = len(tail) - len(tail.rstrip(b"\\"))
+        else:
+            self.string_bytes = 0
+        return True
+
+    def _scan(self, data):
         offset = 0
         while offset < len(data):
             quote = data.find(b'"', offset)
@@ -65,7 +104,6 @@ class _GuardedReader:
                     self.string_bytes = 0
                     self.trailing_slashes = 0
             offset = end + 1
-        return data
 
 
 def _events(stream):
@@ -239,8 +277,9 @@ def iter_json_records(stream, name):
     elif "messages" in flags and (
         "participants" in metadata or "thread_path" in metadata or "sender_name" in flags
     ):
-        for index, row in enumerate(_items(iter(_events(stream)), "messages.item")):
-            yield from meta_messages({**metadata, "messages": [row]}, name, start_index=index)
+        # Resolve the thread and decode the title once for the entire stream.
+        rows = _items(iter(_events(stream)), "messages.item")
+        yield from meta_messages({**metadata, "messages": rows}, name)
     elif root is not None:
         yield from chatgpt(root, name) if "mapping" in flags else generic_json(root, name)
     elif "mapping" in flags:

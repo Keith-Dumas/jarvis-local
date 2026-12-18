@@ -5,7 +5,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from .database import utc_now
-from .evidence import current_record
+from .evidence import current_metadata
 from .identity import OwnerIdentityService, exclude_account
 
 
@@ -22,36 +22,50 @@ class ProfileService:
     def snapshot(self):
         with self.db.connect() as c:
             facts = []
-            for row in c.execute("SELECT * FROM memories ORDER BY key LIMIT 1000"):
+            # Quote and record ID are immutable. Edits change only the proposed
+            # key/value. Join by primary key and stream metadata one record at a time.
+            cutoff = datetime.now(UTC) - timedelta(days=365)
+            for row in c.execute("""
+                SELECT m.*,p.quote,r.id AS record_id,r.author,r.platform,r.occurred_at,r.metadata
+                FROM memories m
+                LEFT JOIN memory_proposals p
+                  ON p.id=CASE WHEN substr(m.source,1,16)='approved_import:'
+                               THEN substr(m.source,17) END
+                LEFT JOIN import_records r ON r.id=p.record_id
+                ORDER BY m.key LIMIT 1000
+            """):
                 item = dict(row)
-                item["review_token"] = token(row)
-                item["evidence"] = None
-                if item["source"].startswith("approved_import:"):
-                    evidence = c.execute(
-                        "SELECT p.quote,p.record_id,r.author,r.platform,r.occurred_at FROM effective_memory_proposals p JOIN import_records r ON r.id=p.record_id WHERE p.id=?",
-                        (item["source"].split(":", 1)[1],),
-                    ).fetchone()
-                    if evidence:
-                        item["evidence"] = dict(evidence)
-                item["conflicts"] = [
-                    dict(r)
-                    for r in c.execute(
-                        "SELECT id,value,record_id,quote FROM effective_memory_proposals WHERE key=? AND value!=? AND status='pending' LIMIT 10",
-                        (row["key"], row["value"]),
-                    )
-                ]
-                item["evidence_current"] = not item["evidence"] or current_record(
-                    c, item["evidence"]["record_id"]
-                )
+                metadata = item.pop("metadata")
+                evidence = {
+                    name: item.pop(name)
+                    for name in ("quote", "record_id", "author", "platform", "occurred_at")
+                }
+                item["review_token"] = token(item)
+                item["evidence"] = evidence if evidence["record_id"] is not None else None
+                item["conflicts"] = []
+                item["evidence_current"] = not item["evidence"] or current_metadata(metadata)
                 stamp = (item["evidence"] or {}).get("occurred_at") or item["updated_at"]
                 try:
                     parsed = datetime.fromisoformat(stamp)
                     if parsed.tzinfo is None:
                         parsed = parsed.replace(tzinfo=UTC)
-                    item["older_than_year"] = parsed < datetime.now(UTC) - timedelta(days=365)
+                    item["older_than_year"] = parsed < cutoff
                 except (ValueError, TypeError):
                     item["older_than_year"] = False
                 facts.append(item)
+            # Walk the pending index once, using the latest revision of each
+            # proposal. Preserve the original per-key limit and creation order.
+            if facts:
+                by_key = {fact["key"]: fact for fact in facts}
+                for row in c.execute("""
+                    SELECT key,id,value,record_id,quote FROM effective_memory_proposals
+                    WHERE status='pending' ORDER BY created_at
+                """):
+                    fact = by_key.get(row["key"])
+                    if fact and len(fact["conflicts"]) < 10 and row["value"] != fact["value"]:
+                        fact["conflicts"].append(
+                            {name: row[name] for name in ("id", "value", "record_id", "quote")}
+                        )
             identities = [
                 dict(r)
                 for r in c.execute("SELECT * FROM import_identities ORDER BY platform,author")

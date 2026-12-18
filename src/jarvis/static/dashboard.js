@@ -412,20 +412,33 @@ function answerSnapshotKey(source){
  return JSON.stringify(displayed,(_key,value)=>value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
 }
 function answerEvidence(turn,answer){
- const sources=new Map();const directSnapshots=new Map();const seenSnapshots=new Map();
+ const sources=new Map(), variants=new Map(), seenSnapshots=new Map();
  for(const source of turn.sources||[]){
-  if(typeof source?.source_id!=='string'||!/^[KMRP][0-9a-f]{16,64}$/.test(source.source_id))continue;
-  const previous=sources.get(source.source_id);
-  if(!previous||(previous.available_via==='saved_summary'&&source.available_via!=='saved_summary'))sources.set(source.source_id,source);
-  if(source.available_via!=='saved_summary'){
-   if(!directSnapshots.has(source.source_id)){directSnapshots.set(source.source_id,[]);seenSnapshots.set(source.source_id,new Set());}
-   const key=answerSnapshotKey(source);const seen=seenSnapshots.get(source.source_id);
-   if(!seen.has(key)){seen.add(key);directSnapshots.get(source.source_id).push(source);}
+  const id=source?.source_id;
+  if(typeof id!=='string'||!/^[KMRP][0-9a-f]{16,64}$/.test(id))continue;
+  const previous=sources.get(id);
+  if(!previous||previous.available_via==='saved_summary'&&source.available_via!=='saved_summary'){
+    sources.set(id,source);
+    continue;
+  }
+  // Most ids occur once. Only serialize potentially large excerpts if
+  // two direct copies must be compared to distinguish saved variants.
+  if(source.available_via==='saved_summary')continue;
+  if(!seenSnapshots.has(id))seenSnapshots.set(id,new Set([answerSnapshotKey(previous)]));
+  const seen=seenSnapshots.get(id), key=answerSnapshotKey(source);
+  if(seen.has(key))continue;
+  seen.add(key);
+  if(!variants.has(id))variants.set(id,[]);
+  variants.get(id).push(source);
+ }
+ const referenced=new Set(answerSourceLabels(answer)), cited=new Set();
+ // Consume unfinished brackets through the line end once, including in
+ // partial answers. Retrying each '[' can freeze a long transcript.
+ if(referenced.size){
+  for(const [,text,end] of answer.matchAll(/\[([^\]\n]*)(\]|\n|$)/g)){
+   if(end===']')for(const label of answerSourceLabels(text))cited.add(label);
   }
  }
- const variants=new Map([...directSnapshots].filter(([_id,snapshots])=>snapshots.length>1).map(([id,snapshots])=>[id,snapshots.slice(1)]));
- const cited=new Set(Array.from(answer.matchAll(/\[([^\]\n]+)\]/g)).flatMap(match=>answerSourceLabels(match[1])));
- const referenced=new Set(answerSourceLabels(answer));
  const bare=new Set([...referenced].filter(label=>!cited.has(label)));
  const unknown=[...referenced].filter(label=>!sources.has(label));
  const knownCited=[...sources.keys()].filter(label=>cited.has(label));

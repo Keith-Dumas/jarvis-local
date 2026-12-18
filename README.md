@@ -1,12 +1,22 @@
-# JARVIS Local 2.1.1
+# JARVIS Local 2.2.0
 
 JARVIS is a single-user assistant for Linux. Search your own archives,
 check answers against the original records, and keep reviewed memories
 available across conversations and local models.
 
-[Watch the 34-second walkthrough](docs/tour.webm) · [Install on Linux](GETTING_STARTED.md) · [Import your first archive](EXPORT_GUIDE.md) · [Architecture](docs/architecture.svg)
+[Two-agent results](AGENT_RESULTS.md) · [Watch the 34-second walkthrough](docs/tour.webm) · [Install on Linux](GETTING_STARTED.md) · [Import your first archive](EXPORT_GUIDE.md) · [Architecture](docs/architecture.svg)
 
 ![Fictional hiking project on the JARVIS home screen](docs/home.png)
+
+## Does adding a second computer help?
+
+On 18 synthetic tasks, **Parallel answers** passed **17/18**, compared with
+**12/18** for the laptop alone. The extra checks took time. The parallel
+route averaged 22.6 seconds per task and the laptop alone averaged 6.5.
+The two-device setup also used more model calls, so the test cannot say
+how much of the gain came from the second computer.
+
+[See all four routes, the architecture diagram and the one-minute experiment](AGENT_RESULTS.md)
 
 ## Start here
 
@@ -29,6 +39,10 @@ python3 install.py
 
 The final command runs a fictional import. Your own archives and model
 weights are unnecessary for this check.
+
+Upgrading from a previous release? Back up your library, stop the old
+server when idle and install in a new directory. Keep the previous
+installation until you have verified the new one.
 
 ## Use your own data
 
@@ -57,16 +71,25 @@ with every optional device disconnected.
 
 ![Data flow from archive to local search, reviewed memory, optional training and separate agent tasks](docs/architecture.png)
 
-## What changed in 2.1
+## What changed in 2.2
 
-- Questions about your own messages filter by confirmed sender and platform.
-  If those filters yield nothing, JARVIS can report missing evidence.
-- The Agents screen has a time limit. Late answers are discarded. The local
-  coordinator has a small reasoning budget for independent tasks.
-- Learning searches more conversations and flags adapters that regress on
-  evaluation. Review the exact examples before training.
-- A fresh-install helper, a fictional walkthrough and an offline release
-  checker make it easier to reproduce the setup without a personal library.
+- **Open agent window** shows each step, the devices receiving the task
+  and the individual replies. Try **Laptop leads** to assign a focus to
+  each selected worker, or **Parallel answers** for independent drafts.
+- **Check JARVIS** prepares a diagnostic preview. **Add code** puts a
+  small source file into a local draft. Review the text and recipients
+  before sharing anything with another device.
+- **Review on laptop** can reuse completed replies after a timeout.
+  Short tasks reserve time for the final check. Connection recovery
+  keeps the draft without resubmitting it.
+- Opening an older chat preserves earlier pages. The memory review
+  screen checks for conflicts across pages in one query. Agent updates
+  skip replies the browser already holds.
+
+![Laptop reviewing a worker’s SQL suggestion in the expanded Agents window](docs/agents.png)
+
+*Fictional trail-log example. The devices, answers and timings in this
+screenshot are simulated.*
 
 ## Find your way around
 
@@ -79,12 +102,6 @@ with every optional device disconnected.
 | Send a separate task to one or more devices | **Agents** |
 | Verify, enable or pause a registered PC | **Settings → Computers** |
 | Authorize a phone for one hour | **Settings → iPhone** |
-
-## Does adding a second computer help?
-
-On 12 small, strictly graded tasks, the laptop answered 9 correctly by
-itself. Two computers with local synthesis got 11 right and took 3.3 times
-as long. [See the measurements, limitations and commands](BENCHMARKS.md).
 
 ## Optional features
 

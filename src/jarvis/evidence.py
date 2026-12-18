@@ -9,7 +9,11 @@ def current_record(connection, record_id):
     ).fetchone()
     if row is None:
         return False
-    metadata = json.loads(row[0])
+    return current_metadata(row[0])
+
+
+def current_metadata(raw):
+    metadata = json.loads(raw)
     return not metadata.get("withdrawn", False) and metadata.get("active_branch", True) is not False
 
 

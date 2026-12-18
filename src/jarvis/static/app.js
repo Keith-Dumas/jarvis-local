@@ -135,11 +135,11 @@ function renderPower(info){
 }
 async function refreshModelPower(){
   clearTimeout(powerTimer);
-  if(!state.token||document.hidden||state.busy||powerChanging)return;
+  if(!state.token||document.hidden||$('shell').dataset.view!=='chat'||state.busy||powerChanging)return;
   const request=++powerRequest;
   try{
     const info=await api('model-state');
-    if(request===powerRequest&&!state.busy)renderPower(info);
+    if(request===powerRequest&&!state.busy&&$('shell').dataset.view==='chat')renderPower(info);
   }catch(_){
     if(request!==powerRequest)return;
     modelPower.hidden=true;
@@ -196,6 +196,24 @@ async function api(path, body) {
   const result = await response.json();
   if(!response.ok) throw new Error(result.error || 'Request failed');
   return result;
+}
+// Polls never wake a background tab. Restart the interval on return and
+// recheck the visible panel immediately, without interrupting user actions.
+function pollVisible(period, refresh, onError) {
+  let timer, pending=false;
+  async function tick() {
+    if(pending||document.hidden||!state.token||$('shell').hidden)return;
+    pending=true;
+    try { await refresh(); }
+    catch(error) { onError(error); }
+    finally { pending=false; }
+  }
+  function schedule() {
+    clearInterval(timer);
+    if(!document.hidden)timer=setInterval(tick,period);
+  }
+  schedule();
+  document.addEventListener('visibilitychange',()=>{schedule();void tick();});
 }
 function safely(fn) { return async event => { try { await fn(event); } catch(error) { notice(error.message); } }; }
 function scrollDown() { $('messages').scrollTop = $('messages').scrollHeight; }
@@ -312,10 +330,39 @@ async function conversations({append=false}={}) {
     conversationListStatus.textContent=(query?'Matching titles and your messages. ':'')+'Newest created chats first.';
   } catch(error){if(request===conversationListRequest)throw error;} finally {if(request===conversationListRequest){conversationMore.disabled=false;conversationList.setAttribute('aria-busy','false');}}
 }
+// Opening a chat or a blank draft doesn't change history. Preserve pages,
+// scroll position and search results. Home can open chat before its first list.
+function syncConversationSelection() {
+  if(!conversationList.childElementCount){
+    if(conversationList.getAttribute('aria-busy')!=='true')
+      conversations().catch(error=>notice(error.message));
+    return;
+  }
+  const selected=conversationList.querySelector('.selected');
+  const current=Number.isSafeInteger(state.conversation)
+    ? conversationList.querySelector('[data-conversation="'+state.conversation+'"]') : null;
+  if(selected!==current){
+    selected?.classList.remove('selected');
+    current?.classList.add('selected');
+  }
+  if(current&&current.title!==$('title').textContent)
+    current.title=current.textContent=$('title').textContent;
+}
 conversationSearchForm.onsubmit=safely(async event=>{event.preventDefault();conversationSearch=conversationQuery.value.trim();await conversations();});
 conversationMore.onclick=safely(()=>conversations({append:true}));
+// The transcript already owns the source data. Build the source cards only
+// when the inspector is open, and always discard the previous turn's cards.
+let pendingTurnSources=null;
 function showSources(items) {
-  $('turn-sources').replaceChildren(); const seen=new Set();
+  $('turn-sources').replaceChildren();
+  pendingTurnSources=items;
+  if($('evidence').checkVisibility())renderTurnSources();
+}
+function renderTurnSources() {
+  if(!pendingTurnSources)return;
+  const seen=new Set();
+  const items=pendingTurnSources;
+  pendingTurnSources=null;
   for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} $('turn-sources').append(card); }
 }
 function showTranscriptPage(data) {
@@ -327,12 +374,12 @@ function showTranscriptPage(data) {
 }
 async function openConversation(id) {
   if(state.busy) { notice('Stop the current turn before switching conversations.'); return; }
-  if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});
+  if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});
   const request=++conversationRequest;state.transcriptLoading=true;olderLoading=false;$('send').disabled=true;if(state.transcript)updateOlderControl();
   try {
   const data=await api('conversations/'+id+'?limit=80');if(request!==conversationRequest)return;
   showTranscriptPage(data);
-  $('sidebar').classList.remove('open');await conversations();if(request===conversationRequest)scrollDown();
+  $('sidebar').classList.remove('open');syncConversationSelection();scrollDown();
   } catch(error){if(request===conversationRequest)throw error;} finally {if(request===conversationRequest){state.transcriptLoading=false;$('send').disabled=state.busy;if(state.transcript)updateOlderControl();}}
 }
 function renderTranscriptMessages(data,target=$('messages')) {
@@ -411,18 +458,37 @@ async function loadOlderMessages(){
   } catch(error){if(request===conversationRequest&&id===state.conversation)throw error;} finally {if(request===conversationRequest&&id===state.conversation&&olderLoading){olderLoading=false;updateOlderControl();}}
 }
 function showProjectScope(){document.querySelector('.topbar .subtitle').textContent=state.project?'Project: '+state.project.name+' · Project evidence + shared personal memory':'';}
-function newConversation(project=null) { if(state.busy)return; ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; conversations().catch(e=>notice(e.message)); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+function newConversation(project=null) { if(state.busy)return; ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; syncConversationSelection(); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+let libraryRequest=0;
 async function library() {
-  const items=await api('sources'); $('documents').replaceChildren();
+  const request=++libraryRequest;
+  const items=await api('sources');
+  if(request!==libraryRequest)return;
+  $('documents').replaceChildren();
   for(const source of items) { const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop()),node('small',source.platform || source.path),node('small',source.chunks+' text chunks · '+source.ingested_at)); if(source.record_id){const button=node('button','Open record','quiet');button.onclick=safely(()=>openRecord(source.record_id));card.append(button);}$('documents').append(card); }
   if(items.length===50)$('documents').prepend(node('p','Showing 50 sources. Search above or browse the full library in Imports.','muted'));
   if(!items.length) $('documents').append(node('p','No documents indexed yet. Add files through the Imports tab.','muted'));
 }
-let memorySnapshot={}, memoryEdit=null, newMemoryToken=null;
+// Load the actual editor only on demand. Keep review tokens paired with
+// the facts on screen, even when an older poll finishes after a save.
+let memorySnapshot=new Map(), newMemoryToken=null, memoryRequest=0, memoryLoading=false;
+const saveMemory=$('memory-form').querySelector('button');
+saveMemory.disabled=true;
 async function memories() {
-  const snapshot=await api('memory-snapshot');const items=snapshot.facts;newMemoryToken=snapshot.new_memory_token;memorySnapshot=Object.fromEntries(items.map(m=>[m.key,m.review_token]));if(typeof renderApprovedMemory==='function'){renderApprovedMemory(items);return;} $('memories').replaceChildren();
-  for(const m of items) { const card=node('div',undefined,'card'); card.append(node('h3',m.key),node('p',m.value),node('small','Recorded by '+m.source)); const edit=node('button','Edit','quiet'); edit.onclick=()=>{memoryEdit={key:m.key,token:m.review_token};$('memory-key').value=m.key;$('memory-value').value=m.value;$('memory-value').focus();}; const del=node('button','Delete','quiet'); del.onclick=safely(async()=>{await api('memory',{key:m.key,delete:true,review_token:m.review_token});await memories();}); if(m.evidence_current===false)card.append(node('p','Source withdrawn: review this fact before it is used again.','conflict'));card.append(edit,del); $('memories').append(card); }
-  if(!items.length)$('memories').append(node('p','No durable memories yet.','muted'));
+  const request=++memoryRequest;
+  memoryLoading=true;
+  try {
+    const snapshot=await api('memory-snapshot');
+    if(request!==memoryRequest)return;
+    newMemoryToken=snapshot.new_memory_token;
+    memorySnapshot=new Map(snapshot.facts.map(m=>[m.key,m.review_token]));
+    renderApprovedMemory(snapshot.facts);
+    saveMemory.disabled=false;
+  } catch(error) {
+    if(request===memoryRequest)throw error;
+  } finally {
+    if(request===memoryRequest)memoryLoading=false;
+  }
 }
 async function audit() {
   const items=await api('audit'); $('audit').replaceChildren();
@@ -556,17 +622,25 @@ async function send(event) {
         submitted.closest('.message')?.remove();
       }
       if (!output.textContent) output.closest('.message')?.remove();
-      // The independent side panels can refresh alongside the persisted turn.
-      // A panel failure must not prevent rating or inspecting a saved response.
+      // The visible chat list updates alongside the persisted turn. Memory
+      // editors refresh on entry and never block the next prompt.
       const after=state.transcript?.id===state.conversation?state.transcript.messages.at(-1)?.id:null;
       const delta=Number.isSafeInteger(after)?'&after='+after:'';
-      const [chats, facts, saved] = await Promise.allSettled([
-        conversations(), memories(), state.conversation ? api('conversations/'+state.conversation+'?limit=80'+delta) : null
+      // The list is ordered by creation. Appending to a listed chat can't
+      // move it or remove an existing search match. Reuse the saved title.
+      const listed=state.transcript?.id===state.conversation &&
+        conversationList.getAttribute('aria-busy')==='false' &&
+        conversationList.querySelector('.selected')?.dataset.conversation===String(state.conversation);
+      const [chats, saved] = await Promise.allSettled([
+        listed ? null : conversations(),
+        state.conversation ? api('conversations/'+state.conversation+'?limit=80'+delta) : null
       ]);
       if (saved.status === 'rejected') throw saved.reason;
-      if (saved.value) mergeSavedTurn(saved.value, startedTurn, submitted, output);
+      if (saved.value) {
+        mergeSavedTurn(saved.value, startedTurn, submitted, output);
+        if(listed)syncConversationSelection();
+      }
       if (chats.status === 'rejected') throw chats.reason;
-      if (facts.status === 'rejected') throw facts.reason;
     } finally {display.scroll();display.close();setBusy(false);$('prompt').focus();}
   }
 }
@@ -575,11 +649,10 @@ async function boot() {
   try { const status=await api('status');sessionStorage.setItem('jarvis-token',state.token);$('login').hidden=true;$('shell').hidden=false;$('version').textContent='v'+status.version;$('workspace').textContent=status.workspace;
     state.displayName=status.display_name;state.inbox=status.inbox;
     applyChatStatus(status);
-    const panels=await Promise.allSettled([conversations(),library(),memories()]);
+    // Home has its own compact summary. Fetch full editors and lists on entry.
     const warnings=[];
     if(status.ollama_error)warnings.push(status.ollama_error);
     if(status.policy==='read-only')warnings.push('Read-only tools are enabled. Writes, commands, and model memory updates are blocked.');
-    panels.forEach((result,i)=>{if(result.status==='rejected')warnings.push(['Chat history','Sources','Memory'][i]+' could not load. '+result.reason.message);});
     window.dispatchEvent(new Event('jarvis-ready'));
     if(warnings.length)notice(warnings.join(' '));
     await openLinkedRecord();
@@ -616,7 +689,7 @@ $('stop').onclick=safely(async()=>{
   else await api('cancel',{id:state.job});
 });
 $('allow').onclick=safely(()=>decide(true));$('deny').onclick=safely(()=>decide(false));
-$('memory-form').onsubmit=safely(async e=>{e.preventDefault();await api('memory',{key:$('memory-key').value,value:$('memory-value').value,review_token:memoryEdit?.key===$('memory-key').value.trim()?memoryEdit.token:memorySnapshot[$('memory-key').value.trim()]||newMemoryToken});$('memory-form').reset();memoryEdit=null;await memories();notice('Memory saved.');});
+$('memory-form').onsubmit=safely(async e=>{e.preventDefault();await api('memory',{key:$('memory-key').value,value:$('memory-value').value,review_token:memorySnapshot.get($('memory-key').value.trim())||newMemoryToken});$('memory-form').reset();await memories();notice('Memory saved.');});
 $('refresh-audit').onclick=safely(audit);
 for(const button of document.querySelectorAll('[data-tab]'))button.onclick=safely(async()=>{for(const other of document.querySelectorAll('[data-tab]')){const selected=other===button;other.classList.toggle('active',selected);other.setAttribute('aria-selected',String(selected));$(other.dataset.tab).hidden=!selected;}if(button.dataset.tab==='activity')await audit();});
 $('rename').onclick=()=>{if(!state.conversation)return;$('rename-title').value=$('title').textContent;$('rename-dialog').showModal();};

@@ -120,6 +120,8 @@ def bounded_records(records):
 def meta_text(value):
     if not isinstance(value, str):
         return ""
+    if value.isascii():
+        return value
     # Some Meta JSON exports encode UTF-8 bytes as Latin-1 escapes.
     try:
         decoded = value.encode("latin-1").decode("utf-8")
@@ -208,7 +210,9 @@ def meta_messages(data, name, *, start_index=0):
         author = meta_text(message["sender_name"])
         attachments = []
         for kind in ("photos", "videos", "audio_files", "files", "gifs", "sticker"):
-            values = message.get(kind, [])
+            values = message.get(kind)
+            if values is None:
+                continue
             if isinstance(values, dict):
                 values = [values]
             if isinstance(values, list):

@@ -91,6 +91,8 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(raw.startswith(b"POST /v1/chat/completions "))
         body = json.loads(raw.split(b"\r\n\r\n")[1])
         self.assertNotIn("tools", body)
+        self.assertIn("JARVIS Local", body["messages"][0]["content"])
+        self.assertIn("Never invent", body["messages"][0]["content"])
         self.assertIn("Review cedar.", json.dumps(body))
         self.assertNotIn(CONFIG["key"], json.dumps(body))
         self.assertNotIn(self.app.token.encode(), raw)
@@ -188,6 +190,19 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(session.connection["key"])
         with self.assertRaises(ValueError):
             phone_agent.configure(self.app, True)
+
+    def test_pending_health_probe_does_not_make_a_ready_phone_busy(self):
+        session = self.join()
+        with self.app.phone_lock:
+            self.assertTrue(phone_agent.describe(self.app)["busy"])
+            session.probe_done.clear()
+            try:
+                status = phone_agent.describe(self.app)
+                self.assertFalse(status["busy"])
+                self.assertTrue(status["online"])
+            finally:
+                session.probe_done.set()
+            self.assertTrue(phone_agent.describe(self.app)["busy"])
 
     def test_expiry_and_health(self):
         session = self.join()

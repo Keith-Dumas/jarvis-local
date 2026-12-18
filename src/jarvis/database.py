@@ -8,7 +8,7 @@ import sqlite3
 import stat
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -489,8 +489,22 @@ class Database:
         path: str,
         sha256: str,
         mime_type: str,
-        chunks: Sequence[dict[str, Any]],
+        chunks: Iterable[dict[str, Any]],
+        *,
+        encoded_embeddings: Iterable[str] | None = None,
     ) -> int:
+        # A staged embedding stream is consumed inside the same transaction.
+        # Strict pairing makes a missing or extra vector roll back the replacement.
+        if encoded_embeddings is None:
+            rows = (
+                (
+                    chunk,
+                    json.dumps(chunk["embedding"]) if chunk.get("embedding") is not None else None,
+                )
+                for chunk in chunks
+            )
+        else:
+            rows = zip(chunks, encoded_embeddings, strict=True)
         now = utc_now()
         with self.connect() as connection:
             existing = connection.execute(
@@ -518,20 +532,18 @@ class Database:
                     embedding, embedding_model
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                [
+                (
                     (
                         document_id,
                         chunk["ordinal"],
                         chunk["start_line"],
                         chunk["end_line"],
                         chunk["text"],
-                        json.dumps(chunk.get("embedding"))
-                        if chunk.get("embedding") is not None
-                        else None,
+                        embedding,
                         chunk.get("embedding_model"),
                     )
-                    for chunk in chunks
-                ],
+                    for chunk, embedding in rows
+                ),
             )
         return document_id
 

@@ -68,6 +68,7 @@ class ClientTests(unittest.TestCase):
         for mode, workers in (
             ("solo", []),
             ("parallel", ["helper", "iphone"]),
+            ("lead", ["helper"]),
             ("review", ["helper"]),
         ):
             args = ["run"]
@@ -105,6 +106,24 @@ class ClientTests(unittest.TestCase):
         ):
             self.assertEqual(invoke(self, "wait", JOB)["status"], "done")
             self.assertEqual(call.call_count, 2)
+
+    def test_wait_reuses_completed_row_count_and_limits_rapid_polls(self):
+        row = {"agent": "helper", "answer": "Example"}
+        base = dict(id=JOB, status="running", can_skip_results=True)
+        replies = [
+            dict(base, results=[row]),
+            dict(base, results_unchanged=True),
+            dict(base, status="done", results=[row]),
+        ]
+        with (
+            patch.object(cli, "request", side_effect=replies) as call,
+            patch.object(cli.time, "sleep") as pause,
+        ):
+            self.assertEqual(invoke(self, "wait", JOB)["results"], [row])
+        self.assertNotIn("known", call.call_args_list[0].args[0])
+        for poll in call.call_args_list[1:]:
+            self.assertTrue(poll.args[0].endswith("&wait=1&known=1"))
+        self.assertTrue(all(item.args[0] > 0.5 for item in pause.call_args_list))
 
     def test_mismatched_job_and_pending_tool_data_are_not_returned(self):
         for reply in [
@@ -197,6 +216,25 @@ class LocalApiTests(test_release.Fixture):
             self, "run", "--mode", "delegate", "--agent", "helper", text="Test this snippet."
         )["id"]
 
+    def test_inspection_is_read_only_and_scoped(self):
+        self.assertIn("No task history", invoke(self, "inspect")["report"])
+        job = self.submit()
+        invoke(self, "wait", job)
+        self.worker.reset_mock()
+        data = invoke(self, "inspect")
+        self.assertEqual(set(data), {"report"})
+        self.assertIn("Latest task done", data["report"])
+        self.assertNotIn("Check the empty input", data["report"])
+        self.assertNotIn(job, data["report"])
+        code, raw, _ = self.request("/api/agents/inspection")
+        browser = json.loads(raw)
+        self.assertEqual(code, 200)
+        self.assertIn("No task history", browser["report"])
+        self.assertNotIn("Latest task done", browser["report"])
+        self.assertEqual(self.request("/api/agents/inspection?version=0")[0], 400)
+        self.assertEqual(self.request("/api/agents/inspection", {})[0], 400)
+        self.worker.assert_not_called()
+
     def test_submit_lookup_wait_scope_and_superseded_job(self):
         self.assertIsNone(invoke(self, "status")["job"])
         key = self.submit()
@@ -223,7 +261,21 @@ class LocalApiTests(test_release.Fixture):
         path = "/api/agents/job?id=" + key
         self.assertEqual(self.request(path + "&wait=1")[0], 400)
         self.assertEqual(self.request(path + "&wait=1", headers=headers)[0], 200)
-        for extra in ("&wait=0", "&wait=1&wait=1", "&wait=", "&wat=1", "&id=other"):
+        self.assertEqual(self.request(path + "&wait=1&known=1", headers=headers)[0], 200)
+        self.assertEqual(self.request(path + "&wait=1&known=1")[0], 400)
+        for extra in (
+            "&wait=0",
+            "&wait=1&wait=1",
+            "&wait=",
+            "&wat=1",
+            "&id=other",
+            "&known=1",
+            "&wait=1&known=",
+            "&wait=1&known=7",
+            "&wait=1&known=01",
+            "&wait=1&known=1&known=2",
+            "&wait=1&known=-1",
+        ):
             self.assertEqual(self.request(path + extra, headers=headers)[0], 400)
 
     def test_cancel_running_job(self):

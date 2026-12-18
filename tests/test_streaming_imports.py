@@ -4,10 +4,12 @@ import io
 import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from jarvis.import_staging import batches, stage
 from jarvis.importers.formats import parse_member
-from jarvis.importers.streaming import iter_json_records
+from jarvis.importers.streaming import _GuardedReader, iter_json_records
 
 
 class BoundedRead(io.BytesIO):
@@ -86,6 +88,29 @@ class StreamingImportTests(unittest.TestCase):
                 self.assertEqual([r.data() for r in records], [r.data() for r in expected])
                 self.assertEqual([r.id for r in records], [r.id for r in expected])
 
+    def test_spool_preserves_metadata_identity_and_bounds_large_batches(self):
+        messages = [
+            {"sender_name": "A", "content": "short"},
+            {"sender_name": "B", "content": "first", "photos": [{"uri": "fixture"}]},
+            {"sender_name": "A", "content": "text 🌟" * 900},
+            {"sender_name": "A", "content": "last"},
+        ]
+        data = {"messages": messages, "title": "Fixture", "thread_path": "inbox/test"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "instagram.json"
+            source.write_text(json.dumps(data))
+            spool, report = stage(source, source.name, root, lambda _: None)
+            self.assertEqual(report["records"], 4)
+            with patch("jarvis.import_staging.MAX_BATCH_BYTES", 1024):
+                groups = list(batches(spool))
+            self.assertEqual([len(group) for group in groups], [2, 1, 1])
+            self.assertEqual([len(group) for group in batches(spool, size=3)], [3, 1])
+            actual = [entry for group in groups for entry in group]
+            expected = self.stream(data, source.name)
+            self.assertEqual(actual, [(r, source.name) for r in expected])
+            self.assertEqual([r.id for r, _ in actual], [r.id for r in expected])
+
     def test_branches_and_authorship_remain_attributed(self):
         records = self.stream([conversation()])
         self.assertEqual([r.role for r in records], ["user", "assistant", "assistant"])
@@ -154,6 +179,25 @@ class StreamingImportTests(unittest.TestCase):
         # BOM sniffing requires three bytes, while later parser reads may be very short.
         source = BoundedRead(raw, chunk_size=3)
         self.assertEqual(len(list(iter_json_records(source, "values.json"))), len(values))
+
+    def test_string_and_numeric_limits_across_read_boundaries(self):
+        encoded = json.dumps('start\\"middle🌟end', ensure_ascii=False).encode()
+        for length in (1, 3, 7, 16, 128, 65536):
+            for raw, limit, fails in [
+                (b"[" + b"7" * 128 + b"]", 64, False),
+                (b"[" + b"7" * 129 + b"]", 64, True),
+                (b'["' + b"7" * 129 + b'"]', 129, False),
+                (encoded, len(encoded) - 2, False),
+                (encoded, len(encoded) - 3, True),
+            ]:
+                reader = _GuardedReader(BoundedRead(raw, chunk_size=length))
+                with self.subTest(length=length, limit=limit, raw=raw):
+                    with patch("jarvis.importers.streaming.MAX_TOKEN_BYTES", limit):
+                        if fails:
+                            with self.assertRaisesRegex(ValueError, "token limit|per-value"):
+                                list(iter(reader.read, b""))
+                        else:
+                            self.assertEqual(b"".join(iter(reader.read, b"")), raw)
 
     def test_tokens_depth_and_records_are_bounded(self):
         with patch("jarvis.importers.streaming.MAX_TOKEN_BYTES", 32):

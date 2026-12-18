@@ -48,6 +48,7 @@ PATTERNS = (
     ("preferences.editor", r"(?:my preferred editor is|i use (?:the )?editor) ([^\n.!?]{2,100})"),
     ("profile.timezone", r"my time ?zone is ([^\n.!?]{2,100})"),
 )
+STATEMENTS = tuple((key, re.compile(pattern + r"[.!]?", re.I)) for key, pattern in PATTERNS)
 
 
 class ImportStore:
@@ -406,22 +407,31 @@ class ImportStore:
 
     def _proposal_records(self, platform, author, import_id):
         args = []
+        source = "import_records r"
+        cursor = "r.id"
+        group = ""
         where = OWNER_AUTHOR_SQL
+        if import_id:
+            # Walk the import's (import_id, record_id, member, locator) index,
+            # not every existing record in the library. Multiple origins can
+            # point to the same record, including at a page boundary.
+            source = "record_origins o CROSS JOIN import_records r ON r.id=o.record_id"
+            cursor = "o.record_id"
+            group = " GROUP BY o.record_id"
+            where = "o.import_id=? AND " + where
+            args.append(import_id)
         if platform:
             where += " AND r.platform=? AND r.author=?"
             args.extend([platform, author])
-        if import_id:
-            where += " AND EXISTS(SELECT 1 FROM record_origins o WHERE o.record_id=r.id AND o.import_id=?)"
-            args.append(import_id)
+        query = (
+            "SELECT r.id,r.content,r.metadata,r.platform,r.role "
+            f"FROM {source} WHERE {where} AND {cursor}>?"
+            f"{group} ORDER BY {cursor} LIMIT 500"
+        )
         after = ""
         while True:
             with self.db.connect() as c:
-                rows = c.execute(
-                    "SELECT r.* FROM import_records r WHERE "
-                    + where
-                    + " AND r.id>? ORDER BY r.id LIMIT 500",
-                    (*args, after),
-                ).fetchall()
+                rows = c.execute(query, (*args, after)).fetchall()
             if not rows:
                 return
             for row in rows:
@@ -445,8 +455,8 @@ class ImportStore:
                     continue
                 if len(clean) > 1000 or clean.startswith((">", '"', "'", "```")):
                     continue
-                for key, pattern in PATTERNS:
-                    match = re.fullmatch(pattern + r"[.!]?", clean, flags=re.I)
+                for key, pattern in STATEMENTS:
+                    match = pattern.fullmatch(clean)
                     if match:
                         count += self.propose(
                             key, match[1].strip(), row["id"], clean, "explicit_statement"
@@ -517,7 +527,7 @@ class ImportStore:
                     (status,) if status != "all" else (),
                 )
             ]
-        return self._serialize_proposals(rows)
+        return self._serialize_proposals(rows, self._proposal_alternatives(rows))
 
     def proposals_page(self, status="pending", query="", limit=50, cursor=None):
         """Bounded review queue, without changing any evidence or approval state."""
@@ -562,17 +572,11 @@ class ImportStore:
             ]
             has_more = len(rows) > limit
             rows = rows[:limit]
-            alternatives = {}
-            if status in {"pending", "all"}:
-                # Only two distinct effective values establish an alternative. Keep
-                # this evidence visible even when its other wording is on another page.
-                for key in {row["key"] for row in rows}:
-                    values = connection.execute(
-                        "SELECT DISTINCT value FROM effective_memory_proposals "
-                        "WHERE status='pending' AND key=? LIMIT 2",
-                        (key,),
-                    ).fetchall()
-                    alternatives[key] = len(values) > 1
+            alternatives = (
+                self._proposal_alternatives(rows, connection)
+                if status in {"pending", "all"}
+                else set()
+            )
         next_cursor = None
         if has_more:
             last = rows[-1]
@@ -608,32 +612,56 @@ class ImportStore:
             ).fetchone()
             if row is None:
                 raise ValueError("Proposal not found")
-            alternatives = {}
-            if row["status"] == "pending":
-                values = connection.execute(
-                    "SELECT DISTINCT value FROM effective_memory_proposals "
-                    "WHERE status='pending' AND key=? LIMIT 2",
-                    (row["key"],),
-                ).fetchall()
-                alternatives[row["key"]] = len(values) > 1
+            alternatives = (
+                self._proposal_alternatives([row], connection)
+                if row["status"] == "pending"
+                else set()
+            )
             return self._serialize_proposals([dict(row)], alternatives)[0]
 
-    @classmethod
-    def _serialize_proposals(cls, rows, alternatives=None):
+    @staticmethod
+    def _proposal_alternatives(rows, connection=None):
+        """Find keys with different pending wordings, including off-page edits."""
         by_key = {}
         for row in rows:
-            row["edited"] = bool(row["edited"])
             if row["status"] == "pending":
                 by_key.setdefault(row["key"], set()).add(row["value"])
+        known = {key for key, values in by_key.items() if len(values) > 1}
+        if connection is None:
+            return known  # Legacy list only compares the returned proposals.
+        keys = {row["key"] for row in rows} - known
+        if len(keys) == 1:
+            # Stop at the first alternative for a single key or an open editor.
+            key = keys.pop()
+            values = connection.execute(
+                "SELECT DISTINCT value FROM effective_memory_proposals "
+                "WHERE status='pending' AND key=? LIMIT 2",
+                (key,),
+            ).fetchall()
+            if len(values) > 1:
+                known.add(key)
+        elif keys:
+            # Effective keys can be edited, so scanning the view per key is costly.
+            marks = ",".join("?" for _ in keys)
+            known.update(
+                row["key"]
+                for row in connection.execute(
+                    "SELECT key FROM effective_memory_proposals "
+                    f"WHERE status='pending' AND key IN ({marks}) "
+                    "GROUP BY key HAVING min(value) <> max(value)",
+                    tuple(keys),
+                )
+            )
+        return known
+
+    @classmethod
+    def _serialize_proposals(cls, rows, alternatives):
         for row in rows:
+            row["edited"] = bool(row["edited"])
             row["conflict"] = (
                 row["current_value"] is not None and row["current_value"] != row["value"]
             )
-            row["alternatives"] = (
-                len(by_key.get(row["key"], set())) > 1
-                if alternatives is None
-                else alternatives.get(row["key"], False)
-            )
+            row["alternatives"] = row["key"] in alternatives
             row["review_token"] = cls._review_token(row)
         return rows
 

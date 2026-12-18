@@ -284,6 +284,7 @@ class ImportService:
                             "Import stopped; retry resumes without duplicate records"
                         )
                     result = self._commit(import_id, batch, parsed["entries"], [], [])
+                    del batch  # Release this batch before the reader assembles the next one.
                     for key in ("records", "new_records", "duplicates"):
                         report[key] += result[key]
                     categories = Counter(report["categories"])

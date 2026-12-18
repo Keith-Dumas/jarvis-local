@@ -93,7 +93,12 @@ function syncWorkspaceSections(view){const group=workspaceSections[view];for(con
 function refreshWorkspaceSection(view){
   const section=workspaceSections[view]?.selected;
   if(view==='library'){
-    if(section==='search')return Promise.all([loadProjectChoices(),loadRecordProjects(),refreshImports()]).then(()=>updateKnowledgeFilters());
+    if(section==='search'){
+      // Both selectors show the same projects and own independent selections.
+      const projects=api('projects/list');
+      return Promise.all([loadProjectChoices(projects),loadRecordProjects(projects),refreshImports()])
+        .then(()=>updateKnowledgeFilters());
+    }
     if(section==='imports')return refreshImports();
     if(section==='organizer')return inboxOrganizer.open();
     if(section==='instagram')return instagramPeople.open();
@@ -178,7 +183,8 @@ settingsSections.get('runtime').append(runtimePanel);settingsSections.get('model
 // The source controller remains the canonical renderer in a shared detail area.
 const sourceButton=existingTabs.get('evidence');
 sourceButton.textContent='Sources';sourceButton.setAttribute('aria-label','Conversation sources');sourceButton.className='quiet';sourceButton.removeAttribute('role');sourceButton.removeAttribute('aria-selected');
-sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();}};
+sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();
+  library().catch(error=>{if(sourcesVisible)notice(error.message);});}};
 document.querySelector('#chat-view .header-actions').append(sourceButton);
 document.querySelector('.tabs').remove();
 const contextClose=node('button','Close sources','quiet');contextClose.id='context-close';contextClose.onclick=()=>{sourcesVisible=false;syncWorkspace();sourceButton.focus();};
@@ -235,6 +241,7 @@ function syncWorkspace(){
   else{if(sourcesSheet.open){sourcesSheet.dataset.layoutClose='true';sourcesSheet.close();}if(sourceInspector.parentElement!==document.querySelector('.content-area'))document.querySelector('.content-area').append(sourceInspector);sourceInspector.hidden=!shown;}
   document.querySelector('.content-area').classList.toggle('with-sources',shown&&!sheet);
   sourceButton.setAttribute('aria-expanded',String(sourcesVisible));
+  if(shown)renderTurnSources();
 }
 function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
   if(!workspaceViews.includes(view))return false;
@@ -246,6 +253,13 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
     if(!homeDialog.open)homeDialog.show();
     const request=++homeRequest;
     refreshHome().catch(error=>{if(request===homeRequest)homeNotice.textContent=error.message;});
+  }
+  if(view==='chat'&&changed){
+    void refreshModelPower();
+    // New/open already refresh the list with the selected id. A tab switch
+    // must keep pages and search results that have already been loaded.
+    if(refresh&&!conversationList.childElementCount)
+      conversations().catch(error=>notice(error.message));
   }
   if(refresh&&workspaceSections[view])Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
   if(refresh&&view==='agents')void refreshAgents();
@@ -333,7 +347,7 @@ function installQuickFind(){
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
-    agents:'worker1 coding delegate team peer review parallel worker second pc laptop',
+    agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
     guide:'guide tips troubleshoot',
   };
@@ -512,7 +526,7 @@ function installGettingStarted(){
     link('Check accounts','memory','accounts'),link('Review facts','memory','review'),link('Open Learning','learning'));
   const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
   topic('agents','Use agents for coding or a second opinion',
-    'Choose a device to send a separate task. For a second opinion, choose Review a draft and tick Include in task. That device will see your task and the laptop’s draft. Parallel answers lets each device start independently. Check the recipients next to Run task.',
+    'Use Open agent window → Laptop leads and select your workers. The laptop assigns roles and checks their answers. Click a completed step to read its reply. Follow up prepares editable text on the laptop. Check the recipient beside Run task before sending.',
     agentsLink,link('Manage computers','settings','computers'));
   topic('projects','Continue a project',
     'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',

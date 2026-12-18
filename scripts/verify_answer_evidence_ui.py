@@ -386,6 +386,17 @@ def main():
                 ]
                 checks.append("26_parser_cases_match_backend_and_reject_substrings")
 
+                interrupted = page.evaluate(
+                    r"""id=>{
+                      const text='['.repeat(12000)+id+'\n[Maabbccddeeff0011]';
+                      const e=answerEvidence({sources:[{source_id:id}]},text);
+                      return {bare:e.knownBare,cited:[...e.cited]};
+                    }""",
+                    known,
+                )
+                assert interrupted == {"bare": [known], "cited": ["Maabbccddeeff0011"]}
+                checks.append("unterminated_brackets_do_not_swallow_next_line")
+
                 for width, height in ((1440, 1100), (768, 1024), (390, 844), (320, 740)):
                     page.set_viewport_size({"width": width, "height": height})
                     assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth+1")

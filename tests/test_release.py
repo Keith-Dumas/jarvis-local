@@ -756,6 +756,54 @@ class IngestionTests(Fixture):
         )
         self.assertTrue(Ingester(self.db, self.provider, "new-embed").ingest(note)[0].embedded)
 
+    def test_large_embeddings_are_staged_in_order_before_database_write(self):
+        note = self.workspace / "long.md"
+        note.write_text("x" * 47000)
+        sent = []
+
+        def embed(model, texts):
+            self.assertLessEqual(len(texts), 16)
+            with self.db.connect() as connection:
+                connection.execute("PRAGMA busy_timeout=0")
+                connection.execute("BEGIN IMMEDIATE")
+            vectors = [[i + 0.25, -0.1] for i in range(len(sent), len(sent) + len(texts))]
+            sent.extend(vectors)
+            return vectors
+
+        with (
+            patch.object(self.provider, "embed", side_effect=embed),
+            patch("jarvis.ingestion.EMBEDDING_SPOOL_BYTES", 1),
+        ):
+            result = Ingester(self.db, self.provider, "fixture").ingest(note)[0]
+        self.assertGreater(result.chunks, 32)
+        self.assertTrue(result.embedded)
+        rows = sorted(self.db.embedded_chunks("fixture"), key=lambda row: row["ordinal"])
+        self.assertEqual([row["embedding"] for row in rows], sent)
+
+    def test_late_embedding_failure_never_publishes_partial_vectors(self):
+        note = self.workspace / "long.txt"
+        note.write_text("x" * 30000)
+        ingest = Ingester(self.db, self.provider, "fixture")
+        with patch.object(self.provider, "embed", side_effect=[[[1]] * 16, []]):
+            result = ingest.ingest(note)[0]
+        self.assertGreater(result.chunks, 16)
+        self.assertFalse(result.embedded)
+        self.assertEqual(self.db.embedded_chunks("fixture"), [])
+        self.assertTrue(ingest.ingest(note)[0].embedded)
+        with patch.object(self.provider, "embed", side_effect=[[[1]] * 16, OllamaError("offline")]):
+            retry = ingest.ingest(note, force=True)[0]
+        self.assertEqual(retry.status, "unchanged; embedding unavailable")
+        self.assertEqual(len(self.db.embedded_chunks("fixture")), result.chunks)
+
+    def test_truncated_embedding_spool_rolls_back_replacement(self):
+        rows = chunk_text("x" * 5000)
+        self.db.replace_document("sample", "old", "text/plain", rows)
+        with self.assertRaises(ValueError):
+            self.db.replace_document(
+                "sample", "new", "text/plain", rows, encoded_embeddings=iter(["[0.5]"])
+            )
+        self.assertEqual(self.db.document_hash("sample"), "old")
+
     def test_file_error_does_not_abort_directory(self):
         (self.workspace / "a.pdf").write_bytes(b"bad pdf")
         (self.workspace / "b.txt").write_text("Good note")
