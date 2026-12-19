@@ -54,3 +54,9 @@ imports/
 backups/
 models/
 reports/
+# Local Compute registration, optional binaries and private worker state
+compute-hub/
+.jarvis-compute/
+xmrig
+wildrig-ng
+*wallet*.txt

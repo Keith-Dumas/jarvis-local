@@ -22,6 +22,7 @@ from . import (
     __version__,
     agents,
     coder,
+    compute,
     continuity_web,
     import_web,
     instagram_people_web,
@@ -101,6 +102,7 @@ class WebApp:
         self.instagram_exports = instagram_people_web.InstagramExports(self.imports)
         self.watcher.paused = self.background.imports_paused
         self.team = agents.Team(self)
+        self.compute = compute.Monitor(self)
 
     @staticmethod
     def _token(path: Path) -> str:
@@ -314,6 +316,7 @@ class LocalServer(ThreadingHTTPServer):
     def server_close(self):
         for job in list(self.app.jobs.values()):
             job.cancel.set()
+        self.app.compute.close()
         self.app.team.stop()
         self.app.load_cancel.set()
         self.app.warm.drop(shutdown=True)
@@ -498,6 +501,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             app = self.server.app
             db = app.agent.database
+            if compute.route(self, method, path):
+                return
             if agents.route(self, method, path):
                 return
             if ocr_web.route(self, method, path):
@@ -539,6 +544,11 @@ class Handler(BaseHTTPRequestHandler):
                 "/learning.js",
                 "/phone.js",
                 "/computers.js",
+                "/compute.js",
+                "/compute_earnings.js",
+                "/compute_spare.js",
+                "/compute_pool.js",
+                "/compute_gpu.js",
                 "/style.css",
             }:
                 filename = {
@@ -557,6 +567,11 @@ class Handler(BaseHTTPRequestHandler):
                     "/learning.js": "learning.js",
                     "/phone.js": "phone.js",
                     "/computers.js": "computers.js",
+                    "/compute.js": "compute.js",
+                    "/compute_earnings.js": "compute_earnings.js",
+                    "/compute_spare.js": "compute_spare.js",
+                    "/compute_pool.js": "compute_pool.js",
+                    "/compute_gpu.js": "compute_gpu.js",
                     "/style.css": "style.css",
                 }[path]
                 raw = (Path(__file__).parent / "static" / filename).read_bytes()
@@ -576,6 +591,11 @@ class Handler(BaseHTTPRequestHandler):
                     "/learning.js": "text/javascript",
                     "/phone.js": "text/javascript",
                     "/computers.js": "text/javascript",
+                    "/compute.js": "text/javascript",
+                    "/compute_earnings.js": "text/javascript",
+                    "/compute_spare.js": "text/javascript",
+                    "/compute_pool.js": "text/javascript",
+                    "/compute_gpu.js": "text/javascript",
                     "/style.css": "text/css",
                 }[path]
                 self._headers(content_type=content_type + "; charset=utf-8", length=len(raw))

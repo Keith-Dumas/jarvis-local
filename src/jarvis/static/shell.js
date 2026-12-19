@@ -1,7 +1,7 @@
 'use strict';
 // Navigation owns visibility only. Workflow DOM, drafts and approval state stay
 // with their original controllers; no private content is copied or stored here.
-const workspaceViews=['home','chat','agents','library','projects','memory','learning','activity','settings'];
+const workspaceViews=['home','chat','agents','compute','library','projects','memory','learning','activity','settings'];
 let workspaceView='home';
 let workspaceReady=false;
 let sourcesVisible=false;
@@ -263,6 +263,10 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
   }
   if(refresh&&workspaceSections[view])Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
   if(refresh&&view==='agents')void refreshAgents();
+  if(view==='compute'||changed){
+    if(typeof computeView!=='undefined')computeView.activate(view==='compute');
+    else if(view==='compute')notice('Compute could not load. Refresh this window and try again.');
+  }
   if(refresh&&view==='learning')openLearning().catch(error=>notice(error.message));
   if(refresh&&view==='projects')Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
   if(view==='settings')$('settings-paths').textContent='Workspace: '+$('workspace').textContent+' · Inbox: '+(state.inbox||$('inbox-path').textContent||'Open Library to load the inbox location.');
@@ -347,6 +351,7 @@ function installQuickFind(){
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
+    compute:'hub monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
     guide:'guide tips troubleshoot',

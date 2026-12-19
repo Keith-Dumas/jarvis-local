@@ -1,6 +1,7 @@
 'use strict';
 // The fixed vector vocabulary is shared by navigation, Home and the chat starter.
 const uiPaths={
+  compute:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   agents:'M8 7h8M5 10v5m14-5v5M2 4h6v6H2zM16 4h6v6h-6zM2 15h6v5H2zM16 15h6v5h-6zM8 17h8',
   phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
   computers:'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4M7 21h10',

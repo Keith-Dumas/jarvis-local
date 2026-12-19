@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Update one enrolled PC's read-only telemetry without changing keys or grants."""
+
+import argparse
+import base64
+import json
+import os
+import shlex
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "src"))
+from jarvis import compute_nodes as nodes  # noqa: E402
+
+METRICS = PROJECT / "src/jarvis/compute_metrics.py"
+INSTALLER = PROJECT / "deploy/compute/metrics_install.py"
+
+
+def source(path):
+    if path.resolve(strict=True) != path:
+        raise ValueError("Unexpected Compute source path.")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o7122
+            or info.st_nlink != 1
+            or not 0 < info.st_size <= 65536
+        ):
+            raise ValueError(
+                "Compute source files must be owner-controlled and protected against other writers."
+            )
+        raw = stream.read(65537)
+        if len(raw) != info.st_size:
+            raise ValueError("Compute source changed.")
+    compile(raw, path.name, "exec")
+    return raw
+
+
+def run(registry, name):
+    item, stamp = registry._read(name, with_stamp=True)
+    if (item, stamp) not in registry._snapshots():
+        raise ValueError("Choose an enrolled Compute PC.")
+    code = source(INSTALLER).decode()
+    payload = dict(
+        source=base64.b64encode(source(METRICS)).decode(),
+        permit=nodes.grant(registry.root, item, stamp),
+    )
+    # Only the fixed, standalone installer is in argv. The original permit stays on stdin.
+    result = subprocess.run(
+        [
+            *nodes.SSH,
+            nodes.check_target(item["target"]),
+            "/usr/bin/python3 -I -c " + shlex.quote(code),
+        ],
+        input=json.dumps(payload).encode(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if result.returncode or result.stdout.strip() != b"ok":
+        raise ValueError("Update unconfirmed. Check the PC is idle and its files are unchanged.")
+    from jarvis import compute_metrics
+
+    try:
+        if not registry._current(item, stamp):
+            raise ValueError
+        reply, _, _ = nodes.exchange(
+            registry.root, item, {"type": "telemetry"}, threading.Event(), 6
+        )
+        if set(reply) != {"telemetry"} or not registry._current(item, stamp):
+            raise ValueError
+        compute_metrics.normalize(reply["telemetry"])
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, RecursionError):
+        raise ValueError(
+            "Telemetry installed but verification failed. Check the registration and restricted key."
+        ) from None
+
+
+def main(argv=None):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", help="Registered Compute PC name")
+    args = parser.parse_args(argv)
+    home = Path(os.getenv("JARVIS_HOME", "~/.local/share/jarvis")).expanduser().resolve()
+    try:
+        run(nodes.Registry(SimpleNamespace(home=home)), args.name)
+    except ValueError as error:
+        parser.exit(1, str(error) + "\n")
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, RecursionError, SyntaxError):
+        parser.exit(1, "Telemetry update unconfirmed. Check SSH, source and permissions.\n")
+    print(f"Telemetry verified for {args.name}. No keys or permissions changed.")
+
+
+if __name__ == "__main__":
+    main()

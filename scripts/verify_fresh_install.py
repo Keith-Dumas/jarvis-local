@@ -9,8 +9,8 @@ import http.client
 import json
 import os
 import re
+import runpy
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -35,27 +35,8 @@ def check(ok, message):
 def install(tmp, run):
     # Build away from all existing egg-info, wheels, generated assets and runtime files.
     source = tmp / "source"
-    package = Path("src/jarvis")
-    for path in (
-        ROOT / "pyproject.toml",
-        ROOT / "README.md",
-        ROOT / "LICENSE",
-        *(ROOT / package).rglob("*.py"),
-        *(ROOT / package / "static").glob("*"),
-    ):
-        if path.name == "LICENSE" or path.suffix in {
-            ".toml",
-            ".md",
-            ".py",
-            ".html",
-            ".js",
-            ".css",
-            ".svg",
-        }:
-            check(path.is_file() and not path.is_symlink(), "Unexpected source link")
-            target = source / path.relative_to(ROOT)
-            target.parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(path, target)
+    installer = runpy.run_path(str(ROOT / "install.py"))
+    installer["_stage"](ROOT, source)
     pip = [sys.executable, "-I", "-B", "-m", "pip"]
     run(*pip, "wheel", "--no-index", "--no-deps", "--no-build-isolation", source)
     (wheel,) = tmp.glob("jarvis_local-*.whl")
@@ -86,6 +67,20 @@ def install(tmp, run):
     run(*pip, "--python", python, "install", "--no-compile", "--no-index", wheel)
     run(*pip, "--python", python, "check")
     run(python, "-c", "import PIL.Image, ijson, pypdf, jarvis")
+    directory = Path(
+        run(
+            python,
+            "-I",
+            "-c",
+            "from jarvis.compute_spare import helper_directory; print(helper_directory())",
+        ).strip()
+    )
+    check(directory.resolve().is_relative_to(env), "Compute helpers resolved outside the wheel")
+    for name in installer["COMPUTE_HELPERS"]:
+        check(
+            (directory / name).read_bytes() == (ROOT / "deploy/compute" / name).read_bytes(),
+            "Missing or incorrect Compute helper",
+        )
     return env / "bin/jarvis"
 
 
@@ -209,11 +204,28 @@ def verify(tmp, provider):
             status["ollama_error"] and Path(status["inbox"]) == home / "JarvisInbox", "Wrong inbox"
         )
         check(Path(status["workspace"]) == home / "JarvisWorkspace", "Wrong workspace")
-        for path in ("/", "/style.css", "/app.js", "/operations.js", "/computers.js"):
+        for path in (
+            "/",
+            "/style.css",
+            "/app.js",
+            "/operations.js",
+            "/computers.js",
+            "/compute.js",
+            "/compute_pool.js",
+            "/compute_spare.js",
+        ):
             check(get(path, False), "Missing web asset")
         check(
             get("/api/agents/inventory") == {"limit": 8, "pcs": [], "issues": []},
             "Unexpected PC registrations on new installation",
+        )
+        get("/api/compute", False)
+        hub = get("/api/compute")
+        check(
+            not hub["spare"]["enabled"]
+            and not hub["jobs"]
+            and all(device["kind"] == "host" for device in hub["devices"]),
+            "Unexpected Compute access on a new installation",
         )
         sample = home / "JarvisInbox" / "sample.txt"
         sample.write_text("The sample garden contains silvermaple flowers.\n")
@@ -244,6 +256,7 @@ def verify(tmp, provider):
         search="text",
         chat="mock",
         real_models=0,
+        compute="helpers present, no jobs or workers",
     )
 
 

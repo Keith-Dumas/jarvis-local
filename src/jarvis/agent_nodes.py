@@ -17,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import compute_dedicated
 from .agent_requests import parse_proposal
 from .streaming import Cancelled
 
@@ -36,6 +37,16 @@ PROFILES = {
     "cpu": "Qwen3.5 9B Q4 CPU",
 }
 SUBNETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+MINING_ONLY = "Mining only. Disable dedicated Compute mode first."
+
+
+class MiningOnly(ValueError):
+    """This PC is reserved for dedicated Compute, independent of its AI registration."""
+
+
+def _require_agent(root, item):
+    if compute_dedicated.reserved(root.parent, item["target"]):
+        raise MiningOnly(MINING_ONLY)
 
 
 class ResponseLimit(ValueError):
@@ -170,6 +181,8 @@ def save(root, item):
     private(root, True)
     if not valid_name(item.get("id")):
         raise ValueError("Invalid agent name")
+    if item.get("enabled"):
+        _require_agent(root, item)
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
         json.dump(item, out)
         out.flush()
@@ -182,6 +195,8 @@ def exchange(root, item, request, cancel, timeout):
         raise ValueError("Worker disabled or expired")
     if cancel.is_set():
         raise Cancelled("Agent task stopped")
+    # Check at dispatch, never inside the response polling loop.
+    _require_agent(root, item)
     raw = json.dumps(request, ensure_ascii=False).encode()
     if len(raw) > 100000:
         raise ValueError("Task too large")
@@ -328,9 +343,12 @@ class Registry:
             return False
 
     def _health(self, item):
+        # The Computers screen can explicitly test a paused PC without scheduling it.
+        _require_agent(self.root, item)
         row = self._row(item)
         try:
             result, _, _ = exchange(self.root, item, {"type": "health"}, threading.Event(), 6)
+            _require_agent(self.root, item)
             caps = result["capabilities"]
             if (
                 type(result["version"]) is not int
@@ -350,6 +368,8 @@ class Registry:
             # Older bridges omit this field. Only negotiate the known upgrade.
             if type(result.get("draft_tokens")) is int and result["draft_tokens"] == CONTEXT_TOKENS:
                 row["draft_tokens"] = CONTEXT_TOKENS
+        except MiningOnly:
+            raise
         except (
             ValueError,
             OSError,
@@ -366,7 +386,10 @@ class Registry:
         try:
             if not self._current(item, stamp):
                 return self._changed(item)
-            row = self._health(item)
+            try:
+                row = self._health(item)
+            except MiningOnly:
+                return self._reserved_row(item)
             with self.lock:
                 if not self._current(item, stamp):
                     return self._changed(item)
@@ -390,6 +413,9 @@ class Registry:
                 self.pending.pop((name, stamp), None)
 
     def _schedule(self, pool, item, stamp, fresh):
+        # A reservation can change without rotating the key or invalidating the AI stamp.
+        if compute_dedicated.reserved(self.root.parent, item["target"]):
+            return self._reserved_row(item)
         if not item["enabled"] or item["expires"] <= time.time():
             return self._row(item)
         name = item["id"]
@@ -421,6 +447,11 @@ class Registry:
             row, enabled=False, reason=row["reason"] or "Registration changed. Refresh devices."
         )
 
+    def _reserved_row(self, item):
+        with self.lock:
+            self.cache.pop(item["id"], None)
+        return dict(self._row(item), enabled=False, reason=MINING_ONLY)
+
     def _rows(self, snapshots, fresh=False):
         if not snapshots:
             return []
@@ -436,7 +467,13 @@ class Registry:
             row = check.result() if isinstance(check, Future) else check
             # A slower peer may have held up this entire response. Do not publish
             # a previously ready agent after its permission or lease has changed.
-            if row["enabled"] and not self._current(item, stamp):
+            if (
+                live
+                and row["enabled"]
+                and compute_dedicated.reserved(self.root.parent, item["target"])
+            ):
+                row = self._reserved_row(item)
+            elif row["enabled"] and not self._current(item, stamp):
                 row = self._changed(item)
             rows.append(
                 dict(
@@ -451,7 +488,10 @@ class Registry:
         current, stamp = self._read(item["id"], with_stamp=True)
         if current != item:
             return self._changed(item)
-        return self._rows([(current, stamp)], fresh=fresh)[0]
+        row = self._rows([(current, stamp)], fresh=fresh)[0]
+        if row["reason"] == MINING_ONLY:
+            raise MiningOnly(MINING_ONLY)
+        return row
 
     def describe(self, names=None):
         """Probe only selected IDs, within the same capped roster shown in the UI."""
@@ -459,7 +499,10 @@ class Registry:
         if names is not None:
             selected = set(names)
             snapshots = [pair for pair in snapshots if pair[0]["id"] in selected]
-        return self._rows(snapshots)
+        rows = self._rows(snapshots)
+        if names is not None and any(row["reason"] == MINING_ONLY for row in rows):
+            raise MiningOnly(MINING_ONLY)
+        return rows
 
     def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None, allow_partial=False):
         if type(allow_partial) is not bool:
@@ -469,6 +512,8 @@ class Registry:
             raise ValueError("Worker registration changed")
         row = self._rows([(item, stamp)])[0]
         if not row["online"]:
+            if row.get("reason") == MINING_ONLY:
+                raise MiningOnly(MINING_ONLY)
             raise ValueError("Worker unavailable")
         if type(limit) is not int or not 1 <= limit <= row.get("draft_tokens", LEGACY_DRAFT_TOKENS):
             raise ValueError("Unsupported worker token limit.")
@@ -479,6 +524,7 @@ class Registry:
             value, tx, rx = exchange(
                 self.root, item, dict(type="ask", prompt=prompt, limit=limit), cancel, timeout
             )
+            _require_agent(self.root, item)
             if value.get("error") == "context_limit":
                 raise ContextLimit
             partial = value.get("error") == "response_limit"
@@ -515,7 +561,7 @@ class Registry:
                 if type(count) is int and 0 < count <= cap:
                     result[field] = count
             return result
-        except (Cancelled, ResponseLimit, ContextLimit):
+        except (Cancelled, ResponseLimit, ContextLimit, MiningOnly):
             raise
         except (
             ValueError,

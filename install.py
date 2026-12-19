@@ -12,6 +12,15 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# Only the Python helpers used by the hub at runtime. Operator setup tools
+# remain in the source checkout. No executable downloads or user settings.
+COMPUTE_HELPERS = (
+    "spare_cpu.py",
+    "pool_session.py",
+    "spare_gpu.py",
+    "gpu_session.py",
+    "gpu_benchmark.py",
+)
 
 
 class InstallError(Exception):
@@ -26,6 +35,7 @@ def _stage(root, target):
         root / "pyproject.toml",
         root / "README.md",
         root / "LICENSE",
+        *(root / "deploy/compute" / name for name in COMPUTE_HELPERS),
         *package.rglob("*.py"),
         *(p for p in assets.iterdir() if p.suffix in {".html", ".js", ".css", ".svg"}),
     ):
@@ -62,7 +72,7 @@ def _run(args, scratch, failure):
         raise InstallError(failure) from exc
 
 
-def install(root, wheelhouse=None, dry_run=False):
+def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
     if sys.platform != "linux" or sys.version_info < (3, 11):
         raise InstallError("Use Linux with Python 3.11 or newer.")
     if not all(importlib.util.find_spec(name) for name in ("venv", "ensurepip")):
@@ -77,6 +87,7 @@ def install(root, wheelhouse=None, dry_run=False):
             "README.md",
             "src/jarvis/__init__.py",
             "src/jarvis/static/index.html",
+            *("deploy/compute/" + name for name in COMPUTE_HELPERS),
         )
     ):
         raise InstallError("Extract the complete JARVIS source release before installing.")
@@ -98,6 +109,8 @@ def install(root, wheelhouse=None, dry_run=False):
         + ("the local wheelhouse." if wheel_args else "PyPI.")
     )
     print("Leaves personal files alone. No model downloads, inbox scans or server startup.")
+    if compute_payout:
+        print("Include the optional Polygon address checksum dependency. No mining is enabled.")
     if dry_run:
         print("Dry run complete. Nothing was written or downloaded.")
         return
@@ -119,8 +132,9 @@ def install(root, wheelhouse=None, dry_run=False):
             )
             print("Installing application and dependencies…", flush=True)
             pip = [python, "-I", "-m", "pip"]
+            requirement = str(source) + "[compute-payout]" if compute_payout else source
             _run(
-                [*pip, "install", "--only-binary=:all:", *wheel_args, source],
+                [*pip, "install", "--only-binary=:all:", *wheel_args, requirement],
                 scratch,
                 "Install failed. Check wheel compatibility, build dependencies and "
                 + ("the local wheelhouse." if wheel_args else "access to PyPI."),
@@ -138,6 +152,25 @@ def install(root, wheelhouse=None, dry_run=False):
                 scratch,
                 "Application version or dependency import check failed.",
             )
+            _run(
+                [
+                    python,
+                    "-I",
+                    "-c",
+                    "import sys; from jarvis.compute_spare import helper_directory; "
+                    "root = helper_directory(); "
+                    "sys.exit(not all((root / name).is_file() for name in sys.argv[1:]))",
+                    *COMPUTE_HELPERS,
+                ],
+                scratch,
+                "The application is missing Compute helpers.",
+            )
+            if compute_payout:
+                _run(
+                    [python, "-I", "-c", "from Cryptodome.Hash import keccak"],
+                    scratch,
+                    "The optional Polygon address checksum dependency is unavailable.",
+                )
             _run([venv / "bin/jarvis", "--version"], scratch, "Launcher verification failed.")
         except (InstallError, KeyboardInterrupt):
             # A pre-existing or replaced directory must never be removed.
@@ -154,10 +187,15 @@ def main():
     parser.add_argument(
         "--wheelhouse", type=Path, help="Install offline from trusted local wheels."
     )
+    parser.add_argument(
+        "--compute-payout",
+        action="store_true",
+        help="Include optional Polygon address checksum support. Mining stays off.",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        install(ROOT, args.wheelhouse, args.dry_run)
+        install(ROOT, args.wheelhouse, args.dry_run, compute_payout=args.compute_payout)
     except InstallError as exc:
         print(str(exc), file=sys.stderr)
         return 1

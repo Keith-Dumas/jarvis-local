@@ -21,9 +21,13 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = self.root / ".venv"
-        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="2.3.0"')
+        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="2.4.0"')
         (self.root / "README.md").touch()
         (self.root / "LICENSE").write_text("Synthetic license")
+        helpers = self.root / "deploy/compute"
+        helpers.mkdir(parents=True)
+        for name in installer.COMPUTE_HELPERS:
+            (helpers / name).touch()
         (self.root / "src/jarvis/static").mkdir(parents=True)
         (self.root / "src/jarvis/__init__.py").touch()
         (self.root / "src/jarvis/static/index.html").touch()
@@ -38,6 +42,35 @@ class InstallerTests(unittest.TestCase):
         (self.root / "LICENSE").symlink_to(self.root / "README.md")
         with self.assertRaises(installer.InstallError):
             installer._stage(self.root, stage)
+
+    def test_stage_only_expected_compute_helpers(self):
+        helpers = self.root / "deploy/compute"
+        (helpers / "extra.py").touch()
+        (helpers / "device.json").touch()
+        (helpers / "xmrig").touch()
+        stage = self.root / "stage"
+        installer._stage(self.root, stage)
+        self.assertCountEqual(
+            [p.name for p in (stage / "deploy/compute").iterdir()], installer.COMPUTE_HELPERS
+        )
+
+    def test_missing_or_linked_compute_helper_prevents_install(self):
+        helper = self.root / "deploy/compute/spare_gpu.py"
+        helper.unlink()
+        with self.assertRaises(installer.InstallError):
+            installer.install(self.root, dry_run=True)
+        helper.symlink_to(self.root / "README.md")
+        with self.assertRaises(installer.InstallError):
+            installer.install(self.root)
+        self.calls.assert_not_called()
+        self.assertFalse(self.env.exists())
+
+    def test_optional_checksum_extra_requires_explicit_flag(self):
+        installer.install(self.root, self.root, compute_payout=True)
+        command = self.calls.call_args_list[1].args[0]
+        self.assertIn("--no-index", command)
+        self.assertTrue(command[-1].endswith("[compute-payout]"))
+        self.assertIn("No mining is enabled", self.out.getvalue())
 
     def test_dry_run_writes_nothing(self):
         before = set(self.root.rglob("*"))
@@ -82,6 +115,7 @@ class InstallerTests(unittest.TestCase):
         command = self.calls.call_args_list[1].args[0]
         self.assertIn("--no-index", command)
         self.assertIn("--find-links", command)
+        self.assertNotIn("compute-payout", str(command))
 
     def test_failure_does_not_expose_subprocess_details_or_leave_a_broken_environment(self):
         self.calls.side_effect = subprocess.CalledProcessError(2, ["private-token"])

@@ -1,6 +1,6 @@
 # JARVIS Local · Working prototype
 
-**2.3.0 · Linux · Single user · Source available for personal use**
+**2.4.0 · Linux · Single user · Source available for personal use**
 
 JARVIS turns your exported conversations and documents into a searchable
 library on your computer. Ask a local model a question, open the record it
@@ -23,6 +23,7 @@ You choose the devices and whether an outside assistant sees the task.
 | [Review a memory](docs/memory.png) | Choose which proposed facts to save. The library and approved memories persist when you unload a model. |
 | [Compare two answers](AGENT_RESULTS.md) | Assign different roles to independent models. Inspect the drafts, elapsed time and final review. |
 | [Change who leads](SUBSCRIPTIONS.md) | Keep coordination on the laptop, use an eligible Codex sign-in, or transfer a task and replies by hand to another assistant. |
+| [Test another PC](COMPUTE.md) | Enroll a worker with a time limit, run an offline benchmark and follow its progress in Compute. |
 
 ## Try the offline demo
 
@@ -49,7 +50,29 @@ To try the interface, run `.venv/bin/jarvis serve --open` and choose
 [Check the inbox and storage settings](GETTING_STARTED.md) before starting
 it on a machine that already has JARVIS data.
 
-## New in 2.3 · Choose who reviews the work
+## New in 2.4 · Compute
+
+**Compute** is a separate workspace for PCs you manage. Start with an offline
+compression test. Choose a worker and thread count, monitor temperatures
+and stop one job or the whole queue. A worker can also run GPU memory tests.
+The laptop stays usable on its own.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Connect or remove a Linux PC | [Enroll a PC](COMPUTE.md#enroll-a-pc) |
+| Compare CPU and GPU results | [Run an offline test](COMPUTE.md#run-an-offline-test) and [check GPU readiness](COMPUTE.md#gpu-readiness) |
+| Schedule a bounded series | [Schedule tests](COMPUTE.md#schedule-tests-on-one-or-more-pcs) |
+| See projected earnings and costs | [Estimate hourly earnings](COMPUTE.md#estimate-hourly-earnings) |
+| Use an idle laptop | [Spare laptop compute](COMPUTE.md#spare-laptop-compute) |
+
+**Mining is optional and off by default.** The installer includes no mining
+binaries and starts no jobs. An AI agent cannot enroll a Compute worker or
+approve a mining session. [Pool trials](COMPUTE.md#pool-mining) require
+separate third-party software, compatible hardware, acceptance of the
+provider's terms and manual review. Estimates are projections. A benchmark
+earns nothing and a reported share does not establish payment.
+
+## Choose who reviews the work
 
 ![A simulated Codex review of a laptop and second PC solving a pagination problem](docs/subscription.png)
 
@@ -117,6 +140,7 @@ does not cover third-party models or your personal data.
 | Confirm your identity and review proposed facts | **Memory → Accounts** and **Review queue** |
 | Inspect training examples before approving a dataset | **Learning** |
 | Send a separate task to one or more devices | **Agents** |
+| Monitor hardware and run offline tests | **Compute** |
 | Verify, enable or pause a registered PC | **Settings → Computers** |
 | Authorize a phone for one hour | **Settings → iPhone** |
 
@@ -137,7 +161,8 @@ does not cover third-party models or your personal data.
 JARVIS binds its web interface to loopback. Open it only from the intended
 local account. Never share a launch URL, browser token, SSH key or server
 log. Keep the inbox, database, original archives, working files, model
-weights, adapters and backups outside this repository. Avoid posting
+weights, adapters, wallet addresses, Compute registrations and backups
+outside this repository. Avoid posting
 screenshots of imported records and use synthetic examples in bug reports.
 Local processing still creates sensitive copies and does not protect a
 compromised computer. Check third-party model and app settings separately.

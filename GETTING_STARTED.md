@@ -1,4 +1,4 @@
-# Start using JARVIS Local 2.3
+# Start using JARVIS Local 2.4
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
@@ -31,12 +31,27 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.3.0`. The installer creates a private `.venv` and checks the
+Expect `2.4.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
 with `ensurepip` through your distribution. If `.venv` already exists, check
 its version or use a fresh release folder. Keep the old installation intact.
+
+### Optional Compute setup
+
+The normal install includes the **Compute** workspace. Keep the extracted
+project folder for setup scripts. You can try a compression test on another
+Linux PC without a model, a wallet or third-party miners. Follow
+[Enroll a PC](COMPUTE.md#enroll-a-pc), then open **Compute → Offline
+benchmark**. Agent and Compute permissions are independent.
+
+The [laptop](COMPUTE.md#spare-laptop-compute) and
+[pool](COMPUTE.md#pool-mining) trials have extra prerequisites. For
+mixed-case Polygon address verification, use `python3 install.py --compute-payout`
+instead of the regular installation command. For an existing environment,
+use `.venv/bin/python -m pip install 'pycryptodomex==3.23.0'`. The optional
+dependency validates address checksums. No mining starts during installation.
 
 ### Offline alternative
 

@@ -50,6 +50,106 @@
 <main id="workspace-view" hidden>
 <div id="workspace-notice" class="notice" role="status"></div>
 <section id="agents-view" class="workspace-page" aria-label="Agents" hidden></section>
+<section id="compute-view" class="workspace-page" aria-label="Compute" hidden>
+  <div class="compute-row workspace-heading">
+    <div>
+      <h2>Compute hub</h2>
+      <p>Run offline tests or start a timed mining session. Each PC handles one job at a time.</p>
+    </div>
+    <div class="compute-actions">
+      <button type="button" class="quiet" id="earnings-jump" hidden>Hourly estimate</button>
+      <button type="button" class="quiet" id="compute-refresh">Refresh</button>
+      <button type="button" class="quiet" id="compute-stop">Stop Compute</button>
+      <button type="button" class="primary" id="compute-reset" hidden>Allow Compute again</button>
+    </div>
+  </div>
+  <p role="alert" id="compute-warning" hidden></p>
+  <p id="compute-result" role="status" hidden></p>
+  <p id="compute-log-warning" role="status" hidden>Compute could not save local history. The activity log may be incomplete.</p>
+  <section id="cpu-trial" class="compute-card" aria-labelledby="trial-title" hidden>
+    <div class="compute-row">
+      <h3 id="trial-title">Offline benchmark</h3>
+      <span class="compute-state" id="trial-state" role="status"></span>
+    </div>
+    <div id="trial-controls">
+      <label>Worker PC<select id="trial-device" disabled></select></label>
+      <label>Job<select id="trial-profile" disabled></select></label>
+      <label>CPU threads<select id="trial-threads" disabled>
+        <option value="2">2 threads</option>
+        <option value="4">4 threads</option>
+        <option value="6">6 threads</option>
+        <option value="1" hidden>Not used</option>
+      </select></label>
+      <button type="button" id="trial-queue" class="primary" aria-describedby="trial-guide" disabled>Queue test</button>
+      <button type="button" id="trial-stop" class="quiet" hidden>Stop test</button>
+    </div>
+    <p class="muted" id="trial-guide">Choose an online worker to see its available jobs.</p>
+    <details id="trial-schedule" hidden>
+      <summary>Schedule or repeat a test</summary>
+      <div class="compute-inputs">
+        <label>Start after (min)<input id="schedule-delay" type="number" min="0" max="1440" value="0" required></label>
+        <label>Time window (min)<input id="schedule-window" type="number" min="1" max="60" value="10" required></label>
+        <label>Runs<select id="schedule-runs"><option>1</option><option>2</option><option>3</option></select></label>
+        <label>Cooldown (sec)<input id="schedule-cooldown" type="number" min="30" max="900" value="60" required></label>
+      </div>
+      <p class="muted">Start now with 0 minutes or choose a delay up to 24 hours. All runs, idle checks and cooldowns must fit within one hour. Restarting the hub clears schedules.</p>
+      <div class="compute-row">
+        <p id="schedule-preview" role="status"></p>
+        <button type="button" class="primary" id="schedule-submit" aria-describedby="schedule-preview" disabled>Schedule test</button>
+      </div>
+    </details>
+    <div id="compute-jobs" aria-label="Worker progress" role="list" hidden></div>
+    <div class="compute-row" id="trial-progress" hidden>
+      <p id="trial-detail"></p>
+      <span id="trial-remaining"></span>
+    </div>
+  </section>
+  <div id="compute-pool" hidden></div>
+  <div id="compute-spare" hidden></div>
+  <div id="compute-gpu" hidden></div>
+  <div class="compute-row compute-devices-heading">
+    <h3>Devices</h3>
+    <span class="muted" id="compute-count">Checking devices…</span>
+  </div>
+  <details id="compute-setup" class="compute-card">
+    <summary>Add a worker PC</summary>
+    <p>First verify the SSH host key and confirm you can sign in to your Linux PC without a password prompt. Run this from the JARVIS project folder on the host.</p>
+    <code>.venv/bin/python scripts/compute_hub.py add NAME USER@IP --days 7</code>
+    <p>Compression is the default. Add <code>--gpu-copy</code> for the GPU memory test or <code>--randomx-binary PATH</code> for the offline RandomX test.</p>
+    <p>For optional pool access, first enroll a RandomX worker. From the JARVIS folder run <code>.venv/bin/python scripts/compute_pool_setup.py enable NAME</code> and refresh. This only prepares the PC.</p>
+    <p>For the optional 15-minute POL trial, a dedicated GTX 1060 desktop needs both tests and separate CPU and GPU permissions. See <code>COMPUTE.md</code> in the project folder for setup and removal.</p>
+    <p>Use a short lowercase NAME and your SSH username and private IPv4 address for USER@IP. Compute uses a separate key that expires after seven days. Choose Refresh to check the new worker.</p>
+    <p>To disconnect a worker, run <code>.venv/bin/python scripts/compute_hub.py remove NAME</code> while it is online. To renew access, remove the worker first and add it again.</p>
+  </details>
+  <div id="compute-devices"></div>
+  <p class="muted" id="compute-note">Mining is off. Eligible PCs can run CPU and GPU tests. A dash means no reading.</p>
+  <section id="trial-history" class="compute-card" aria-labelledby="trial-history-title" hidden>
+    <h3 id="trial-history-title">Recent tests</h3>
+    <table aria-labelledby="trial-history-title">
+      <thead><tr><th scope="col">Worker and time</th><th scope="col">Threads</th>
+        <th scope="col">Throughput</th><th scope="col">Duration</th><th scope="col">Peak temp</th></tr></thead>
+      <tbody id="trial-results"></tbody>
+    </table>
+  </section>
+  <details id="compute-events" class="compute-card" hidden>
+    <summary>Compute activity <span class="muted" id="compute-events-count"></span></summary>
+    <ol id="compute-events-list"></ol>
+  </details>
+  <div id="compute-earnings"></div>
+  <section id="compute-benchmark" aria-label="Latest RandomX test" hidden></section>
+  <details id="compute-estimate" class="compute-card" hidden>
+    <summary>Illustrative RandomX estimate <span id="compute-preview"></span></summary>
+    <p>This calculation uses your last offline test and the example values below. It has no live price or network data.</p>
+    <div class="compute-inputs">
+      <label>Hours per day<input id="compute-hours" type="number" min="0" max="24" step="any" required value="24"></label>
+      <label>Network speed (GH/s)<input id="compute-network" type="number" min="0.001" max="100000" step="any" required value="6.4"></label>
+      <label>CAD per XMR<input id="compute-price" type="number" min="0" max="10000000" step="any" required value="520"></label>
+      <label>Example payout (XMR)<input id="compute-minimum" type="number" min="0.00000001" max="10000" step="any" required value="0.01"></label>
+    </div>
+    <output id="compute-projection" aria-live="polite"></output>
+    <p class="muted">Illustration only, before fees, electricity and rejected work. Assumes 0.6 XMR every two minutes. Results can vary. Offline tests earn nothing and never connect to a mining pool.</p>
+  </details>
+</section>
 <section id="home-view" class="workspace-page" aria-label="Home overview"></section>
 <section id="library-view" class="workspace-page" aria-label="Library" hidden><div class="workspace-heading"><h2>Your library</h2><p class="muted">Search conversations, documents and saved notes.</p></div><div class="workspace-tools" id="library-tools"></div></section>
 <section id="projects-view" class="workspace-page" aria-label="Projects" hidden><div class="workspace-heading"><h2>Your projects</h2><p class="muted">Pick up a project with its decisions, next steps and sources.</p></div><section class="adapter-card"><h3>Project spaces</h3><p>Manage source groups, project notes and scoped conversations.</p><div id="project-tools" class="workspace-actions"></div></section></section>
@@ -61,4 +161,4 @@
 <aside class="inspector"><div class="inspector-head"><span class="eyebrow">JARVIS CONTEXT</span><span class="local-badge">LOCAL</span></div><div class="tabs" role="tablist" aria-label="Context"><button class="active" data-tab="evidence" role="tab" aria-selected="true">Sources</button><button data-tab="memory" role="tab" aria-selected="false">Memory</button><button data-tab="imports" role="tab" aria-selected="false">Imports</button><button data-tab="activity" role="tab" aria-selected="false">Activity</button></div><section id="evidence" class="panel"><h2>Evidence, kept close.</h2><p class="muted">Sources attached to this conversation remain available with the original text.</p><div id="turn-sources"></div><h3 class="section-label">KNOWLEDGE LIBRARY</h3><form id="search-form"><label class="sr-only" for="search-query">Search knowledge</label><input id="search-query" placeholder="Search indexed text…"><button class="quiet" type="submit">Search</button></form><div id="documents"></div></section><section id="memory" class="panel" hidden><h2>A little continuity.</h2><p class="muted">Facts you choose to keep across conversations. Edit or remove them whenever you like.</p><form id="memory-form"><label for="memory-key">Name</label><input id="memory-key" maxlength="120" placeholder="preferred_editor" required><label for="memory-value">Fact</label><textarea id="memory-value" rows="3" maxlength="4000" placeholder="I use VS Code." required></textarea><button class="primary" type="submit">Save memory</button></form><div id="memories"></div></section><section id="imports" class="panel" hidden><h2>Your inbox. Shared knowledge.</h2><p class="muted">Drop exports into the folder below while JARVIS is running, or upload them here. JARVIS skips images, keeps originals and indexes readable text for all chats.</p><code id="inbox-path"></code><form id="import-upload-form"><label for="import-file">Add an export or document</label><input id="import-file" type="file" required><button class="primary" id="upload-button">Upload to inbox</button></form><p id="import-status" role="status"></p><button id="scan-inbox" class="quiet">Scan inbox now</button><button id="refresh-imports" class="quiet">Refresh</button><p id="import-summary" class="muted"></p><details><summary>Import history and reports</summary><div id="import-batches"></div></details><h3>Browse your records</h3><form id="record-search-form"><label class="sr-only" for="record-query">Search imported records</label><input id="record-query" placeholder="Search code, conversations, documents…"><label class="sr-only" for="record-category">Category</label><select id="record-category"><option value="">All categories</option></select><button class="quiet">Find records</button></form><p id="record-count" class="muted"></p><div id="import-records"></div><div class="dialog-actions"><button id="record-prev" class="quiet">Previous</button><button id="record-next" class="quiet">Next</button></div><h3>Which account is yours?</h3><p class="muted">Confirm your exported name to propose profile facts. Each fact still needs your review.</p><div id="import-authors"></div><h3>Proposed personal memories</h3><p class="muted">Check the speaker, date, and quote before saving. Imported statements may be outdated or inaccurate.</p><select id="proposal-status" aria-label="Memory review status"><option value="pending">Pending review</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select><div id="import-proposals"></div></section><section id="activity" class="panel" hidden><h2>Every action, visible.</h2><p class="muted">Tool outcomes and approval decisions. Written content is omitted from the audit summary.</p><button id="refresh-audit" class="quiet">Refresh activity</button><div id="audit"></div></section><div class="inspector-foot">Powered by local models.<br>Built to keep you in charge.</div></aside>
 </div></div></div>
 <dialog id="rename-dialog"><form id="rename-form"><h2>Rename conversation</h2><label for="rename-title">Title</label><input id="rename-title" maxlength="120" required><div class="dialog-actions"><button type="button" id="rename-cancel" class="quiet">Cancel</button><button class="primary" type="submit">Save</button></div></form></dialog>
-<dialog id="record-dialog"><button id="record-close" class="quiet">Close</button><h2 id="record-title"></h2><p id="record-attribution"></p><pre id="record-origins"></pre><pre id="record-text"></pre><form id="proposal-form"><h3>Propose a memory from this record</h3><label for="proposal-key">Memory name</label><input id="proposal-key" maxlength="120" required><label for="proposal-value">Fact to remember</label><textarea id="proposal-value" maxlength="4000" required></textarea><label for="proposal-quote">Exact supporting quote from the record</label><textarea id="proposal-quote" maxlength="2000" required></textarea><button class="primary">Add to review queue</button><p id="proposal-result" role="status"></p></form></dialog><script src="/imports.js" defer></script><script src="/organizer.js" defer></script><script src="/learning.js" defer></script><script src="/instagram-people.js" defer></script><script src="/computers.js" defer></script><script src="/phone.js" defer></script><script src="/shell.js" defer></script></body></html>
+<dialog id="record-dialog"><button id="record-close" class="quiet">Close</button><h2 id="record-title"></h2><p id="record-attribution"></p><pre id="record-origins"></pre><pre id="record-text"></pre><form id="proposal-form"><h3>Propose a memory from this record</h3><label for="proposal-key">Memory name</label><input id="proposal-key" maxlength="120" required><label for="proposal-value">Fact to remember</label><textarea id="proposal-value" maxlength="4000" required></textarea><label for="proposal-quote">Exact supporting quote from the record</label><textarea id="proposal-quote" maxlength="2000" required></textarea><button class="primary">Add to review queue</button><p id="proposal-result" role="status"></p></form></dialog><script src="/imports.js" defer></script><script src="/organizer.js" defer></script><script src="/learning.js" defer></script><script src="/instagram-people.js" defer></script><script src="/computers.js" defer></script><script src="/phone.js" defer></script><script src="/compute_earnings.js" defer></script><script src="/compute_gpu.js" defer></script><script src="/compute_pool.js" defer></script><script src="/compute_spare.js" defer></script><script src="/compute.js" defer></script><script src="/shell.js" defer></script></body></html>

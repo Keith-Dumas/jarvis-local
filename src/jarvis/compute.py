@@ -1,0 +1,341 @@
+"""Independent, on-demand Compute workspace for the authenticated local operator."""
+
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import compute_dedicated, compute_gpu, compute_metrics, compute_nodes
+from .compute_market import Market
+from .compute_pool import Pool
+from .compute_records import Records
+from .compute_spare import Spare
+from .compute_trials import Trials
+from .streaming import Cancelled
+
+_SAMPLE_TTL = 8
+_FAILURES = (
+    ValueError,
+    TypeError,
+    KeyError,
+    OSError,
+    OverflowError,
+    RecursionError,
+    subprocess.SubprocessError,
+    Cancelled,
+)
+
+
+def _probe(root, item, cancel):
+    try:
+        if item is None:
+            sample = compute_metrics.snapshot()
+        else:
+            response, _, _ = compute_nodes.exchange(root, item, {"type": "telemetry"}, cancel, 5)
+            if type(response) is not dict or set(response) != {"telemetry"}:
+                return "unsupported", None
+            sample = response["telemetry"]
+        return "online", compute_metrics.normalize(sample)
+    except _FAILURES:
+        return ("offline" if item else "unavailable"), None
+
+
+class Monitor:
+    def __init__(self, app):
+        self.registry = compute_nodes.Registry(app.agent.settings)
+        self.home = self.registry.root
+        self.market = Market(self.home)
+        self.records = Records(self.home)
+        self.workers = {}
+        self.pool = Pool(self.registry)
+        self.spare = Spare(app, self.home)
+        # Last submitted job is retained for older single-worker clients.
+        self.trials = Trials(None, self.registry, self.records)
+        self.stop_path = self.home / "compute-stop"
+        self.lock = threading.Lock()
+        self.probe_lock = threading.Lock()
+        self.closed = threading.Event()
+        self.cache = {}
+        self.latched = False
+
+    def close(self):
+        with self.lock:
+            self.closed.set()
+            self.pool.stop()
+            jobs = list(self.workers.values())
+            for job in jobs:
+                job.stop()
+        self.spare.close()
+        self.pool.close()
+        for job in jobs:
+            job.close()
+
+    def _stopped(self):
+        if self.latched:
+            return True
+        try:
+            self.stop_path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
+
+    def change(self, action, *, device=None, threads=None, profile=None, **plan):
+        # This lock never spans SSH. A stop cannot race between preflight and queue.
+        with self.lock:
+            if self.closed.is_set():
+                raise ValueError("Compute is closing")
+            if action == "stop":
+                self.latched = True
+                self.spare.stop()
+                self.pool.stop()
+                for job in self.workers.values():
+                    job.stop()
+                try:
+                    self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
+                    compute_nodes.private(self.home, True)
+                    self.stop_path.touch(mode=0o600, exist_ok=False)
+                except FileExistsError:
+                    pass
+                except (OSError, ValueError):
+                    raise ValueError(
+                        "Stopped this session. Check permissions to save the stop."
+                    ) from None
+            elif action == "host-stop":
+                self.spare.stop()
+            elif action == "host-test":
+                if self._stopped():
+                    raise ValueError("Allow Compute before testing the laptop.")
+                self.spare.test(threads)
+            elif action == "reset":
+                try:
+                    compute_nodes.private(self.home, True)
+                    compute_nodes.private(self.stop_path)
+                    self.stop_path.unlink()
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    raise ValueError("Check the local Compute stop marker") from None
+                self.latched = False
+            elif action in ("pause", "resume"):
+                if not compute_nodes.valid_name(device):
+                    raise ValueError("Choose a registered Compute device")
+                if action == "pause":
+                    self.pool.stop(device)
+                if action == "pause" and device in self.workers:
+                    self.workers[device].stop()
+                self.registry.enable(device, action == "resume")
+            elif action == "cancel-trial":
+                if device is None:
+                    active = [j for j in self.workers.values() if j.active_device()]
+                    if len(active) > 1:
+                        raise ValueError("Choose a specific PC to stop")
+                    if active:
+                        active[0].stop()
+                elif compute_nodes.valid_name(device) and device in self.workers:
+                    self.workers[device].stop()
+                else:
+                    raise ValueError("Unknown Compute job")
+            elif action in ("queue", "schedule"):
+                if self._stopped():
+                    raise ValueError("Allow Compute before queuing a new job")
+                if not compute_nodes.valid_name(device):
+                    raise ValueError("Select a registered Compute device")
+                if self.pool.active_device() == device:
+                    raise ValueError("Stop pool mining on this PC before queuing a test.")
+                worker = self.workers.get(device)
+                if worker is None:
+                    worker = Trials(None, self.registry, self.records)
+                worker.queue(device, threads, profile, plan=plan if action == "schedule" else None)
+                self.trials = worker
+                self.workers[device] = worker
+                # Bound completed rows if machines are removed and new ones enrolled.
+                if len(self.workers) > compute_nodes.MAX_WORKERS:
+                    known = {x["id"] for x, _ in self.registry._snapshots()}
+                    self.workers = {
+                        n: j for n, j in self.workers.items() if n in known or j.active_device()
+                    }
+            else:
+                raise ValueError("Unknown Compute action")
+
+    def pool_control(self, action, **args):
+        with self.lock:
+            if action == "stop":
+                self.pool.stop()
+            elif self.closed.is_set() or self._stopped():
+                raise ValueError("Allow Compute before setting up a pool session.")
+            else:
+                if action == "host-review":
+                    return self.spare.review(**args)
+                if action == "host-start":
+                    return self.spare.start(**args)
+                busy = {job.active_device() for job in self.workers.values()}
+                if action == "review":
+                    return self.pool.review(busy, **args)
+                if action != "start":
+                    raise ValueError("Unknown pool action.")
+                self.pool.start(busy, **args)
+            return self.pool.snapshot()
+
+    def _devices(self, refresh):
+        # At most one batch of SSH probes, even with several browser tabs.
+        # POST responses use only cached readings, so Stop never waits for SSH.
+        registry = self.registry
+        if refresh:
+            self.probe_lock.acquire()
+        try:
+            snapshots = registry._snapshots()
+            rows = [(None, None), *snapshots]
+            cache = self.cache
+            if refresh and not self.closed.is_set():
+                updated = {}
+                with ThreadPoolExecutor(max_workers=compute_nodes.MAX_WORKERS + 1) as pool:
+                    live = {}
+                    for item, stamp in rows:
+                        name = item["id"] if item else "local"
+                        if item and (not item["enabled"] or item["expires"] <= time.time()):
+                            continue
+                        prior = cache.get(name)
+                        if (
+                            prior
+                            and prior[0] == stamp
+                            and time.monotonic() - prior[1] < _SAMPLE_TTL
+                        ):
+                            updated[name] = prior
+                        else:
+                            future = pool.submit(_probe, registry.root, item, self.closed)
+                            live[name] = (stamp, time.monotonic(), int(time.time()), future)
+                    for name, (stamp, start, at, future) in live.items():
+                        updated[name] = (stamp, start, at, *future.result())
+                self.cache = cache = updated
+            with self.lock:
+                busy = {x.active_device() for x in self.workers.values()}
+            result = []
+            for item, stamp in rows:
+                name = item["id"] if item else "local"
+                row = dict(
+                    id=name,
+                    label=item["label"] if item else "This laptop",
+                    kind="pc" if item else "host",
+                    busy=name in busy,
+                    profiles=item["profiles"] if item else [],
+                    expires=item["expires"] if item else None,
+                    telemetry=None,
+                    state="unavailable",
+                    observed_at=None,
+                )
+                prior = cache.get(name)
+                if item and item["expires"] <= time.time():
+                    row["state"] = "expired"
+                elif item and not item["enabled"]:
+                    row["state"] = "disabled"
+                elif (
+                    prior
+                    and prior[0] == stamp
+                    and time.monotonic() - prior[1] < 20
+                    and (not item or registry._current(item, stamp))
+                ):
+                    row.update(
+                        state=prior[3],
+                        telemetry=prior[4],
+                        observed_at=prior[2] if prior[4] else None,
+                    )
+                result.append(row)
+            return result
+        finally:
+            if refresh:
+                self.probe_lock.release()
+
+    def snapshot(self, *, refresh=True):
+        devices = self._devices(refresh)
+        with self.lock:
+            jobs = [j.status() for j in self.workers.values()]
+            active = {
+                j["device"]
+                for j in jobs
+                if j["state"] in ("queued", "running", "scheduled", "stopping", "cooldown")
+            }
+            active.add(self.pool.active_device())
+            if self.spare.busy():
+                active.add("local")
+            for device in devices:
+                device["busy"] = device["id"] in active
+            trial = self.trials.snapshot(devices)
+            stopped = self._stopped()
+            pool = self.pool.snapshot(devices)
+            rates = self.records.rates(self.trials._history())
+            compute_dedicated.annotate(self.home, devices, trial, pool, rates)
+            host = next((d["telemetry"] for d in devices if d["kind"] == "host"), None) or {}
+            return dict(
+                pool=pool,
+                spare=self.spare.snapshot(host.get("gpus")),
+                trial=trial,
+                devices=devices,
+                stopped=stopped,
+                gpu_prep=compute_gpu.snapshot(self.registry, devices, stopped),
+                benchmark=self.trials.benchmark(),
+                jobs=jobs,
+                events=self.records.events(),
+                log_error=self.records.problem,
+                market=self.market.snapshot(),
+                rates=rates,
+            )
+
+
+def route(handler, method, path):
+    if path not in ("/api/compute", "/api/compute/market", "/api/compute/pool"):
+        return False
+    if "?" in handler.path:
+        raise ValueError("Compute does not take URL parameters")
+    monitor = handler.server.app.compute
+    if path == "/api/compute/pool":
+        if method != "POST":
+            raise ValueError("Use Compute to review a session first.")
+        body = handler._body(maximum=320)
+        fields = {"action"}
+        if body.get("action") == "review":
+            fields.update(("device", "coin", "address", "threads", "minutes"))
+            if "gpu" in body:
+                if body["gpu"] is not True:
+                    raise ValueError("Only include gpu when requesting a combined trial.")
+                fields.add("gpu")
+        elif body.get("action") == "host-review":
+            fields.update(("address", "threads"))
+        elif body.get("action") in ("start", "host-start"):
+            fields.update(("ticket", "confirmed"))
+        elif body.get("action") != "stop":
+            raise ValueError("Unknown pool action.")
+        if set(body) != fields:
+            raise ValueError("Unexpected or missing pool fields.")
+        handler._json(monitor.pool_control(**body))
+        return True
+    if path == "/api/compute/market":
+        body = handler._body(maximum=64) if method == "POST" else None
+        if body == {"action": "pool-rates"}:
+            handler._json(monitor.market.pool_rates())
+        elif body == {"action": "refresh"}:
+            handler._json(monitor.market.refresh())
+        else:
+            raise ValueError("Choose Refresh rates")
+        return True
+    if method == "POST":
+        body = handler._body(maximum=256)
+        action = body.get("action")
+        fields = {"action"}
+        if action in ("queue", "schedule"):
+            fields.update(("profile", "threads", "device"))
+            if action == "schedule":
+                fields.update(("runs", "start_at", "end_at", "cooldown"))
+        elif action == "host-test":
+            fields.add("threads")
+        elif action == "cancel-trial" and "device" in body:
+            if not compute_nodes.valid_name(body["device"]):
+                raise ValueError("Choose a PC")
+            fields.add("device")
+        elif action in ("pause", "resume"):
+            fields.add("device")
+        handler._keys(body, fields, fields)
+        monitor.change(**body)
+    handler._json(monitor.snapshot(refresh=method == "GET"))
+    return True

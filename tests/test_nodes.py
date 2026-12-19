@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import test_qwen_warm
 
-from jarvis import agent_nodes, coder, nodes, qwen4
+from jarvis import agent_nodes, coder, compute_metrics, nodes, qwen4
 from jarvis.projects import ProjectService
 from jarvis.streaming import Cancelled
 
@@ -174,8 +174,12 @@ class NodeWebTests(test_qwen_warm.WarmWebFixture):
         self.fail("Agent job did not settle")
 
     def test_monitor_is_authenticated_and_cannot_revive_rpc(self):
-        self.assertEqual(self.request("/api/compute")[0], 404)
-        self.assertIn(self.request("/api/compute", {"mode": "shared"})[0], (400, 404, 405))
+        self.assertEqual(self.request("/api/compute", headers={"Authorization": ""})[0], 403)
+        with patch.object(compute_metrics, "snapshot", side_effect=OSError):
+            hub = self.api("compute")
+        self.assertNotIn("peer", [device["id"] for device in hub["devices"]])
+        self.assertFalse(hub["trial"]["eligible"])
+        self.api("compute", {"mode": "shared"}, 400)
         self.assertEqual(self.request("/api/agents", headers={"Authorization": ""})[0], 403)
         self.api("model-load", dict(self.model, endpoint="other"), 400)
         self.api("agents/run", dict(self.task, endpoint="other"), 400)
