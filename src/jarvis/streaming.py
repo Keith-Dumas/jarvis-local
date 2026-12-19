@@ -1,8 +1,17 @@
 """Accumulate complete calls before any tool action is considered."""
 
 import json
+import re
 import sys
 from io import StringIO
+
+# Qwen chat templates recognize these even inside a JSON string.
+_CONTROL_START = re.compile(r"<(?=\||/?(?:think|tool_call|tool_response)>|tts_)")
+
+
+def quote_untrusted(value):
+    """Preserve JSON data without literal model control tokens."""
+    return _CONTROL_START.sub(r"\\u003c", json.dumps(value, ensure_ascii=False))
 
 
 class StreamError(RuntimeError):
@@ -52,7 +61,19 @@ def generation_stats(chunk):
         rate = (count - prefill_tokens) * scale / duration
     if type(rate) not in (int, float) or not 0 < rate <= sys.float_info.max:
         return None
-    return {"generated_tokens": count, "tokens_per_second": rate}
+    stats = {"generated_tokens": count, "tokens_per_second": rate}
+    if isinstance(timings, dict) and chunk.get("done") is True:
+        # llama.cpp reports evaluated tokens and reused tokens separately.
+        # Never infer cache hits from timing, or treat input tokens as output.
+        cached, evaluated = timings.get("cache_n"), timings.get("prompt_n")
+        if (
+            type(cached) is type(evaluated) is int
+            and cached >= 0
+            and evaluated >= 0
+            and 0 < cached + evaluated <= 2**53 - 1
+        ):
+            stats.update(cached_tokens=cached, evaluated_tokens=evaluated)
+    return stats
 
 
 class MessageAccumulator:

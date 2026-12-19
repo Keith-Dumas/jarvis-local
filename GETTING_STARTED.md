@@ -1,8 +1,10 @@
-# Start using JARVIS Local 2.4
+# Start using JARVIS Local 2.5
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
 computer, phone and GPU are optional for this first run.
+
+[Find every screen](USER_GUIDE.md) · [Connect a model and check tool permissions](MODEL_TOOLS.md)
 
 ## 1. Install on Linux
 
@@ -31,7 +33,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.4.0`. The installer creates a private `.venv` and checks the
+Expect `2.5.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
@@ -158,7 +160,7 @@ need one chat model to begin.
 .venv/bin/jarvis ask "Give me a one-sentence greeting." --model qwen3.5:4b --no-stream
 ```
 
-In **Chat**, select the same installed model and start a new conversation.
+In **Models**, choose **Refresh availability**. In **Chat**, select the same installed model and start a new conversation.
 Ask “What flowers does the garden contain in my imported file?” Check
 the source behind the answer. Model quality and tool support vary.
 
@@ -237,6 +239,9 @@ cancellation. Check the device before retrying because it may still be finishing
 - A ready PC or phone can answer a separate task in **One remote agent**
   mode without loading the laptop model. Coding clients use a
   [restricted API](AGENT_CLIENT.md) and cannot approve actions or manage PCs.
+
+**Save team** remembers the selection in this browser. Check the recipients
+again each time you send.
 
 ### Optional outside review
 

@@ -6,7 +6,16 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import learning_recall, qwen4, qwen4_adapters, qwen4_compare, qwen4_dataset, qwen4_trial
+from . import (
+    learning_recall,
+    qwen4,
+    qwen4_adapters,
+    qwen4_compare,
+    qwen4_dataset,
+    qwen4_style_check,
+    qwen4_trial,
+    writing_style,
+)
 from .auto_learning import Plans, validate_model
 from .learning_coverage import coverage
 from .learning_dataset import LearningDataset
@@ -91,6 +100,14 @@ class LearningJobs:
 
             def report(**updates):
                 with self.lock:
+                    # A stop can arrive after the last inference check but before
+                    # publication. Serialize that decision with cancel_current().
+                    if (
+                        action in ("qwen-style-check", "qwen-blind-draft")
+                        and updates.get("state") == "complete"
+                        and self.cancel.is_set()
+                    ):
+                        updates = {"state": "cancelled"}
                     self.job = {**self.job, **updates}
 
             def run():
@@ -158,7 +175,7 @@ class LearningJobs:
                 model=model,
                 digest=digest,
             )
-        qwen4_trial.prepare(self.backend, model, "reviewed", digest)
+        qwen4_trial.prepare(self.backend, model, "reviewed", digest, for_training=True)
         return self._run(
             "qwen-trial",
             lambda cancel, progress: qwen4_trial.run(
@@ -331,6 +348,8 @@ def route(handler, method, path):
         "qwen-activate",
         "qwen-rollback",
         "qwen-evaluate",
+        "qwen-style-check",
+        "qwen-blind-draft",
     }:
         handler._keys(query, set(), set())
         body = handler._body()
@@ -340,6 +359,8 @@ def route(handler, method, path):
             "qwen-activate": {"model", "adapter_id"},
             "qwen-rollback": {"model"},
             "qwen-evaluate": {"model", "adapter_id"},
+            "qwen-style-check": {"model", "adapter_id"},
+            "qwen-blind-draft": {"model", "adapter_id", "question"},
         }[action]
         handler._keys(body, required, required)
         model = body["model"]
@@ -349,14 +370,23 @@ def route(handler, method, path):
             result = jobs.plans.configure(**body)
         elif action == "qwen-disable":
             result = jobs.plans.disable(model)
-        elif action == "qwen-evaluate":
+        elif action in ("qwen-evaluate", "qwen-style-check", "qwen-blind-draft"):
             ident = body["adapter_id"]
             if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{64}", ident):
                 raise ValueError("Choose an adapter to evaluate")
+            evaluate = {
+                "qwen-evaluate": qwen4_adapters.evaluate,
+                "qwen-style-check": qwen4_style_check.evaluate,
+                "qwen-blind-draft": qwen4_style_check.blind_draft,
+            }[action]
+            extra = {}
+            if action == "qwen-blind-draft":
+                qwen4_style_check.validate_task(body["question"])
+                extra["question"] = body["question"]
             result = jobs._run(
-                "qwen-evaluate",
-                lambda cancel, progress: qwen4_adapters.evaluate(
-                    jobs.backend, model, ident, cancel, progress
+                action,
+                lambda cancel, progress: evaluate(
+                    jobs.backend, model, ident, cancel, progress, **extra
                 ),
                 model=model,
                 adapter_id=ident,
@@ -392,6 +422,9 @@ def route(handler, method, path):
                 {"id": item["id"], "name": item["name"]} for item in ProjectService(jobs.db).list()
             ],
         }
+    elif method == "GET" and action == "writing-style":
+        handler._keys(query, set(), set())
+        result = writing_style.profile(jobs.db)
     elif method == "GET" and action == "coverage":
         handler._keys(query, set(), set())
         result = coverage(jobs.db)
@@ -435,6 +468,7 @@ def route(handler, method, path):
             # server recomputes it independently when the user saves the plan.
             result["group_order"] = sorted({p["group"] for p in result["pairs"]}, key=fingerprint)
             result["saved_selection"] = jobs.plans.selection(models[0], result["pairs"])
+            result["comparison_keys"] = qwen4_dataset.comparison_keys(result["pairs"])
             result["trial_fit"] = qwen4_dataset.trial_fit(
                 models[0], result["pairs"], result["holdout_groups"]
             )
@@ -535,7 +569,17 @@ def route(handler, method, path):
     handler._json(
         result,
         202
-        if action in {"train", "qwen-trial", "qwen-compare", "qwen-evaluate", "compare", "ask"}
+        if action
+        in {
+            "train",
+            "qwen-trial",
+            "qwen-compare",
+            "qwen-evaluate",
+            "qwen-style-check",
+            "qwen-blind-draft",
+            "compare",
+            "ask",
+        }
         else 200,
     )
     return True

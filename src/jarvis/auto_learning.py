@@ -143,6 +143,7 @@ class Plans:
             raise ValueError("Choose examples from the current preview in display order.")
         if not selected["evaluation_count"] or not selected["train_count"]:
             raise ValueError("Choose examples from at least two conversation or source groups")
+        qwen4_dataset.require_clean_split(selected)
         if qwen4_trial.installed(model):
             fit = qwen4_dataset.trial_fit(model, selected["pairs"], selected["holdout_groups"])
             if not fit or fit["skipped"]:
@@ -219,6 +220,7 @@ class Plans:
                     reason="This checkpoint already has a trial for this selection.",
                 )
                 return existing
+            qwen4_dataset.require_clean_split(selected)
             verified = model_drop.prepare(model, plan["trigger"], stamps, cancel, progress)
             if cancel.is_set():
                 raise Cancelled("Plan stopped")

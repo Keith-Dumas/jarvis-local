@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -31,6 +33,7 @@ from . import (
     model_controls,
     ocr_web,
     organizer_web,
+    people_web,
     phone,
     project_web,
     qwen4,
@@ -48,7 +51,6 @@ from .ollama import OllamaClient, new_qwen_turn
 from .profile import ProfileService, token
 from .projects import ProjectService
 from .routing import MODELS, QWEN_POLICIES
-from .runtime import public_provider_error
 from .runtime import snapshot as runtime_snapshot
 from .streaming import Cancelled
 from .warm_runner import WarmSlot, release_idle
@@ -69,6 +71,7 @@ class Job:
 class WebApp:
     def __init__(self, agent: JarvisAgent, token: str | None = None):
         self.agent = agent
+        self.display_inventory = model_controls.DisplayInventory()
         # Keep the spawning thread alive while an idle model is available.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-chat")
         self.warm = WarmSlot(agent.settings.database)
@@ -329,6 +332,8 @@ class LocalServer(ThreadingHTTPServer):
             self.app.watcher.thread.join(timeout=5)
         if self.app.import_thread:
             self.app.import_thread.join(timeout=5)
+        if isinstance(self.app.agent.ollama, OllamaClient):
+            self.app.agent.ollama.close()
         super().server_close()
 
 
@@ -378,6 +383,29 @@ def accepts_gzip(values):
     return found
 
 
+# Explicit public files only. Never include runtime data, API calls or download tickets.
+_STATIC = Path(__file__).parent / "static"
+_ASSETS = frozenset(
+    """
+    app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
+    operations.js organizer.js instagram-people.js learning.js phone.js computers.js
+    compute.js compute_earnings.js compute_spare.js compute_pool.js compute_gpu.js style.css
+    """.split()
+)
+
+
+@lru_cache(maxsize=24)
+def _packed_asset(file, stamp):
+    """Keep only bounded, compressed frontend files. File replacements invalidate the key."""
+    raw = file.read_bytes()
+    packed = gzip.compress(raw, compresslevel=3, mtime=0)
+    return _asset_tag(packed), packed
+
+
+def _asset_tag(data):
+    return '"' + hashlib.sha256(data).hexdigest() + '"'
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "JarvisLocal"
 
@@ -395,6 +423,7 @@ class Handler(BaseHTTPRequestHandler):
         length=None,
         download_name=None,
         encoded=None,
+        asset_tag=None,
     ):
         self.send_response(status)
         if encoded is not None:
@@ -402,7 +431,11 @@ class Handler(BaseHTTPRequestHandler):
             if encoded:
                 self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
+        if asset_tag:
+            self.send_header("Cache-Control", "private, no-cache, must-revalidate")
+            self.send_header("ETag", asset_tag)
+        else:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
@@ -419,6 +452,34 @@ class Handler(BaseHTTPRequestHandler):
                 "attachment; filename*=UTF-8''" + quote(download_name, safe=""),
             )
         self.end_headers()
+
+    def _asset(self, filename):
+        # Keep the launch page (which may be opened with a token fragment)
+        # out of all caches. Only the exact CSS/JS allowlist has validators.
+        file = _STATIC / filename
+        kind = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[file.suffix]
+        encoded = accepts_gzip(self.headers.get_all("Accept-Encoding", []))
+        if encoded:
+            stat = file.stat()
+            tag, data = _packed_asset(
+                file, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            )
+        else:
+            data = file.read_bytes()
+            tag = _asset_tag(data)
+        if filename == "index.html":
+            tag = None
+        elif any(
+            part.strip().removeprefix("W/") in {tag, "*"}
+            for value in self.headers.get_all("If-None-Match", [])
+            for part in value.split(",")
+        ):
+            self._headers(304, kind + "; charset=utf-8", encoded=encoded, asset_tag=tag)
+            return
+        self._headers(
+            content_type=kind + "; charset=utf-8", length=len(data), encoded=encoded, asset_tag=tag
+        )
+        self.wfile.write(data)
 
     def _json(self, body, status=200):
         raw = json.dumps(body, ensure_ascii=False).encode()
@@ -500,6 +561,9 @@ class Handler(BaseHTTPRequestHandler):
             self._guard()
             path = urlsplit(self.path).path
             app = self.server.app
+            if method == "GET" and path.startswith("/") and (path == "/" or path[1:] in _ASSETS):
+                self._asset("index.html" if path == "/" else path[1:])
+                return
             db = app.agent.database
             if compute.route(self, method, path):
                 return
@@ -526,90 +590,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if organizer_web.route(self, method, path):
                 return
+            if people_web.route(self, method, path):
+                return
             if import_web.route(self, method, path):
                 return
-            if method == "GET" and path in {
-                "/",
-                "/app.js",
-                "/imports.js",
-                "/continuity.js",
-                "/projects.js",
-                "/ocr.js",
-                "/dashboard.js",
-                "/tokens.js",
-                "/shell.js",
-                "/operations.js",
-                "/organizer.js",
-                "/instagram-people.js",
-                "/learning.js",
-                "/phone.js",
-                "/computers.js",
-                "/compute.js",
-                "/compute_earnings.js",
-                "/compute_spare.js",
-                "/compute_pool.js",
-                "/compute_gpu.js",
-                "/style.css",
-            }:
-                filename = {
-                    "/": "index.html",
-                    "/app.js": "app.js",
-                    "/imports.js": "imports.js",
-                    "/continuity.js": "continuity.js",
-                    "/projects.js": "projects.js",
-                    "/ocr.js": "ocr.js",
-                    "/dashboard.js": "dashboard.js",
-                    "/tokens.js": "tokens.js",
-                    "/shell.js": "shell.js",
-                    "/operations.js": "operations.js",
-                    "/organizer.js": "organizer.js",
-                    "/instagram-people.js": "instagram-people.js",
-                    "/learning.js": "learning.js",
-                    "/phone.js": "phone.js",
-                    "/computers.js": "computers.js",
-                    "/compute.js": "compute.js",
-                    "/compute_earnings.js": "compute_earnings.js",
-                    "/compute_spare.js": "compute_spare.js",
-                    "/compute_pool.js": "compute_pool.js",
-                    "/compute_gpu.js": "compute_gpu.js",
-                    "/style.css": "style.css",
-                }[path]
-                raw = (Path(__file__).parent / "static" / filename).read_bytes()
-                content_type = {
-                    "/": "text/html",
-                    "/app.js": "text/javascript",
-                    "/imports.js": "text/javascript",
-                    "/continuity.js": "text/javascript",
-                    "/projects.js": "text/javascript",
-                    "/ocr.js": "text/javascript",
-                    "/dashboard.js": "text/javascript",
-                    "/tokens.js": "text/javascript",
-                    "/shell.js": "text/javascript",
-                    "/operations.js": "text/javascript",
-                    "/organizer.js": "text/javascript",
-                    "/instagram-people.js": "text/javascript",
-                    "/learning.js": "text/javascript",
-                    "/phone.js": "text/javascript",
-                    "/computers.js": "text/javascript",
-                    "/compute.js": "text/javascript",
-                    "/compute_earnings.js": "text/javascript",
-                    "/compute_spare.js": "text/javascript",
-                    "/compute_pool.js": "text/javascript",
-                    "/compute_gpu.js": "text/javascript",
-                    "/style.css": "text/css",
-                }[path]
-                self._headers(content_type=content_type + "; charset=utf-8", length=len(raw))
-                self.wfile.write(raw)
-            elif method == "GET" and path == "/api/status":
-                try:
-                    provider = app.agent.ollama
-                    if isinstance(provider, OllamaClient):
-                        provider = OllamaClient(app.agent.settings.ollama_url, timeout=3)
-                    models, error = provider.models(), None
-                except Exception as exc:
-                    models, error = [], public_provider_error(exc)
-                    if isinstance(app.agent.ollama, OllamaClient):
-                        models = qwen4.installed_models()
+            if method == "GET" and path == "/api/status":
+                models, error = app.display_inventory.models(
+                    app.agent, refresh=self.headers.get("Cache-Control") == "no-cache"
+                )
                 policy = model_controls.read_policy(db)
                 self._json(
                     {
@@ -637,12 +625,19 @@ class Handler(BaseHTTPRequestHandler):
                         "inbox": str(app.agent.settings.inbox),
                         "policy": app.agent.tools.policy,
                         "tools": [schema["function"] for schema in app.agent.tools.schemas],
+                        "access": app.agent.tools.catalog_access(),
                     }
                 )
             elif method == "GET" and path == "/api/model-state":
                 self._json(app.model_state())
             elif method == "GET" and path == "/api/model-settings":
-                self._json(model_controls.snapshot(app.agent))
+                self._json(
+                    model_controls.snapshot(
+                        app.agent,
+                        inventory=app.display_inventory,
+                        refresh=self.headers.get("Cache-Control") == "no-cache",
+                    )
+                )
             elif method == "GET" and path == "/api/runtime":
                 self._json(runtime_snapshot(app))
             elif method == "GET" and path == "/api/project-brief":

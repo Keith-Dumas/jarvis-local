@@ -94,7 +94,37 @@ for (const [platform, name] of Object.entries(sourceNames)) {
     ? 'user messages · GPT replies excluded' : 'messages from your confirmed names'), summary, browse);
   priorityGrid.append(card);
 }
+const writingSummary = node('div', undefined, 'writing-summary');
+writingSummary.setAttribute('aria-live', 'polite');
+async function checkWritingStyle() {
+  const request = coverageRequest;
+  writingSummary.replaceChildren(node('p', 'Checking approved replies…', 'muted'));
+  let stats;
+  try {
+    stats = await api('learning/writing-style');
+  } catch (error) {
+    if (request === coverageRequest) writingSummary.replaceChildren(node('p', error.message, 'conflict'));
+    return;
+  }
+  if (request !== coverageRequest) return;
+  writingSummary.replaceChildren(node('p', stats.replies + (stats.replies === 1 ? ' distinct reply' : ' distinct replies')
+    + ' · ' + stats.threads + (stats.threads === 1 ? ' conversation' : ' conversations')
+    + ' · ' + stats.duplicates + ' repeated · ' + stats.stale + ' outdated'));
+  if (stats.limited) writingSummary.append(node('small', 'Checked ' + stats.limit
+    + ' approvals, sampling across conversations.'));
+  if (stats.replies) {
+    const measurements = ['Median length ' + stats.median_words + (stats.median_words === 1 ? ' word' : ' words'),
+      stats.punctuated_pct + '% end in punctuation', 'about ' + stats.emoji_pct + '% include emoji'];
+    if (stats.lowercase_pct !== null) measurements.push(stats.lowercase_pct + '% of first letters are lowercase');
+    writingSummary.append(node('p', measurements.join(' · '), 'muted'));
+  }
+  writingSummary.append(node('p', stats.ready
+    ? 'In personal Qwen 4 chat, try “Write in my style: I’ll be five minutes late.” The profile shares only these measurements with local Qwen. No training needed.'
+    : 'Approve at least ' + stats.min_replies + ' different replies across ' + stats.min_threads
+      + ' conversations before asking Qwen 4 to write in your style.'));
+}
 async function refreshCoverage() {
+  writingSummary.replaceChildren();
   const request = ++coverageRequest;
   try {
     const data = await api('learning/coverage');
@@ -231,6 +261,7 @@ function sourceSample(label, platform, mode) {
 filtersPanel.append(node('summary', 'Filter by account, conversation, import or project'), filterGrid, findLearning);
 candidateForm.append(node('h3', 'Find writing-style examples'),
   node('p', 'Review your replies to GPT or Instagram contacts. Only your approved replies become targets. The preceding message provides context.', 'muted'),
+  learningButton('Check my writing style', checkWritingStyle), writingSummary,
   sourceSample('Preview ChatGPT replies', 'chatgpt', 'filtered'),
   sourceSample('Preview Instagram replies', 'instagram', 'sample'),
   node('p', 'To cover more conversations, review one pending reply from each thread with no approved examples. Short replies and emoji are included.', 'muted'),
@@ -285,10 +316,23 @@ async function loadLearningCandidates() {
   candidateResults.replaceChildren();
   if (mode !== 'filtered') candidateResults.append(node('p', page.candidates.length + (page.candidates.length === 1 ? ' pending reply from ' : ' pending replies from ') + page.conversations + (page.conversations === 1 ? ' conversation.' : ' conversations.')));
   if (filters.thread_id) candidateResults.append(node('p', 'Reviewing one conversation. Unavailable accounts are kept separate by conversation.', 'muted'));
+  const sourceName = sourceNames[filters.platform];
+  const diversity = node('div');
+  if (mode === 'new') {
+    const count = page.already_covered;
+    diversity.append(node('p', 'Current approvals cover ' + count + ' ' + sourceName +
+      (count === 1 ? ' conversation.' : ' conversations.') +
+      ' Each suggestion comes from a different conversation with no current approval.', 'muted'));
+    candidateResults.append(diversity);
+  }
   const choices = [];
   if (!page.candidates.length) candidateResults.append(node('p', 'No eligible examples on this page.'));
   for (const example of page.candidates) {
     const card = reviewText(example);
+    if (mode === 'new' && example.repeated_reply) {
+      card.append(node('p', 'This wording matches an approved ' + sourceName +
+        ' reply in another conversation. Case and spacing are ignored.', 'muted'));
+    }
     if (Number.isInteger(example.tokens)) {
       const over = example.tokens > page.token_limit;
       card.append(node('p', example.tokens + ' tokens' + (over ? ' · Too long for this trial' : ' · Fits this trial'), over ? 'conflict' : 'muted'));
@@ -302,7 +346,7 @@ async function loadLearningCandidates() {
       const label = node('label', ' Include this reply');
       label.prepend(check);
       card.append(label);
-      choices.push({check, selection});
+      choices.push({check, selection, card, repeated: example.repeated_reply});
     }
     const review = async decision => {
       await api('learning/style', {...selection, decision});
@@ -315,7 +359,7 @@ async function loadLearningCandidates() {
   }
   if (choices.length) {
     const approve = learningButton('Approve selected replies', async () => {
-      const items = choices.filter(c => c.check.checked).map(c => c.selection);
+      const items = choices.filter(c => !c.card.hidden && c.check.checked).map(c => c.selection);
       if (!items.length) return;
       const saved = await api('learning/approve-batch', {items});
       learningNotice.textContent = 'Approved ' + saved.approved + (saved.approved === 1 ? ' reply.' : ' replies.') + ' Review the training dataset to see the split.';
@@ -324,7 +368,7 @@ async function loadLearningCandidates() {
         refreshReviewedExamples(), updateLearningPreview()]);
     });
     const syncSelection = () => {
-      const n = choices.filter(c => c.check.checked).length;
+      const n = choices.filter(c => !c.card.hidden && c.check.checked).length;
       approve.textContent = 'Approve selected replies (' + n + ')';
       approve.disabled = !n;
     };
@@ -332,7 +376,22 @@ async function loadLearningCandidates() {
     syncSelection();
     const all = node('button', 'Select all displayed pending replies', 'quiet');
     all.type = 'button';
-    all.onclick = () => { for (const c of choices) c.check.checked = true; syncSelection(); };
+    all.onclick = () => { for (const c of choices) c.check.checked = !c.card.hidden; syncSelection(); };
+    const repeats = choices.filter(c => c.repeated);
+    if (mode === 'new' && repeats.length && repeats.length < choices.length) {
+      const toggle = node('button', 'Hide repeated replies (' + repeats.length + ')', 'quiet');
+      toggle.type = 'button';
+      toggle.onclick = () => {
+        const hide = !repeats[0].card.hidden;
+        for (const c of repeats) {
+          c.card.hidden = hide;
+          if (hide) c.check.checked = false;
+        }
+        toggle.textContent = (hide ? 'Show' : 'Hide') + ' repeated replies (' + repeats.length + ')';
+        syncSelection();
+      };
+      diversity.append(toggle);
+    }
     candidateResults.append(all, approve);
   }
   const excluded = Object.entries(page.exclusions || {}).filter(([, count]) => count);
@@ -509,6 +568,58 @@ function setTrainButtonState() {
   exportQwen4.disabled = !learningPreview || learningPreview.model !== model?.id;
 }
 
+// Measure the exact selection without requesting, storing or sending more text.
+// This is a warning about repeated wording, not a model quality score.
+function showSplitQuality(container, pairs, holdout, data) {
+  container.replaceChildren();
+  if (!holdout.size || !pairs.length) return false;
+  const keys = new Map(data.pairs.map((pair, i) => [pair, data.comparison_keys[i]]));
+  const training = pairs.filter(p => !holdout.has(p.group));
+  const test = pairs.filter(p => holdout.has(p.group));
+  if (!training.length || !test.length) return false;
+  const number = p => '#' + (data.pairs.indexOf(p) + 1);
+  const prompts = new Map(training.map(p => [keys.get(p)[0], p]));
+  const replies = new Map(training.map(p => [keys.get(p)[1], p]));
+  const exact = new Map(training.map(p => [keys.get(p).join(','), p]));
+  const matches = [], duplicates = [];
+  for (const pair of test) {
+    const both = exact.get(keys.get(pair).join(','));
+    if (both) {
+      duplicates.push(number(pair) + ' and ' + number(both));
+      continue;
+    }
+    const prompt = prompts.get(keys.get(pair)[0]);
+    const answer = replies.get(keys.get(pair)[1]);
+    if (prompt || answer) matches.push(number(pair) + ' matches '
+      + [prompt && 'the prompt in ' + number(prompt), answer && 'the reply in ' + number(answer)]
+        .filter(Boolean).join(' and '));
+  }
+  const style = p => p.id.startsWith('style:');
+  const trainedStyle = training.filter(style);
+  const testedStyle = test.filter(style);
+  if (trainedStyle.length || testedStyle.length) {
+    const threads = new Set(testedStyle.map(p => p.group)).size;
+    container.append(node('p', 'Your replies · ' + trainedStyle.length + ' for training · '
+      + testedStyle.length + ' held out across ' + threads + (threads === 1 ? ' conversation' : ' conversations'), 'muted'));
+    if (!trainedStyle.length || !threads) container.append(node('p',
+      'To test writing style, include your replies in both training and evaluation.', 'conflict'));
+    else if (threads === 1) container.append(node('p',
+      'Only one conversation tests your style. Add more conversations for a broader test.', 'muted'));
+  }
+  if (duplicates.length) container.append(node('p',
+    'Training blocked. Both the prompt and reply match across the split in ' + duplicates.join(', ')
+    + '. Uncheck one copy in Automatic Qwen training.', 'conflict'));
+  if (matches.length) {
+    const warnings = node('details');
+    warnings.append(node('summary', matches.length + ' of ' + test.length
+      + ' held-out examples repeat training text', 'conflict'),
+      node('p', 'Repeated prompts or replies can make the test easier. Review these matches before trusting the result.'),
+      ...matches.map(text => node('p', text)));
+    container.append(warnings);
+  } else if (!duplicates.length) container.append(node('p', 'No repeated prompts or replies across the split after ignoring case and spacing.', 'muted'));
+  return duplicates.length > 0;
+}
+
 async function updateLearningPreview() {
   const request = ++learningPreviewRequest;
   const model = trainingModels.get(learningModel.value);
@@ -550,6 +661,14 @@ async function updateLearningPreview() {
   else if (!data.available) learningOverview.append(node('p', 'The selected training checkpoint is unavailable.', 'conflict'));
   if (model.trial) {
     learningOverview.append(node('p', 'Local trials need at least two conversation or source groups. Each prompt and reply must fit together in 64 tokens. Longer examples are skipped.', 'muted'));
+    const quality = node('div', undefined, 'split-quality');
+    const blocked = showSplitQuality(quality, data.pairs.filter((_, i) => !data.trial_fit
+      || fit.lengths[i] <= fit.limit), new Set(data.holdout_groups), data);
+    if (blocked && learningPreview) {
+      learningPreview.canTest = false;
+      setTrainButtonState();
+    }
+    learningOverview.append(quality);
     if (data.trial_fit) learningOverview.append(node('p', 'Fits this trial · ' + fit.train_count
       + ' training · ' + fit.evaluation_count + ' held out · ' + fit.skipped + ' too long',
       fit.train_count && fit.evaluation_count ? 'muted' : 'conflict'));
@@ -706,20 +825,32 @@ async function refreshLearningState() {
   renderTrainingModels(data.models, data.preferred_model);
   const running = data.job?.state === 'running';
   learningJob.dataset.running = String(running);
+  for (const button of versionList.querySelectorAll('.qwen-style-check')) button.disabled = running;
+  for (const form of versionList.querySelectorAll('.qwen-blind-draft form')) syncDraftSubmit(form);
   setTrainButtonState();
   const jobSignature = JSON.stringify(data.job);
   if (jobSignature !== displayedLearningJob) {
     displayedLearningJob = jobSignature;
     learningJob.replaceChildren();
     if (data.job) {
-      const title = {compare: 'Comparison', train: 'Training', 'qwen-trial': 'Qwen 4 trial', 'qwen-evaluate': 'Writing and tool checks', ask: 'Adapter reply'}[data.job.action];
-      const stage = data.job.progress?.stage?.replaceAll('_', ' ');
+      const title = {compare: 'Comparison', train: 'Training', 'qwen-trial': 'Qwen 4 trial', 'qwen-evaluate': 'Writing and tool checks',
+        'qwen-style-check': 'Writing style comparison', 'qwen-blind-draft': 'Blind draft', ask: 'Adapter reply'}[data.job.action];
+      const styleCheck = data.job.action === 'qwen-style-check';
+      const blind = data.job.action === 'qwen-blind-draft';
+      const stage = (styleCheck || blind) && !running ? '' : data.job.progress?.stage?.replaceAll('_', ' ');
       const status = [title, data.job.state, stage].filter(Boolean).join(' · ');
       const text = node('p', status);
       text.setAttribute('role', 'status');
       learningJob.append(text);
       if (data.job.model) {
         learningJob.append(node('p', trainingModels.get(data.job.model)?.name || data.job.model, 'muted'));
+      }
+      if (styleCheck || blind) {
+        learningJob.append(node('p', 'Adapter · ' + data.job.adapter_id.slice(0, 10), 'muted'));
+        if (data.job.state === 'complete') {
+          if (blind) addBlindDrafts(learningJob, data.job.result.drafts);
+          else addStyleComparison(learningJob, data.job.result);
+        }
       }
       const {done, total} = data.job.progress || {};
       if (running && Number.isFinite(done) && Number.isFinite(total) && total > 0) {
@@ -728,6 +859,8 @@ async function refreshLearningState() {
         progress.value = done;
         progress.setAttribute('aria-label', stage || title);
         learningJob.append(progress);
+        if (styleCheck || blind) learningJob.append(node('span', ' ' + done + ' of ' + total +
+          (blind ? ' drafts written' : ' replies checked'), 'muted'));
       }
       if (data.job.error) learningJob.append(node('p', data.job.error, 'conflict'));
       if (data.job.action === 'qwen-evaluate' && data.job.state === 'complete') {
@@ -985,6 +1118,8 @@ function showPlanChoices(data) {
   });
   const tally = node('p');
   const trigger = node('select');
+  const quality = node('div', undefined, 'split-quality');
+  quality.setAttribute('aria-live', 'polite');
   trigger.setAttribute('aria-label', 'Automatic training trigger');
   if (trainingModels.get(data.model)?.trial) trigger.append(new Option('Use the installed model when idle', 'installed'));
   trigger.append(new Option('Wait for files in JarvisModels', 'drop'));
@@ -1013,7 +1148,8 @@ function showPlanChoices(data) {
       else if (holdout.has(row.pair.group)) {row.split.textContent = 'Held out'; ++held;}
       else row.split.textContent = 'Training';
     }
-    confirm.disabled = groups.size < 2;
+    const blocked = showSplitQuality(quality, chosen.map(row => row.pair), holdout, data);
+    confirm.disabled = groups.size < 2 || blocked;
     tally.textContent = groups.size < 2 ? 'Choose at least two groups.' :
       (chosen.length - held) + ' for training · ' + held + ' held out · ' + groups.size + ' groups';
   }
@@ -1030,7 +1166,7 @@ function showPlanChoices(data) {
   planChoices.replaceChildren(node('h4', 'Choose the training examples'),
     node('p', 'Check the text and adjust the selection. Entire source groups stay together for evaluation.', 'muted'),
     pick('Writing style', ['style']), pick('Statements and sources', ['recall', 'grounded']),
-    pick('All eligible', Object.keys(kindNames)), selection, tally, trigger);
+    pick('All eligible', Object.keys(kindNames)), selection, tally, quality, trigger);
   if (saved && saved.total > saved.indices.length) planChoices.append(node('p',
     'Some saved examples are outside this preview or no longer approved. Saving replaces the plan with just the checked examples.', 'conflict'));
   if (!data.trial_fit) planChoices.append(node('p', 'JARVIS will check the token count once the model is available. If any selected text is too long, training pauses.', 'muted'));
@@ -1067,6 +1203,140 @@ function addEvaluation(container, report) {
   if (report.regressions.length) container.append(node('p', 'Regressions · ' + report.regressions.join(', ').replaceAll('_', ' '), 'conflict'));
 }
 
+function addStyleComparison(container, result) {
+  const {prompts, sample, arms, skipped} = result;
+  const section = node('section', undefined, 'style-comparison');
+  const number = n => Number.isFinite(n) ? String(Math.round(n * 10) / 10) : '—';
+  const table = node('table');
+  table.append(node('caption', prompts + ' synthetic prompts per version'));
+  const header = table.createTHead().insertRow();
+  for (const title of ['Measure', 'Original', 'Profile', 'Adapter']) {
+    const th = node('th', title);
+    th.scope = 'col';
+    header.append(th);
+  }
+  const body = table.createTBody();
+  const metrics = [
+    ['Required words', arm => arm.passed + '/' + prompts],
+    ['Finished replies', arm => arm.complete + '/' + prompts],
+    ['Format match', arm => Number.isFinite(arm.format_match_pct) ? number(arm.format_match_pct) + '%' : '—'],
+    ['Median words', arm => number(arm.median_words)],
+    ['Median time', arm => !Number.isFinite(arm.median_ms) ? '—' : arm.median_ms >= 1000
+      ? number(arm.median_ms / 1000) + ' s' : Math.round(arm.median_ms) + ' ms']
+  ];
+  for (const [label, value] of metrics) {
+    const row = body.insertRow();
+    const th = node('th', label);
+    th.scope = 'row';
+    row.append(th);
+    for (const arm of [arms.base, arms.profile, arms.adapter]) row.append(node('td', value(arm)));
+  }
+  section.append(table,
+    node('p', 'Training sample · ' + sample.replies + ' replies across ' + sample.threads +
+      (sample.threads === 1 ? ' conversation' : ' conversations') + ' · ' + number(sample.median_words) + ' words per reply (median)'),
+    node('p', 'Profile uses the original model with a writing guide derived only from training replies. ' +
+      'Format match compares capitalization, punctuation and emoji rates with those replies. ' +
+      'The word check looks for expected words or phrases. These checks cannot judge writing quality.', 'muted'));
+  if (skipped) section.append(node('p', skipped +
+    (skipped === 1 ? ' training example was' : ' training examples were') + ' skipped for length during the trial.', 'muted'));
+  if (Object.values(arms).some(arm => arm.complete < prompts)) {
+    section.append(node('p', 'Some replies were incomplete. A dash means a measurement was unavailable.', 'muted'));
+  }
+  container.append(section);
+}
+
+function syncDraftSubmit(form) {
+  form.querySelector('button').disabled = learningJob.dataset.running === 'true' ||
+    !form.querySelector('textarea').value.trim();
+}
+
+function blindDraftForm(model, adapterId) {
+  const detail = node('details', undefined, 'qwen-blind-draft');
+  detail.dataset.adapter = adapterId;
+  const form = node('form');
+  const task = learningField(form, 'Writing task · 1–400 characters', 'blind-' + adapterId, 'textarea');
+  task.required = true;
+  task.maxLength = 400;
+  task.rows = 3;
+  task.autocomplete = 'off';
+  task.placeholder = 'Thank a friend for helping me move. Keep it casual.';
+  const submit = node('button', 'Generate 3 drafts', 'quiet');
+  submit.type = 'submit';
+  const error = node('p', '', 'conflict');
+  error.setAttribute('role', 'alert');
+  form.append(submit, error);
+  task.oninput = () => { error.textContent = ''; syncDraftSubmit(form); };
+  syncDraftSubmit(form);
+  detail.append(node('summary', 'Try a blind draft'),
+    node('p', 'Run one local comparison with the original model, writing profile and adapter. ' +
+      'You’ll see 3 drafts in random order. No library search, tools, training or automatic model switch.', 'muted'), form);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (submit.disabled || !detail.isConnected || model !== selectedQwen || !qwenVersions.open) return;
+    learningTask(async () => {
+      const question = task.value.trim();
+      if (!question || question.length > 400) return;
+      error.textContent = '';
+      submit.disabled = true;
+      try {
+        await api('learning/qwen-blind-draft', {model, adapter_id: adapterId, question});
+        await refreshLearningState();
+        learningJob.scrollIntoView({block: 'nearest'});
+      } catch (err) {
+        error.textContent = err.message;
+      } finally {
+        syncDraftSubmit(form);
+      }
+    });
+  };
+  return detail;
+}
+
+function addBlindDrafts(container, drafts) {
+  // Keep the shuffled order from the server. Arm names stay outside the DOM until reveal.
+  const section = node('section', undefined, 'blind-results');
+  const instruction = node('p', 'Which draft sounds most like you? Choose one, tie or skip to reveal the versions. ' +
+    'Your choice stays in this tab.', 'muted');
+  const list = node('div', undefined, 'blind-list');
+  const actions = node('div', undefined, 'blind-actions');
+  const names = {base:'Original model', profile:'Writing profile', adapter:'Adapter'};
+  const labels = ['A','B','C'];
+  const cards = drafts.map((draft, index) => {
+    const card = node('article');
+    const answer = node('p', draft.answer);
+    answer.dir = 'auto';
+    card.append(node('h4', 'Draft ' + labels[index]), answer);
+    if (draft.truncated) card.append(node('small', 'This draft was cut short.', 'muted'));
+    list.append(card);
+    return card;
+  });
+  function reveal(choice) {
+    // A vote only changes this job's DOM. Identical status polls keep it intact.
+    for (const [index, card] of cards.entries()) {
+      card.querySelector('h4').append(' · ' + names[drafts[index].arm]);
+      if (index === choice) card.classList.add('blind-picked');
+    }
+    const verdict = choice === 'tie' ? 'You chose a tie.' : choice === 'skip' ? 'You skipped the vote.'
+      : 'You chose draft ' + labels[choice] + ' · ' + names[drafts[choice].arm] + '.';
+    actions.replaceChildren();
+    instruction.textContent = verdict + ' Nothing was saved or activated.';
+    instruction.tabIndex = -1;
+    instruction.focus({preventScroll:true});
+    instruction.scrollIntoView({block:'nearest'});
+  }
+  function option(text, choice) {
+    const button = node('button', text, 'quiet');
+    button.type = 'button';
+    button.onclick = () => reveal(choice);
+    actions.append(button);
+  }
+  labels.forEach((label, index) => option('Choose ' + label, index));
+  option('Tie', 'tie');
+  option('Skip vote', 'skip');
+  section.append(instruction, list, actions);
+  container.append(section);
+}
+
 async function readQwenVersions() {
   const model = selectedQwen, request = ++versionRequest;
   if (!model || !qwenVersions.open) return;
@@ -1074,12 +1344,21 @@ async function readQwenVersions() {
     const result = await api('learning/qwen-adapters?' + new URLSearchParams({model}));
     if (request === versionRequest && model === selectedQwen && qwenVersions.open) showQwenVersions(result);
   } catch (error) {
-    if (request === versionRequest) versionList.replaceChildren(node('p', error.message, 'conflict'));
+    if (request !== versionRequest) return;
+    // A temporary refresh error should not destroy an unsent writing task.
+    const editing = Array.from(versionList.querySelectorAll('.qwen-blind-draft textarea')).some(input => input.value);
+    if (editing) learningNotice.textContent = error.message;
+    else versionList.replaceChildren(node('p', error.message, 'conflict'));
   }
 }
 
 function showQwenVersions(data) {
   if (data.model !== selectedQwen) return;
+  // Reuse the exact adapter's controls across job completion and manual refreshes.
+  const drafts = new Map(Array.from(versionList.querySelectorAll('.qwen-blind-draft'),
+    detail => [detail.dataset.adapter, detail]));
+  const focused = document.activeElement;
+  const editing = focused?.closest('.qwen-blind-draft');
   versionList.replaceChildren(node('p', data.blocked
     ? 'The previous selection is no longer valid. Personal chat uses the base model.'
     : data.active ? 'Active in personal chat · ' + data.active.slice(0, 10) : 'Personal chat uses the base model.'));
@@ -1094,6 +1373,19 @@ function showQwenVersions(data) {
   if (data.active || data.blocked) versionList.append(learningButton('Use base Qwen', () => switchVersion('activate', {adapter_id: null})));
   if (data.active || data.previous) versionList.append(learningButton('Roll back Qwen', () => switchVersion('rollback')));
   if (!data.candidates.length) versionList.append(node('p', 'No verified adapters yet. Run a trial from your reviewed dataset.', 'muted'));
+  // Compare only like-for-like selections. Without the exact list of skipped
+  // rows we cannot know whether two trials evaluated the same messages.
+  const baselines = new Map();
+  for (const row of data.candidates) {
+    if (!row.digest || row.skipped !== 0) continue;
+    const baseline = row.before.toFixed(3);
+    if (baselines.has(row.digest) && baselines.get(row.digest) !== baseline) {
+      versionList.append(node('p', 'Trials on the same examples gave different scores before training. ' +
+        'Compare each trial with its own starting score. Try a blind draft before switching.', 'conflict'));
+      break;
+    }
+    baselines.set(row.digest, baseline);
+  }
   for (const row of data.candidates) {
     const card = node('article', undefined, 'card');
     card.append(node('h4', (row.id === data.active ? 'Active · ' : 'Adapter · ') + row.id.slice(0, 10)),
@@ -1108,6 +1400,20 @@ function showQwenVersions(data) {
       await refreshLearningState();
       learningJob.scrollIntoView({block: 'nearest'});
     }));
+    const compareStyle = learningButton('Compare writing styles', async () => {
+      if (data.model !== selectedQwen || !card.isConnected || learningJob.dataset.running === 'true') return;
+      await api('learning/qwen-style-check', {model: data.model, adapter_id: row.id});
+      await refreshLearningState();
+      learningJob.scrollIntoView({block: 'nearest'});
+    });
+    compareStyle.classList.add('qwen-style-check');
+    compareStyle.disabled = learningJob.dataset.running === 'true';
+    const help = node('p', 'Try 6 synthetic prompts with the original model, with a writing profile built only from ' +
+      'training replies, and with this adapter. The comparison briefly occupies the local model. ' +
+      'No private examples are sent.', 'muted');
+    help.id = 'style-help-' + row.id;
+    compareStyle.setAttribute('aria-describedby', help.id);
+    card.append(compareStyle, help, drafts.get(row.id) || blindDraftForm(data.model, row.id));
     if (row.activation_block) card.append(node('p', 'Activation blocked. ' + row.activation_block, 'conflict'));
     else if (data.active !== row.id) card.append(learningButton('Use in personal chat', async () => {
       const warning = !row.evaluation ? 'This adapter has no recorded checks. ' : '';
@@ -1118,6 +1424,7 @@ function showQwenVersions(data) {
     versionList.append(card);
   }
   versionList.append(learningButton('Refresh chat adapters', readQwenVersions));
+  if (editing && focused.isConnected) focused.focus({preventScroll:true});
 }
 
 qwenPlan.ontoggle = () => {

@@ -16,6 +16,9 @@ from pathlib import Path
 QUANT = "UD-IQ4_XS"
 SHARD_NAME = f"Qwen4-35B-A3B-{QUANT}-00001-of-00002.gguf"
 MAX_SEQUENCE_LENGTH = 64
+TRIAL_SEED = 17
+# Absolute loss per example, not a guarantee across processes or devices.
+BASELINE_TOLERANCE = 0.001
 OFFLINE_ENV = {
     "HF_HUB_OFFLINE": "1",
     "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
@@ -131,8 +134,10 @@ def example_loss(model, example, torch):
 
 def evaluate(model, heldout, torch):
     was_training = model.training
-    model.eval()
     try:
+        model.eval()
+        if model.training:
+            raise RuntimeError("Cannot measure held-out loss in training mode")
         with torch.no_grad():
             losses = {
                 label: example_loss(model, example, torch).item() for label, example in heldout
@@ -142,6 +147,31 @@ def evaluate(model, heldout, torch):
     if not all(math.isfinite(value) for value in losses.values()):
         raise RuntimeError("Held-out loss is not finite")
     return losses
+
+
+def checked_baseline(model, heldout, torch):
+    """Verify the unchanged model twice before allowing any optimizer updates."""
+    keys = {key for key, _ in heldout}
+    if not keys or len(keys) != len(heldout):
+        raise ValueError("Expected uniquely labeled held-out examples")
+    before = evaluate(model, heldout, torch)
+    # Do not reseed between passes. A stochastic evaluation should fail this guard.
+    repeat = evaluate(model, heldout, torch)
+    if before.keys() != keys or repeat.keys() != keys:
+        raise RuntimeError("Baseline evaluation did not cover the same held-out examples")
+    delta = max(abs(before[key] - repeat[key]) for key in keys)
+    if delta > BASELINE_TOLERANCE:
+        raise RuntimeError(
+            f"Held-out baseline changed by {delta:.6g} before any training "
+            f"(allowed {BASELINE_TOLERANCE}). Stopping without an adapter."
+        )
+    return before, {
+        "seed": TRIAL_SEED,
+        "passes": 2,
+        "examples": len(keys),
+        "max_abs_delta": delta,
+        "tolerance": BASELINE_TOLERANCE,
+    }
 
 
 def encode_local(tokenizer, dataset):
@@ -208,6 +238,8 @@ def train(checkpoint, output, *, jarvis_fixture=False, dataset=None):
         raise RuntimeError("Training requires a working CUDA device")
     if error := gguf_packed.gguf_packed_supported():
         raise RuntimeError(error)
+    # Cover packed-base initialization as well as the LoRA setup below.
+    transformers.set_seed(TRIAL_SEED)
     torch.set_num_threads(4)
     torch.cuda.set_per_process_memory_fraction(0.92)
 
@@ -237,13 +269,13 @@ def train(checkpoint, output, *, jarvis_fixture=False, dataset=None):
         bias="none",
         offload_layers="auto",
         prefetch_depth=1,
-        random_state=17,
+        random_state=TRIAL_SEED,
+        lora_dropout=0,
     )
     model.train()
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
     if not parameters:
         raise RuntimeError("The model has no trainable LoRA parameters")
-    optimizer = torch.optim.SGD(parameters, lr=0.001, foreach=False)
     if dataset is not None:
         training, heldout, used, skipped = encode_local(tokenizer, dataset)
     elif jarvis_fixture:
@@ -266,9 +298,11 @@ def train(checkpoint, output, *, jarvis_fixture=False, dataset=None):
         ]
         heldout = []
     setup = _release_setup_memory(scope)
-    before = evaluate(model, heldout, torch) if heldout else {}
-    if before:
-        print("Measured the holdout before training", flush=True)
+    check_holdout = dataset is not None or jarvis_fixture
+    if check_holdout:
+        print("Checking held-out baseline twice before training", flush=True)
+        before, baseline_repeat = checked_baseline(model, heldout, torch)
+    optimizer = torch.optim.SGD(parameters, lr=0.001, foreach=False)
     losses = []
     for index, example in enumerate(training, 1):
         optimizer.zero_grad(set_to_none=True)
@@ -296,7 +330,7 @@ def train(checkpoint, output, *, jarvis_fixture=False, dataset=None):
         losses.append(loss_value)
         del loss
     optimizer.zero_grad(set_to_none=True)
-    after = evaluate(model, heldout, torch) if heldout else {}
+    after = evaluate(model, heldout, torch) if check_holdout else {}
     torch.cuda.synchronize()
 
     output.mkdir(mode=0o700)
@@ -321,8 +355,9 @@ def train(checkpoint, output, *, jarvis_fixture=False, dataset=None):
     }
     if dataset is not None:
         report.update(used_indices=used, skipped_indices=skipped)
-    if jarvis_fixture or dataset is not None:
+    if check_holdout:
         report.update(
+            baseline_repeat=baseline_repeat,
             fixture="jarvis-fictional-v1" if jarvis_fixture else "local",
             training_loss=losses,
             holdout_loss_before=before,

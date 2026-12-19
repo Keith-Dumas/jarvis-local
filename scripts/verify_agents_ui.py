@@ -742,7 +742,7 @@ def exercise_diagnostics(page, app, server):
     remote = dict(REMOTE, label="Lab PC", model="Test code model")
     phone = dict(PHONE, online=True, enabled=True)
     info = dict(agents=[LOCAL, remote, phone], installed=True, job=None)
-    report = "JARVIS Local 2.4.0 is this local Python application.\n[agents.py:450] Overall deadline 60 s."
+    report = "JARVIS Local 2.5.0 is this local Python application.\n[agents.py:450] Overall deadline 60 s."
     legacy = False
     replies = [
         dict(agent="local", answer="Local comment", elapsed_s=12.345),

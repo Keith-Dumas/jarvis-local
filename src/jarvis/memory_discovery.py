@@ -5,6 +5,8 @@ import re
 import sqlite3
 import time
 
+from . import inbox_memory, qwen4
+from .archive_privacy import visible_origins_sql
 from .database import utc_now
 from .evidence import current_record
 from .importers.formats import digest
@@ -38,6 +40,8 @@ class MemoryDiscovery:
         self.db, self.provider, self.settings = db, provider, settings
 
     def rows(self, job, cancel):
+        if job["scope"].get("inbox_model"):
+            return inbox_memory.approved_rows(self.db, job)
         where, args = filters_sql(job["scope"].get("filters"))
         query = self.db._fts_query(job["scope"].get("query", ""))
         if query:
@@ -45,6 +49,7 @@ class MemoryDiscovery:
             args.append(query)
         remaining = job["options"]["limit"] - job["progress"].get("completed", 0)
         with self.db.connect() as connection:
+            where += " AND " + visible_origins_sql(connection)
             deadline = time.monotonic() + 15
             connection.set_progress_handler(
                 lambda: int(cancel.is_set() or time.monotonic() > deadline), 10000
@@ -80,7 +85,7 @@ class MemoryDiscovery:
             )
         ]
 
-    def extract(self, rows, cancel):
+    def extract(self, rows, cancel, *, inbox_model=None):
         per_record = min(6000, max(0, self.settings.context_chars - 3000) // max(1, len(rows)))
         evidence = [
             {"record_id": row["id"], "text": own_text(row["content"])[:per_record]} for row in rows
@@ -88,7 +93,7 @@ class MemoryDiscovery:
         evidence = [row for row in evidence if row["text"]]
         if not evidence:
             return [], 0, None
-        model = (
+        model = inbox_model or (
             ModelRouter()
             .choose("", self.provider.models(), self.settings.chat_model, policy="fast")
             .model
@@ -107,14 +112,20 @@ class MemoryDiscovery:
             'Return {"proposals":[]} if nothing qualifies.'
         )
         acc, complete = MessageAccumulator(), False
-        for chunk in self.provider.chat_stream(
-            model,
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(evidence)},
-            ],
-            cancel=cancel,
-        ):
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+        ]
+        if cancel.is_set():
+            raise Cancelled("Memory discovery interrupted")
+        if inbox_model:
+            # One private native request, never route to another provider on failure.
+            stream = qwen4.chat_stream(
+                messages, cancel, context=8192, response_tokens=1536, timeout=180, model=inbox_model
+            )
+        else:
+            stream = self.provider.chat_stream(model, messages, cancel=cancel)
+        for chunk in stream:
             acc.add(chunk.get("message", {}))
             complete = chunk.get("done") is True
         if cancel.is_set():
@@ -168,11 +179,7 @@ class MemoryDiscovery:
                     and quote in originals[record]
                     and bool(re.search(r"\b(I|my|we|our)\b", quote, re.I))
                     and "?" not in quote
-                    and not re.search(
-                        r"password|api[ _-]?key|private key|secret|access token|bearer",
-                        key + " " + value + " " + quote,
-                        re.I,
-                    )
+                    and not inbox_memory.SECRET.search(key + " " + value + " " + quote)
                 )
             if valid:
                 proposals.append(item)
@@ -191,10 +198,13 @@ class MemoryDiscovery:
             if cancel.is_set() or not state or state[0] != "running":
                 return False
             created, skipped = 0, rejected
+            visibility = visible_origins_sql(connection)
             for item in proposals:
                 record = connection.execute(
                     "SELECT substr(r.content,1,10000) FROM import_records r WHERE r.id=? AND "
-                    + SELF,
+                    + SELF
+                    + " AND "
+                    + visibility,
                     (item["record_id"],),
                 ).fetchone()
                 if (
@@ -230,7 +240,11 @@ class MemoryDiscovery:
 
     def step(self, job, cancel):
         rows = self.rows(job, cancel)
-        proposals, rejected, model = self.extract(rows, cancel) if rows else ([], 0, None)
+        native = job["scope"].get("inbox_model")
+        if rows and native:
+            proposals, rejected, model = self.extract(rows, cancel, inbox_model=native)
+        else:
+            proposals, rejected, model = self.extract(rows, cancel) if rows else ([], 0, None)
         if not self.publish(job, rows, proposals, rejected, model, cancel):
             return False
-        return not rows or job["progress"]["limit_reached"]
+        return bool(native) or not rows or job["progress"]["limit_reached"]

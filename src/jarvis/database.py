@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import struct
 import time
 import uuid
 from collections.abc import Iterable, Iterator
@@ -583,24 +584,33 @@ class Database:
         return [dict(row) for row in rows]
 
     def embedded_chunks(self, model: str) -> list[dict[str, Any]]:
+        # Compatibility reader for older callers. Retrieval uses semantic.search
+        # to stream and rank vectors without materializing this list.
+        from .knowledge import JOINS, filters_sql
+
+        where, _ = filters_sql()
+        results = []
         with self.connect() as connection:
             rows = connection.execute(
-                """
-                SELECT c.id, c.ordinal, c.start_line, c.end_line, c.text,
-                       c.embedding, d.path, d.sha256, d.mime_type, r.id AS record_id, r.title, r.platform, r.author, r.role
-                FROM chunks c JOIN documents d ON d.id=c.document_id
-                LEFT JOIN import_records r ON r.document_id=d.id
-                WHERE c.embedding IS NOT NULL AND c.embedding_model=?
-                  AND coalesce(json_extract(r.metadata,'$.withdrawn'),0)=0
-                  AND coalesce(json_extract(r.metadata,'$.active_branch'),1)!=0
-                """,
-                (model,),
-            ).fetchall()
-        results = []
-        for row in rows:
-            item = dict(row)
-            item["embedding"] = json.loads(item["embedding"])
-            results.append(item)
+                """SELECT c.id, c.ordinal, c.start_line, c.end_line, c.text,
+                       c.embedding, d.path, d.sha256, d.mime_type, r.id AS record_id,
+                       r.title, r.platform, r.author, r.role, v.vector, v.dimensions"""
+                + JOINS
+                + " LEFT JOIN semantic_vectors v ON v.chunk_id=c.id AND v.model=? "
+                "WHERE (v.chunk_id IS NOT NULL OR (c.embedding IS NOT NULL AND c.embedding_model=?)) AND "
+                + where,
+                (model, model),
+            )
+            for row in rows:
+                item = dict(row)
+                blob, dim = item.pop("vector"), item.pop("dimensions")
+                if blob is None:
+                    item["embedding"] = json.loads(item["embedding"])
+                elif type(dim) is int and 0 < dim <= 16384 and len(blob) == dim * 4:
+                    item["embedding"] = list(struct.unpack(f"<{dim}f", blob))
+                else:
+                    continue
+                results.append(item)
         return results
 
     def log_tool(
@@ -786,13 +796,15 @@ class Database:
             turn_ids = {message["turn_id"] for message in messages if message["turn_id"]}
             turns = []
             if turn_ids:
+                # Drive from the page's IDs. SQLite otherwise favors a scan of
+                # every turn in conversation order to avoid sorting this small page.
                 turns = [
                     dict(row)
                     for row in connection.execute(
-                        "SELECT * FROM turns WHERE conversation_id=? AND id IN ("
-                        + ",".join("?" for _ in turn_ids)
-                        + ") ORDER BY created_at, rowid",
-                        (conversation_id, *turn_ids),
+                        "WITH page(id) AS (VALUES " + ",".join("(?)" for _ in turn_ids) + ") "
+                        "SELECT t.* FROM page CROSS JOIN turns t ON t.id=page.id "
+                        "WHERE t.conversation_id=? ORDER BY t.created_at, t.rowid",
+                        (*turn_ids, conversation_id),
                     )
                 ]
             project = conversation_project(connection, conversation_id) if include_project else None
@@ -829,15 +841,19 @@ class Database:
         *,
         compact=None,
         minify_tools=(),
+        group_sizes: list[tuple[int, int]] | None = None,
     ) -> list[dict]:
         """Return whole user-led groups within the serialized prompt budget.
 
         A prompt compactor sees each complete group, with tool bodies deferred.
         Retrieve kept results from the same snapshot, and never edit the transcript.
+        Optionally report (messages, serialized characters) newest group first.
+        The caller can evict entire groups later without re-encoding history.
         """
         if limit <= 0 or budget <= 0:
             return []
         selected, group = [], []
+        group_budget = budget
         encode = json.JSONEncoder(ensure_ascii=False).encode
         with self.connect() as connection:
             connection.execute("BEGIN")
@@ -903,6 +919,9 @@ class Database:
                             break
                     if budget < 0:
                         break
+                if group_sizes is not None:
+                    group_sizes.append((len(group), group_budget - budget))
+                    group_budget = budget
                 selected.extend(group)
                 group.clear()
         selected.reverse()
@@ -939,12 +958,14 @@ class Database:
             ]
 
     def embeddings_complete(self, path: str, model: str) -> bool:
+        from .semantic import MISSING_VECTOR
+
         with self.connect() as connection:
             return (
                 connection.execute(
-                    "SELECT count(*) FROM chunks c JOIN documents d ON d.id=c.document_id "
-                    "WHERE d.path=? AND (c.embedding IS NULL OR c.embedding_model IS NULL OR c.embedding_model != ?)",
-                    (path, model),
-                ).fetchone()[0]
-                == 0
+                    "SELECT 1 FROM chunks c JOIN documents d ON d.id=c.document_id "
+                    "WHERE d.path=? AND " + MISSING_VECTOR + " LIMIT 1",
+                    (path, model, model),
+                ).fetchone()
+                is None
             )

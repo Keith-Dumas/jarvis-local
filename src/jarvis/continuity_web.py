@@ -2,6 +2,7 @@
 
 from urllib.parse import parse_qs, urlsplit
 
+from . import inbox_memory
 from .identity import OwnerIdentityService
 from .knowledge import neighbors
 from .profile import ProfileService, token
@@ -26,6 +27,8 @@ def route(handler, method, path):
                 "new_memory_token": token(None),
             }
         )
+    elif method == "GET" and action == "inbox-memory":
+        handler._json(inbox_memory.status(app.agent.database))
     elif method == "GET" and action == "context":
         handler._json(neighbors(app.agent.database, query.get("id", [""])[0]))
     elif method == "GET" and action == "owner-aliases":
@@ -52,6 +55,10 @@ def route(handler, method, path):
                     body["query"], 10, body.get("filters"), semantic=False
                 )
             handler._json(result)
+        elif action == "inbox-memory":
+            handler._keys(body, {"model"}, {"model"})
+            inbox_memory.configure(jobs, body["model"])
+            handler._json(inbox_memory.status(app.agent.database))
         elif action == "enqueue":
             handler._keys(body, {"kind", "scope", "options"}, {"kind", "scope"})
             handler._json(

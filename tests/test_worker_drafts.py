@@ -133,8 +133,12 @@ class WorkerDraftTests(unittest.TestCase):
     def test_full_window_counts_even_short_inputs_and_reports_real_limit_on_early_stop(self):
         self.rows.return_value = [dict(online=True, draft_tokens=8192)]
         self.choice["finish_reason"] = "stop"
-        self.call.side_effect = [dict(prompt="rendered"), dict(tokens=[1] * 120), self.reply]
+        counted = dict(object="response.input_tokens", input_tokens=120)
+        self.call.side_effect = [counted, self.reply]
         response = worker.answer(dict(ASK, limit=8192))
+        count, generate = self.call.call_args_list
+        self.assertEqual(count.args[0], "/v1/chat/completions/input_tokens")
+        self.assertEqual(generate.args[1], dict(count.args[1], max_tokens=8040))
         self.assertEqual(self.call.call_args.args[1]["max_tokens"], 8040)
         with patch.object(nodes, "exchange", return_value=(response, 101, 202)):
             row = self.registry.ask("cedar", ASK["prompt"], self.cancel, 8192)
@@ -142,6 +146,39 @@ class WorkerDraftTests(unittest.TestCase):
         self.assertEqual(row["token_limit"], 8040)
         self.assertEqual(row["generated_tokens"], 448)
         self.assertEqual(row["prompt_tokens"], 120)
+
+    def test_worker_count_only_rejects_uncertain_or_oversized_before_generation(self):
+        for count in (7649, 8193, -3, 0, 1.5, "20", None, True):
+            with self.subTest(count=count):
+                self.call.reset_mock()
+                self.call.return_value = dict(object="response.input_tokens", input_tokens=count)
+                self.assertEqual(worker.answer(dict(ASK, limit=8192)), dict(error="context_limit"))
+                self.call.assert_called_once()
+                self.assertEqual(self.call.call_args.args[0], worker.COUNT_PATH)
+
+    def test_worker_count_transport_is_bounded_and_only_retries_unsupported_routes(self):
+        task = {"messages": [{"role": "user", "content": "📎" * 20}]}
+        with patch.object(worker, "Local") as local:
+            backend = local.return_value.getresponse.return_value.__enter__.return_value
+            for status in (404, 405, 501):
+                backend.status = status
+                self.assertIs(self.direct_call(worker.COUNT_PATH, task), worker._LEGACY_COUNT)
+            backend.status = 503
+            with self.assertRaises(ValueError):
+                self.direct_call(worker.COUNT_PATH, task)
+            backend.read.assert_not_called()
+            backend.status = 200
+            valid = b'{"object":"response.input_tokens","input_tokens":65}'
+            for raw in (valid + b" " * 512, valid[:-1] + b',"input_tokens":2}', b"[]", b"bad"):
+                backend.read.return_value = raw
+                with self.assertRaises(ValueError):
+                    self.direct_call(worker.COUNT_PATH, task)
+            backend.read.return_value = valid
+            self.assertEqual(self.direct_call(worker.COUNT_PATH, task), json.loads(valid))
+            backend.read.assert_called_with(513)
+            payload = local.return_value.request.call_args.args[2]
+            self.assertEqual(json.loads(payload), task)
+            self.assertLess(len(payload), len(json.dumps(task)))
 
     def test_full_window_replies_fit_bounded_local_and_ssh_transports(self):
         self.rows.return_value = [dict(online=True, draft_tokens=8192)]
@@ -156,7 +193,7 @@ class WorkerDraftTests(unittest.TestCase):
             backend.read.return_value = b" " * 1048577
             with self.assertRaises(ValueError):
                 self.direct_call("/v1/chat/completions", dict(max_tokens=8040))
-        self.call.side_effect = [dict(prompt="rendered"), dict(tokens=[1] * 120), reply]
+        self.call.side_effect = [dict(object="response.input_tokens", input_tokens=120), reply]
         response = worker.answer(dict(ASK, limit=8192))
         self.assertEqual(response.pop("draft"), self.message["content"])
         launch = subprocess.Popen
@@ -191,12 +228,14 @@ class WorkerDraftTests(unittest.TestCase):
                 self.reply["timings"].update(predicted_n=expected, prompt_n=count)
                 self.reply["usage"]["completion_tokens"] = expected
                 self.call.side_effect = [
+                    worker._LEGACY_COUNT,
                     dict(prompt="rendered"),
                     dict(tokens=[1] * count),
                     self.reply,
                 ]
                 response = worker.answer(task)
-                render, tokenize, generate = self.call.call_args_list
+                probe, render, tokenize, generate = self.call.call_args_list
+                self.assertEqual(probe.args, (worker.COUNT_PATH, render.args[1]))
                 self.assertEqual(render.args[0], "/apply-template")
                 self.assertEqual(
                     tokenize.args,
@@ -253,7 +292,7 @@ class WorkerDraftTests(unittest.TestCase):
             [OSError(SEPARATE)],
         ):
             self.call.reset_mock()
-            self.call.side_effect = replies
+            self.call.side_effect = [worker._LEGACY_COUNT, *replies]
             response = worker.answer(task)
             self.assertEqual(response, dict(error="context_limit"))
             self.assertNotIn("/v1/chat/completions", [c.args[0] for c in self.call.call_args_list])

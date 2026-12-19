@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import http.client
 import json
-import math
+import os
+import select
 import socket
 import threading
-import urllib.error
-import urllib.request
+import time
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from copy import copy
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,6 +18,9 @@ from . import qwen4
 from .streaming import Cancelled, MessageAccumulator, StreamError
 
 _CPU_EMBEDDINGS = ContextVar("jarvis_cpu_embeddings", default=False)
+_MAX_RESPONSE = 16 * 1024**2
+_MAX_RECORD = 1024**2
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 @contextmanager
@@ -31,6 +35,105 @@ def cpu_embeddings(enabled):
 
 class OllamaError(RuntimeError):
     pass
+
+
+def _encode(payload):
+    # HTTPConnection would encode str as Latin-1. Send compact UTF-8 bytes.
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8", errors="backslashreplace"
+    )
+
+
+def _endpoint(base_url):
+    try:
+        url = urlsplit(base_url)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError
+        return url
+    except ValueError as exc:
+        raise OllamaError("Ollama URL must be an http(s) endpoint without credentials") from exc
+
+
+def _connect(url, timeout):
+    cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    try:
+        return cls(url.hostname, url.port, timeout=timeout)
+    except ValueError as exc:
+        raise OllamaError("Invalid Ollama endpoint port") from exc
+
+
+def _stream_lines(response):
+    """Frame NDJSON in bounded bytes before decoding, including split UTF-8 characters."""
+    # read1 returns available bytes without waiting for a full block. Unlike
+    # HTTPResponse.readline it also avoids repeated peeks into chunked traffic.
+    pending = bytearray()
+    while data := response.read1(16384):
+        start = 0
+        while (end := data.find(b"\n", start)) >= 0:
+            end += 1
+            if pending:
+                pending.extend(data[start:end])
+                yield bytes(pending)
+                pending.clear()
+            else:
+                yield data[start:end]
+            start = end
+        if start < len(data):
+            pending.extend(data[start:])
+            if len(pending) > _MAX_RECORD:
+                raise StreamError("Ollama stream record too large")
+    if pending:
+        yield bytes(pending)
+
+
+class _IdleConnection:
+    """One idle local HTTP socket shared by shallow copies, never a response cache."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.idle = None
+
+    def take(self, url, timeout):
+        with self.lock:
+            idle, self.idle = self.idle, None
+        if idle:
+            key, pid, expires, conn = idle
+            try:
+                # Readability while idle means a closed or unexpected stream.
+                if (
+                    key == url
+                    and pid == os.getpid()
+                    and time.monotonic() < expires
+                    and not select.select([conn.sock], [], [], 0)[0]
+                ):
+                    conn.sock.settimeout(timeout)
+                    conn.timeout = timeout
+                    return conn
+            except (OSError, ValueError):
+                pass
+            conn.close()
+
+    def put(self, url, conn):
+        with self.lock:
+            if self.idle is None:
+                self.idle = (url, os.getpid(), time.monotonic() + 5, conn)
+                return
+        conn.close()
+
+    def close(self):
+        with self.lock:
+            idle, self.idle = self.idle, None
+        if idle:
+            idle[-1].close()
+
+    def __del__(self):
+        self.close()
 
 
 def new_qwen_turn(cancel, model, *, context, response_tokens, timeout=300):
@@ -62,6 +165,11 @@ class OllamaClient:
         self.context_tokens = context_tokens
         self.response_tokens = response_tokens
         self.keep_alive = keep_alive
+        self._idle = _IdleConnection()
+
+    def close(self):
+        """Release the idle metadata or embedding connection without touching loaded models."""
+        self._idle.close()
 
     def qwen_turn(self, cancel, model=qwen4.MODEL):
         return new_qwen_turn(
@@ -96,13 +204,11 @@ class OllamaClient:
                 required_tool=required_tool,
             )
             return
-        url = urlsplit(self.base_url)
-        if url.scheme not in {"http", "https"} or not url.hostname or url.username:
-            raise OllamaError("Ollama URL must be an http(s) endpoint without credentials")
-        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        connection = cls(url.hostname, url.port, timeout=self.timeout)
-        finished = threading.Event()
-        cancel = cancel or threading.Event()
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Turn cancelled")
+        url = _endpoint(self.base_url)
+        connection = _connect(url, self.timeout)
+        watcher = None
         transport_socket = None
         response = None
 
@@ -117,8 +223,6 @@ class OllamaClient:
                             pass
                         return
 
-        watcher = threading.Thread(target=watch_cancel, daemon=True)
-        watcher.start()
         payload = {
             "model": model,
             "messages": list(messages),
@@ -130,34 +234,35 @@ class OllamaClient:
             payload["think"] = model.startswith("qwen3:")
         if tools:
             payload["tools"] = list(tools)
+        data = _encode(payload)
+        if cancel is not None:
+            finished = threading.Event()
+            watcher = threading.Thread(target=watch_cancel, daemon=True)
+            watcher.start()
         try:
-            if cancel.is_set():
+            if cancel is not None and cancel.is_set():
                 raise Cancelled("Turn cancelled")
             connection.request(
                 "POST",
                 url.path + "/api/chat",
-                json.dumps(payload),
+                data,
                 {"Content-Type": "application/json"},
             )
+            del data, payload
             transport_socket = connection.sock
             response = connection.getresponse()
             if response.status != 200:
                 raise OllamaError(
                     f"Ollama HTTP {response.status}: {response.read(4000).decode(errors='replace')}"
                 )
-            while True:
-                if cancel.is_set():
+            for line in _stream_lines(response):
+                if cancel is not None and cancel.is_set():
                     raise Cancelled("Turn cancelled")
-                line = response.readline(1048577)
-                if cancel.is_set():
-                    raise Cancelled("Turn cancelled")
-                if not line:
-                    raise StreamError("Ollama stream ended before its completion marker")
-                if len(line) > 1048576:
+                if len(line) > _MAX_RECORD:
                     raise StreamError("Ollama stream record too large")
                 try:
-                    chunk = json.loads(line)
-                except ValueError as exc:
+                    chunk = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError) as exc:
                     raise StreamError("Malformed Ollama stream") from exc
                 if not isinstance(chunk, dict) or chunk.get("error"):
                     raise StreamError(
@@ -172,45 +277,90 @@ class OllamaClient:
                 yield chunk
                 if chunk.get("done") is True:
                     return
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("Turn cancelled")
+            raise StreamError("Ollama stream ended before its completion marker")
         except (OSError, http.client.HTTPException) as exc:
-            if cancel.is_set():
+            if cancel is not None and cancel.is_set():
                 raise Cancelled("Turn cancelled") from exc
             raise OllamaError(f"Ollama streaming connection failed: {exc}") from exc
         finally:
-            finished.set()
+            if watcher is not None:
+                finished.set()
             if response is not None:
                 response.close()
             connection.close()
-            watcher.join(timeout=1)
+            if watcher is not None:
+                watcher.join(timeout=1)
 
     def _request(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        request = urllib.request.Request(
-            f"{self.base_url}{path}",
-            data=data,
-            method=method,
-            headers={"Content-Type": "application/json"},
+        data = _encode(payload) if payload is not None else None
+        url = _endpoint(self.base_url)
+        # Keep streaming and model control on their own sockets. Never follow
+        # redirects or route local requests through a system HTTP proxy.
+        pool = (
+            url.scheme == "http"
+            and url.hostname in _LOOPBACK
+            and (method == "GET" or path == "/api/embed")
         )
+        connection = self._idle.take(url, self.timeout) if pool else None
+        if connection is None:
+            connection = _connect(url, self.timeout)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw = response.read(16 * 1024**2 + 1)
-                if len(raw) > 16 * 1024**2:
+            connection.request(method, url.path + path, data, {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                # Some local HTTP servers write short headers and body separately.
+                # A delayed ACK can otherwise stall the second write for ~40 ms.
+                if pool and connection.sock is not None and hasattr(socket, "TCP_QUICKACK"):
+                    with suppress(OSError):
+                        connection.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+                if response.status != 200:
+                    detail = response.read(4000).decode("utf-8", errors="replace")
+                    raise OllamaError(f"Ollama returned HTTP {response.status}: {detail}")
+                expected = response.length
+                if expected is not None and expected > _MAX_RESPONSE:
                     raise OllamaError("Ollama response exceeds 16 MiB")
+                if response.chunked:
+                    # Avoid retaining a Python object per chunk for a fragmented reply.
+                    raw = bytearray()
+                    while len(raw) <= _MAX_RESPONSE:
+                        part = response.read1(min(65536, _MAX_RESPONSE + 1 - len(raw)))
+                        if not part:
+                            break
+                        raw.extend(part)
+                else:
+                    raw = response.read(_MAX_RESPONSE + 1)
+                if len(raw) > _MAX_RESPONSE:
+                    raise OllamaError("Ollama response exceeds 16 MiB")
+                if expected is not None and len(raw) != expected:
+                    raise OllamaError("Truncated Ollama response")
                 value = json.loads(raw.decode("utf-8"))
                 if not isinstance(value, dict):
                     raise OllamaError("Ollama response must be an object")
-                return value
-        except urllib.error.HTTPError as exc:
-            detail = exc.read(4000).decode("utf-8", errors="replace")
-            raise OllamaError(f"Ollama returned HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
+            if pool and connection.sock is not None:
+                self._idle.put(url, connection)
+                connection = None
+            return value
+        except (TimeoutError, ValueError, RecursionError) as exc:
+            raise OllamaError(f"Invalid or timed-out Ollama response: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
             raise OllamaError(
                 f"Cannot reach Ollama at {self.base_url}. Is `ollama serve` running?"
             ) from exc
-        except (TimeoutError, UnicodeError, json.JSONDecodeError) as exc:
-            raise OllamaError(f"Invalid or timed-out Ollama response: {exc}") from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def observer(self, timeout=3):
+        """Use a short deadline for fresh inventory without changing the chat client."""
+        if not 0 < timeout <= 3:
+            raise ValueError("Runner observation timeout must be between 0 and 3 seconds")
+        # Chat requests have a much longer timeout. Never reuse it for readiness.
+        observer = copy(self)
+        observer.timeout = timeout
+        return observer
 
     def models(self) -> list[str]:
         response = self._request("GET", "/api/tags")
@@ -224,7 +374,7 @@ class OllamaClient:
 
     def unload(self, model: str) -> None:
         endpoint = urlsplit(self.base_url)
-        if endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        if endpoint.hostname not in _LOOPBACK:
             raise ValueError("Unloading is available only for a local Ollama service")
         if not isinstance(model, str) or not 1 <= len(model) <= 200 or not model.isprintable():
             raise ValueError("Choose a loaded model")
@@ -240,10 +390,7 @@ class OllamaClient:
 
     def running_models(self, *, timeout: float = 1) -> list[dict[str, Any]]:
         """Observe Ollama's runner inventory without loading or unloading a model."""
-        if not 0 < timeout <= 3:
-            raise ValueError("Runner observation timeout must be between 0 and 3 seconds")
-        # Chat requests have a much longer timeout. Never reuse it for readiness.
-        observer = OllamaClient(self.base_url, timeout=timeout)
+        observer = self.observer(timeout)
         models = observer._request("GET", "/api/ps").get("models")
         if not isinstance(models, list) or len(models) > 128:
             raise OllamaError("Invalid running-model inventory")
@@ -282,23 +429,31 @@ class OllamaClient:
     def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        payload = {"model": model, "input": list(texts), "keep_alive": 0}
+        # JARVIS indexes at most 16 chunks at a time. Collapse exact repeats
+        # within this batch only, then restore positions before storage.
+        batch = list(texts)
+        unique = list(dict.fromkeys(batch)) if 1 < len(batch) <= 16 else batch
+        payload = {"model": model, "input": unique, "keep_alive": 0}
         if _CPU_EMBEDDINGS.get():
             payload["options"] = {"num_gpu": 0}
         response = self._request("POST", "/api/embed", payload)
         embeddings = response.get("embeddings")
-        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+        if not isinstance(embeddings, list) or len(embeddings) != len(unique):
             raise OllamaError("Ollama returned an unexpected embedding response")
         if (
             any(
                 not isinstance(vector, list)
-                or not vector
+                or not 0 < len(vector) <= 16384
                 or any(
-                    type(value) not in (float, int) or not math.isfinite(value) for value in vector
+                    type(value) not in (float, int) or not -3.4028234e38 <= value <= 3.4028234e38
+                    for value in vector
                 )
                 for vector in embeddings
             )
             or len({len(vector) for vector in embeddings}) != 1
         ):
             raise OllamaError("Ollama returned invalid embedding vectors")
-        return embeddings
+        if len(unique) == len(batch):
+            return embeddings
+        by_text = dict(zip(unique, embeddings, strict=True))
+        return [by_text[text].copy() for text in batch]

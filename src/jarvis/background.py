@@ -9,12 +9,12 @@ from pathlib import Path
 
 from .database import utc_now
 from .health import verify_database
-from .knowledge import JOINS, filters_sql
+from .knowledge import filters_sql
 from .memory_discovery import MemoryDiscovery
 from .ocr import OcrService
-from .ollama import OllamaClient
+from .ollama import OllamaClient, cpu_embeddings
 from .operations import RecoveryService
-from .semantic import store_embeddings
+from .semantic import pending_embeddings, store_embeddings
 from .streaming import Cancelled
 from .summaries import SummaryService
 from .warm_runner import release_idle
@@ -255,10 +255,17 @@ class BackgroundJobs:
                     with open(str(self.db.path) + ".agent.lock", "a") as lock:
                         try:
                             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            release_idle(self.db.path)
-                            if not self.enough_memory():
+                            automatic = job["kind"] == "memory" and job["scope"].get("inbox_model")
+                            if automatic and self.agent.warm and self.agent.warm.snapshot():
+                                self.progress(
+                                    job,
+                                    waiting="Waiting for the loaded chat model to be idle and unload",
+                                )
+                            elif not self.enough_memory():
                                 self.progress(job, waiting="Waiting for 6 GiB available RAM")
                             else:
+                                if job["kind"] != "embed":
+                                    release_idle(self.db.path)
                                 self.step(job)
                         except BlockingIOError:
                             self.progress(job, waiting="Waiting for the current chat")
@@ -309,32 +316,24 @@ class BackgroundJobs:
                 progress, options = job["progress"], job["options"]
                 completed = progress.get("completed", 0)
                 remaining = options["limit"] - completed
-                where, args = filters_sql(job["scope"].get("filters"))
-                fts = self.db._fts_query(job["scope"].get("query", ""))
-                if fts:
-                    where += " AND c.id IN (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?)"
-                    args.append(fts)
-                with self.db.connect() as c:
-                    rows = [
-                        dict(r)
-                        for r in c.execute(
-                            "SELECT c.id,c.text"
-                            + JOINS
-                            + " WHERE "
-                            + where
-                            + " AND c.id>? AND NOT EXISTS(SELECT 1 FROM semantic_vectors v WHERE v.chunk_id=c.id AND v.model=?) ORDER BY c.id LIMIT ?",
-                            [
-                                *args,
-                                progress.get("cursor", 0),
-                                self.agent.settings.embed_model,
-                                min(options["batch"], max(0, remaining)),
-                            ],
-                        )
-                    ]
-                if rows and not self.cancel.is_set():
-                    vectors = self.provider.embed(
-                        self.agent.settings.embed_model, [r["text"] for r in rows]
+                model = self.agent.settings.embed_model
+                if progress.get("model", model) != model:
+                    raise ValueError(
+                        "Embedding model changed. Start a new indexing job for this model."
                     )
+                rows = pending_embeddings(
+                    self.db,
+                    model,
+                    progress.get("cursor", 0),
+                    min(options["batch"], max(0, remaining)),
+                    scope=job["scope"],
+                )
+                if rows and not self.cancel.is_set():
+                    warm = bool(self.agent.warm and self.agent.warm.snapshot())
+                    if not warm:
+                        release_idle(self.db.path)
+                    with cpu_embeddings(warm):
+                        vectors = self.provider.embed(model, [r["text"] for r in rows])
                     # Model requests may finish after pause, cancellation, or shutdown.
                     # Keep their uncommitted batch out of the resumable checkpoint.
                     if self.cancel.is_set():
@@ -356,7 +355,7 @@ class BackgroundJobs:
                     )
                     if committed is False:
                         return
-                complete = not rows or completed >= options["limit"]
+                complete = not rows or job["progress"].get("limit_reached", False)
             if complete:
                 with self.db.connect() as c:
                     c.execute(

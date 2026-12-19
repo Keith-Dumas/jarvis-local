@@ -276,6 +276,17 @@ class ToolExecutor:
             if self.policy != "read-only" or not definition.requires_approval
         ]
 
+    def catalog_access(self):
+        """Navigation hints stay separate from model-facing function schemas."""
+        return {
+            name: {
+                "approval": definition.requires_approval,
+                "personal_only": name.startswith(PERSONAL_TOOL_PREFIXES),
+            }
+            for name, definition in self._definitions.items()
+            if self.policy != "read-only" or not definition.requires_approval
+        }
+
     def requested_read_tool(self, prompt, allowed):
         match = re.match(r"\s*(?:please\s+)?(?:use|call)\s+`?([a-z_][a-z0-9_]*)\b", prompt, re.I)
         if match:
@@ -483,8 +494,12 @@ class ToolExecutor:
                 else None
             )
             counts = fit or result
+            result["split_overlap"] = qwen4_dataset.has_split_overlap(result, fit)
             result["trial_ready"] = bool(
-                ready and counts["train_count"] and counts["evaluation_count"]
+                ready
+                and counts["train_count"]
+                and counts["evaluation_count"]
+                and not result["split_overlap"]
             )
             if fit:
                 result["trial_counts"] = {k: v for k, v in fit.items() if k != "lengths"}
@@ -500,6 +515,7 @@ class ToolExecutor:
                     "evaluation_count",
                     "available",
                     "trial_ready",
+                    "split_overlap",
                     "matching_trial",
                     "digest",
                     "trial_counts",

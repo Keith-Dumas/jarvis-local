@@ -9,10 +9,12 @@ import json
 import re
 from datetime import datetime
 
+from .archive_privacy import visible_origins_sql
 from .database import Database, utc_now
 from .evidence import current_record
 from .identity import OWNER_AUTHOR_SQL, exclude_account
 from .importers.formats import digest
+from .inbox_memory import SECRET
 from .knowledge import (
     SELF_AUTHOR_SQL,
     conversation_attribution,
@@ -200,6 +202,7 @@ class ImportStore:
                 ).fetchone()
                 is not None
             )
+            index = None
             if not sparse_import and (dates or normalized_filters.get("platform")):
                 index = self._record_page_index(
                     connection, normalized_filters, fts and not dense_fts, kind, dates
@@ -208,7 +211,34 @@ class ImportStore:
                     table += " INDEXED BY " + index
 
             rows = []
-            if dense_fts and not import_id and normalized_filters.keys() <= {"platform"}:
+            # A good index for sorting may still cover thousands of rows.
+            # Only probe FTS per document on a genuinely small filtered set.
+            # Keep the chosen index for fallback if the page prefix is sparse.
+            selective = sparse_import
+            if (
+                dense_fts
+                and not normalized_filters.get("project_id")
+                and index
+                in {
+                    "import_records_event_date",
+                    "import_records_author",
+                    "records_thread_time",
+                    "import_records_kind",
+                    "records_repository",
+                }
+            ):
+                selective = (
+                    connection.execute(
+                        "SELECT 1 FROM "
+                        + table
+                        + " WHERE "
+                        + " AND ".join(clauses)
+                        + " LIMIT 1 OFFSET 128",
+                        args,
+                    ).fetchone()
+                    is None
+                )
+            if dense_fts and not selective and not normalized_filters.get("project_id"):
                 # Common terms can match millions of documents. Try a bounded
                 # run in page order first. Only a full page plus its lookahead
                 # proves we can skip the rest, otherwise run the normal query.
@@ -217,6 +247,15 @@ class ImportStore:
                 if platform := normalized_filters.get("platform"):
                     prefix.append("r.platform=?")
                     params.append(platform)
+                # Allow for interleaved senders or imports. Preserve the
+                # smaller prefix on common unfiltered pages.
+                stride = (
+                    4
+                    if import_id
+                    or normalized_filters.get("author")
+                    or normalized_filters.get("thread_id")
+                    else 2
+                )
                 recent = (
                     "(SELECT r.rowid AS rid FROM import_records r"
                     + (" WHERE " + " AND ".join(prefix) if prefix else "")
@@ -229,14 +268,14 @@ class ImportStore:
                     + " WHERE "
                     + " AND ".join([*clauses, FTS_FOR_DOCUMENT])
                     + PAGE_ORDER,
-                    [*params, (limit + 1) * 2, *args, fts, limit + 1],
+                    [*params, (limit + 1) * stride, *args, fts, limit + 1],
                 ).fetchall()
 
             if len(rows) <= limit:
                 if fts:
                     clauses.append(
                         FTS_FOR_DOCUMENT
-                        if sparse_import and dense_fts
+                        if selective and dense_fts
                         else "r.document_id IN (SELECT c.document_id FROM chunks_fts "
                         "JOIN chunks c ON c.id=chunks_fts.rowid WHERE chunks_fts MATCH ?)"
                     )
@@ -442,7 +481,7 @@ class ImportStore:
         count = 0
         for row in self._proposal_records(platform, author, import_id):
             metadata = json.loads(row["metadata"])
-            if metadata.get("active_branch") is False or metadata.get("withdrawn"):
+            if not metadata.get("active_branch", True) or metadata.get("withdrawn"):
                 continue
             fence = None
             for line in row["content"].splitlines():
@@ -457,7 +496,7 @@ class ImportStore:
                     continue
                 for key, pattern in STATEMENTS:
                     match = pattern.fullmatch(clean)
-                    if match:
+                    if match and match[1].strip() and not SECRET.search(clean):
                         count += self.propose(
                             key, match[1].strip(), row["id"], clean, "explicit_statement"
                         )
@@ -705,6 +744,17 @@ class ImportStore:
             raise ValueError(
                 "Evidence was withdrawn or is inactive; reject this proposal or select a current source"
             )
+        if row["method"] in {"model_discovery", "explicit_statement", "confirmed_account_profile"}:
+            if not connection.execute(
+                "SELECT 1 FROM import_records r WHERE r.id=? AND "
+                + OWNER_AUTHOR_SQL
+                + " AND "
+                + visible_origins_sql(connection),
+                (row["record_id"],),
+            ).fetchone():
+                raise ValueError(
+                    "Sender or source is no longer eligible. Check Accounts or reject this suggestion."
+                )
         source = connection.execute(
             "SELECT content FROM import_records WHERE id=?", (row["record_id"],)
         ).fetchone()

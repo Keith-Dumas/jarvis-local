@@ -1,0 +1,46 @@
+#people-timeline { container-type: inline-size; max-width: 950px; overflow-wrap: anywhere; }
+#people-timeline .pt-intro p { margin: 2px 0 16px; max-width: 75ch; }
+.pt-filters {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  align-items: end;
+  gap: 12px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+#people-timeline label { min-width: 0; margin: 0; }
+#people-timeline input, #people-timeline select {
+  width: 100%; min-width: 0; height: 42px; margin: 4px 0 0; padding: 8px; font-size: 14px;
+}
+#people-timeline [hidden] { display:none; }
+.pt-actions, .pt-meta, .pt-header, .pt-link {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+.pt-actions button { min-height: 36px; }
+.pt-filters .pt-actions { min-height: 42px; }
+.pt-link { justify-content: space-between; margin-top: 8px; }
+.pt-group { margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--card); }
+.pt-group summary { cursor:pointer; }
+.pt-events { margin: 0 0 12px 6px; padding: 0 0 0 18px; border-left: 1px solid var(--line); }
+.pt-events article { position: relative; border-bottom: 1px solid var(--line); padding: 14px 0; }
+.pt-events article::before {
+  content: ""; position: absolute; left: -23px; top: 22px;
+  width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+}
+.pt-events .pt-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pt-source, .pt-person { color: var(--accent); background: var(--selected); border-radius: 6px; }
+.pt-source { padding: 2px 8px; font-weight: 600; }
+.pt-header { margin-top: 8px; gap: 4px 12px; }
+.pt-events p { margin: 4px 0 10px; white-space: pre-wrap; }
+.pt-error { color: var(--error); }
+.pt-scope { padding: 10px; border-radius: 8px; background: var(--card); }
+#people-dialog label { margin-bottom: 10px; }
+@container (max-width: 650px) {
+  .pt-filters { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 12px; gap: 8px; }
+  .pt-filters .pt-actions { grid-column: 1/-1; }
+}
+@container (max-width: 315px) {
+  .pt-filters { grid-template-columns: minmax(0,1fr); }
+}

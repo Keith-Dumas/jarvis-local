@@ -191,8 +191,8 @@ function applyChatStatus(status){
   refreshPromptLimit();
   renderChatBudget();
 }
-async function api(path, body) {
-  const response = await fetch('/api/' + path, {method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token, ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
+async function api(path, body, {refresh=false}={}) {
+  const response = await fetch('/api/' + path, {method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token,...(refresh?{'Cache-Control':'no-cache'}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
   const result = await response.json();
   if(!response.ok) throw new Error(result.error || 'Request failed');
   return result;
@@ -216,7 +216,35 @@ function pollVisible(period, refresh, onError) {
   document.addEventListener('visibilitychange',()=>{schedule();void tick();});
 }
 function safely(fn) { return async event => { try { await fn(event); } catch(error) { notice(error.message); } }; }
-function scrollDown() { $('messages').scrollTop = $('messages').scrollHeight; }
+function scrollDown() { const pane=$('messages');pane.scrollTo({top:pane.scrollHeight,behavior:'instant'}); }
+// Finish long runs of complete lines in their own formatting context. Appending
+// the next token then lays out just the active tail, not the whole answer.
+// Inline blocks keep copied text and innerText exact, even across blank lines.
+function replySection(body) {
+  const span = node('span');
+  span.style.display = 'inline-block';
+  span.style.width = '100%';
+  span.style.verticalAlign = 'top';
+  body.append(span);
+  return span;
+}
+function appendReplyText(body, incoming) {
+  if (!incoming) return;
+  const tail = body.lastChild;
+  if (!tail) { body.textContent = incoming; return; }
+  const text = tail.nodeType === Node.TEXT_NODE ? tail : tail.firstChild;
+  if (text.length >= 1024) {
+    const atBreak = text.substringData(text.length - 1, 1) === '\n';
+    const split = atBreak ? 0 : incoming.indexOf('\n') + 1;
+    if ((atBreak || split > 0) && split < incoming.length) {
+      if (split) text.appendData(incoming.slice(0, split));
+      if (tail === text) replySection(body).append(text);
+      replySection(body).textContent = incoming.slice(split);
+      return;
+    }
+  }
+  text.appendData(incoming);
+}
 // Follow the live reply until the reader scrolls up. Coalesce text and rate
 // updates into a single paint. Tool boundaries and teardown flush synchronously,
 // including when Chromium suspends animation frames in a background tab.
@@ -234,8 +262,7 @@ function streamDisplay(viewport) {
     frame = null;
     if (!body) return;
     if (parts.length) {
-      const text = body.firstChild || body.appendChild(document.createTextNode(''));
-      text.appendData(parts.join(''));
+      appendReplyText(body, parts.join(''));
       parts.length = 0;
     }
     if (stats) {
@@ -279,13 +306,20 @@ function showGenerationStats(body, stats, final) {
   if (!readout) {
     readout = node('small', undefined, 'generation-stats');
     readout.setAttribute('aria-live', 'off');
-    readout.title = 'Output tokens per second during model generation';
     body.after(readout);
   }
   readout.dataset.final = String(final);
   const rate = stats.tokens_per_second < 0.1 ? '<0.1' : stats.tokens_per_second.toFixed(1);
   const count = stats.generated_tokens.toLocaleString();
   readout.textContent = rate + ' tok/s · ' + count + (stats.generated_tokens === 1 ? ' token' : ' tokens');
+  readout.title = 'Output tokens per second during model generation';
+  if (final && Number.isSafeInteger(stats.cached_tokens) && stats.cached_tokens >= 0 &&
+      Number.isSafeInteger(stats.evaluated_tokens) && stats.evaluated_tokens >= 0) {
+    const cached=stats.cached_tokens.toLocaleString();
+    const fresh=stats.evaluated_tokens.toLocaleString();
+    readout.textContent += ' · ' + cached + ' input tokens reused';
+    readout.title += '. For this reply the model processed ' + fresh + ' new input tokens and reused ' + cached + ' from the current chat.';
+  }
   return readout.textContent;
 }
 function clearLiveStats(body) {
@@ -523,12 +557,21 @@ function mergeSavedTurn(data, startedTurn, submitted, output) {
     return;
   }
   const existing = state.transcript?.id === data.id ? state.transcript : null;
-  const messages = new Map([...(existing?.messages || []), ...data.messages].map(m => [m.id, m]));
-  const turns = new Map([...(existing?.turns || []), ...data.turns].map(t => [t.id, t]));
-  state.transcript = {
-    ...data, messages: [...messages.values()].sort((a,b) => a.id-b.id),
-    turns: [...turns.values()], page: existing?.page || data.page
-  };
+  // The after= endpoint returns ascending rows. New single-turn batches
+  // can skip reindexing and sorting the entire loaded history. Retain the
+  // deduplicating path for overlapping pages and other writers.
+  const append = existing && data.messages[0]?.id > (existing.messages.at(-1)?.id ?? 0)
+    && startedTurn && data.turns.length === 1 && data.turns[0].id === startedTurn
+    && existing.turns.at(-1)?.id !== startedTurn;
+  if (append) {
+    state.transcript = {...data, messages: existing.messages.concat(data.messages),
+      turns: existing.turns.concat(data.turns), page: existing.page || data.page};
+  } else {
+    const messages = new Map([...(existing?.messages || []), ...data.messages].map(m => [m.id, m]));
+    const turns = new Map([...(existing?.turns || []), ...data.turns].map(t => [t.id, t]));
+    state.transcript = {...data, messages: [...messages.values()].sort((a,b) => a.id-b.id),
+      turns: [...turns.values()], page: existing?.page || data.page};
+  }
   $('title').textContent = data.title;
   updateOlderControl();
   if (data.messages.some(m => !startedTurn || m.turn_id !== startedTurn)) {
@@ -546,7 +589,12 @@ function mergeSavedTurn(data, startedTurn, submitted, output) {
   const turn = data.turns.find(t => t.id === startedTurn);
   const answer = turn && data.messages.filter(m => m.turn_id === turn.id && m.role === 'assistant').at(-1);
   const article = output.closest('.message');
-  if (!answer || answer.metadata?.tool_calls?.length || !article?.isConnected) return;
+  if (!answer?.content || answer.metadata?.tool_calls?.length || !article?.isConnected) return;
+  // The connection may have closed after persistence but before the last
+  // event. Never attach the saved evidence or rating to a shorter answer.
+  if (output.textContent !== answer.content) output.textContent = answer.content;
+  if (turn.status === 'complete' && answer.metadata?.generation_stats)
+    showGenerationStats(output, answer.metadata.generation_stats, true);
   article.dataset.message = String(answer.id);
   if (answer.metadata?.partial || turn.status !== 'complete') markIncomplete(article);
   if (typeof attachAnswerEvidence === 'function') attachAnswerEvidence(article, turn, answer.content);
@@ -571,7 +619,7 @@ async function send(event) {
   const timer=setInterval(()=>{if(progress.isConnected)showPhase();},1000);
   state.requestingJob=true;
   state.stopRequested=false;
-  let completed=false,startedTurn=null;
+  let completed=false,startedTurn=null,streamFailed=false;
   try {
     const job=await api('chat',{prompt,conversation_id:state.conversation,model:$('model').value||null,...(state.project?{project_id:state.project.id}:{})}); state.job=job.id;state.conversation=job.conversation_id;
     state.requestingJob=false;
@@ -588,8 +636,10 @@ async function send(event) {
           showPhase();
         }
         if(item.type==='delta' || item.type==='generation_stats'){
-          if(progress.isConnected)$('chat-live').textContent='Writing reply';
-          progress.remove();
+          if(progress.isConnected){
+            $('chat-live').textContent='Writing reply';
+            progress.remove();
+          }
           if(item.type==='delta' && state.waiting){state.waiting=null;notice();}
           display.update(output,item);
           continue;
@@ -607,8 +657,12 @@ async function send(event) {
       }
       if(done)break;
     }
-    if(!completed)throw new Error('Connection ended before the response completed. The partial turn is saved.');
-  } catch(error) {notice(error.message);if(state.job)api('cancel',{id:state.job}).catch(()=>{});}
+    if(!completed)throw new Error('Connection ended before the response completed. Check the saved conversation.');
+  } catch(error) {
+    streamFailed=true;
+    notice(error.message);
+    if(state.job)api('cancel',{id:state.job}).catch(()=>{});
+  }
   finally {
     clearInterval(timer);progress.remove();
     display.flush();
@@ -619,9 +673,7 @@ async function send(event) {
       if (!startedTurn) {
         $('prompt').value = prompt;
         refreshPromptLimit();
-        submitted.closest('.message')?.remove();
       }
-      if (!output.textContent) output.closest('.message')?.remove();
       // The visible chat list updates alongside the persisted turn. Memory
       // editors refresh on entry and never block the next prompt.
       const after=state.transcript?.id===state.conversation?state.transcript.messages.at(-1)?.id:null;
@@ -638,10 +690,21 @@ async function send(event) {
       if (saved.status === 'rejected') throw saved.reason;
       if (saved.value) {
         mergeSavedTurn(saved.value, startedTurn, submitted, output);
+        if (streamFailed && startedTurn) {
+          const recovered=saved.value.turns.find(turn=>turn.id===startedTurn);
+          if (recovered?.status==='complete') {
+            showSources(recovered.sources);
+            notice('The connection closed early. Showing the complete reply saved by JARVIS.');
+          }
+        }
         if(listed)syncConversationSelection();
       }
       if (chats.status === 'rejected') throw chats.reason;
-    } finally {display.scroll();display.close();setBusy(false);$('prompt').focus();}
+    } finally {
+      if (!startedTurn) submitted.closest('.message')?.remove();
+      if (!output.textContent) output.closest('.message')?.remove();
+      display.scroll();display.close();setBusy(false);$('prompt').focus();
+    }
   }
 }
 async function boot() {

@@ -28,3 +28,17 @@ def public_members(names, prefixes):
     if not prefixes:
         return names
     return [name for name in names if not safe_name(name).startswith(prefixes)]
+
+
+def visible_origins_sql(connection):
+    """Hide records linked to newly excluded archive paths in derived views.
+
+    Call once before opening a set of cursors on this connection. The common
+    case with no exclusions avoids probing the origins table at all.
+    """
+    private = private_prefixes(connection)
+    if not private:
+        return "1"
+    connection.create_function("excluded_origin", 1, lambda name: name.startswith(private))
+    return """NOT EXISTS (SELECT 1 FROM record_origins excluded
+        WHERE excluded.record_id=r.id AND excluded_origin(excluded.member))"""

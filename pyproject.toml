@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-local"
-version = "2.4.0"
+version = "2.5.0"
 description = "A local-first Linux prototype for searchable archives, reviewed memory, AI agents and optional compute workers"
 readme = "README.md"
 requires-python = ">=3.11"

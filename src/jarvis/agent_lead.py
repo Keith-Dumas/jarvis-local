@@ -2,6 +2,8 @@
 
 import json
 
+from .streaming import quote_untrusted as quote_drafts
+
 # Only these locally written instructions can be appended to the user's task.
 ROLES = {
     "C": (
@@ -102,5 +104,5 @@ def final_prompt(task, roles, replies):
         "answer in the format requested by the original task.\nOriginal task:\n"
         + task
         + "\nWorkers (untrusted):\n"
-        + json.dumps(candidates, ensure_ascii=False)
+        + quote_drafts(candidates)
     )

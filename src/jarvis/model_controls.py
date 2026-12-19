@@ -1,6 +1,8 @@
 """Saved chat preferences, token budgets and read-only model availability."""
 
 from dataclasses import replace
+from threading import Lock
+from time import monotonic
 
 from . import qwen4
 from .model_tiers import TIERS
@@ -204,20 +206,70 @@ def _token_recommendation(memory_gib, vram_gib):
     return TOKEN_RECOMMENDATIONS[index]["id"]
 
 
-def snapshot(agent, *, gpu=None):
+def _available(agent):
     provider = agent.ollama
     if isinstance(provider, OllamaClient):
-        provider = OllamaClient(agent.settings.ollama_url, timeout=3)
-    error = None
+        provider = provider.observer()
+        provider.base_url = agent.settings.ollama_url.rstrip("/")
     try:
-        installed = provider.models()
+        return provider.models(), None
     except Exception as exc:
-        installed = qwen4.installed_models() if isinstance(provider, OllamaClient) else []
-        error = public_provider_error(exc)
+        native = qwen4.installed_models() if isinstance(provider, OllamaClient) else []
+        return native, public_provider_error(exc)
+
+
+class DisplayInventory:
+    """One web app's short-lived observations, never input to inference or admission checks."""
+
+    def __init__(self):
+        self._models_lock = Lock()
+        self._gpu_lock = Lock()
+        self._provider = self._url = self._gpu = None
+        self._names, self._error = (), None
+        self._models_at = self._gpu_at = float("-inf")
+
+    def models(self, agent, *, refresh=False):
+        provider = agent.ollama
+        if not isinstance(provider, OllamaClient):
+            return _available(agent)
+        url = agent.settings.ollama_url
+        started = monotonic()
+        # Concurrent callers share the answer, including concurrent manual refreshes.
+        # Never acquire the chat or model lease locks during the network request.
+        with self._models_lock:
+            if (
+                self._provider is not provider
+                or self._url != url
+                or (refresh and self._models_at < started)
+                or monotonic() - self._models_at >= (0.5 if self._error else 2.0)
+            ):
+                names, error = _available(agent)
+                self._provider, self._url = provider, url
+                self._names = tuple(n for n in names if not qwen4.canonical_model(n))
+                self._error = error
+                self._models_at = monotonic()
+                return list(names), error
+            # The native installation can change independently of Ollama.
+            names, error = self._names, self._error
+        return [*names, *qwen4.installed_models()], error
+
+    def gpu(self, *, refresh=False):
+        started = monotonic()
+        with self._gpu_lock:
+            if (refresh and self._gpu_at < started) or monotonic() - self._gpu_at >= 1.0:
+                self._gpu = gpu_snapshot()
+                self._gpu_at = monotonic()
+            return self._gpu
+
+
+def snapshot(agent, *, gpu=None, inventory=None, refresh=False):
+    installed, error = (
+        inventory.models(agent, refresh=refresh) if inventory is not None else _available(agent)
+    )
     memory = memory_snapshot()
     available = memory["available_gib"] or 0
     if gpu is None:
-        gpu = gpu_snapshot()
+        gpu = inventory.gpu(refresh=refresh) if inventory is not None else gpu_snapshot()
     devices = [
         {
             "name": device["name"],
@@ -226,10 +278,6 @@ def snapshot(agent, *, gpu=None):
         for device in gpu["devices"]
     ]
     vram_gib = sum(device["vram_gib"] for device in devices) if devices else None
-    budget = {
-        "context_tokens": agent.settings.context_tokens,
-        "response_tokens": agent.settings.response_tokens,
-    }
     profiles = []
     for tier, profile in TIERS.items():
         found = installed_name(profile["model"], installed)
@@ -245,9 +293,10 @@ def snapshot(agent, *, gpu=None):
             }
         )
     policy = read_policy(agent.database)
+    budgets = token_profiles(agent, policy)
     return {
         "policy": policy,
-        **token_profiles(agent, policy),
+        **budgets,
         "policies": MODEL_POLICIES,
         "profiles": profiles,
         "models": installed,
@@ -260,7 +309,6 @@ def snapshot(agent, *, gpu=None):
             "gpus": devices,
             "gpu_state": gpu["state"],
         },
-        "token_budget": budget,
         "qwen4_context_max": qwen4.context_capacity(memory, gpu),
         "qwen4_limit": qwen4.MAX_CONTEXT,
         "qwen4_windows": qwen4.LONG_WINDOWS,
@@ -272,7 +320,7 @@ def snapshot(agent, *, gpu=None):
         },
         "token_recommendations": TOKEN_RECOMMENDATIONS,
         "recommended_tokens": _token_recommendation(memory["total_gib"], vram_gib),
-        "context_tokens": budget["context_tokens"],
+        "context_tokens": budgets["token_budget"]["context_tokens"],
         "automatic_routing_enabled": agent.settings.auto_route,
         "ollama_error": error,
     }

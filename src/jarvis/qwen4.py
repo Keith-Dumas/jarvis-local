@@ -461,6 +461,7 @@ class ModelTurn:
         self.timeout = timeout
         self.deadline = None
         self.address = None
+        self._legacy_tokenizer = None
         self.window = 0
         self.resources = ExitStack()
         self.pressure = threading.Event()
@@ -633,9 +634,10 @@ class ModelTurn:
         except (OSError, http.client.HTTPException, ValueError, RecursionError):
             return False
 
-    def _prompt_tokens(self, payload):
-        # Ask the same local runner to render the actual template, including
-        # tool schemas. No model generation or tool execution occurs here.
+    def _prompt_tokens(self, payload, *, legacy=False):
+        """Measure the exact wire request without generating or executing tools."""
+        count_path = "/v1/chat/completions/input_tokens"
+
         def post(path, body):
             with closing(UnixHTTP(self.address, 15)) as client:
                 client.request(
@@ -645,12 +647,32 @@ class ModelTurn:
                     {"Content-Type": "application/json"},
                 )
                 with client.getresponse() as response:
-                    raw = response.read(12 * 2**20 + 1)
-                    if response.status != 200 or len(raw) > 12 * 2**20:
+                    if path == count_path and response.status in (404, 405, 501):
+                        # Older servers only support the two-step API. Remember
+                        # this per private socket, never across a runner change.
+                        self._legacy_tokenizer = self.address
+                        return None
+                    limit = 512 if path == count_path else 12 * 2**20
+                    raw = response.read(limit + 1)
+                    if response.status != 200 or len(raw) > limit:
                         raise ValueError("Tokenizer unavailable")
                     return raw
 
         try:
+            if not legacy and self.address != self._legacy_tokenizer:
+                # b12977 renders the same tools, template and special tokens
+                # internally. Only a count crosses back, even for a 1M window.
+                raw = post(count_path, payload)
+                if raw is not None:
+                    fields = json.loads(raw, object_pairs_hook=tuple)
+                    if not isinstance(fields, tuple) or len(fields) != 2:
+                        return None
+                    result = dict(fields)
+                    count = result.get("input_tokens")
+                    if result.get("object") != "response.input_tokens":
+                        return None
+                    return count if type(count) is int and count > 0 else None
+
             prompt = json.loads(post("/apply-template", payload))["prompt"]
             if not isinstance(prompt, str):
                 return None

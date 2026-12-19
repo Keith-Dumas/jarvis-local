@@ -38,7 +38,7 @@ class TimingProvider(Provider):
                 raise RuntimeError("Timed out waiting for browser live assertion")
             yield {
                 "message": {"content": "."},
-                "timings": {"predicted_n": 7, "predicted_ms": 200},
+                "timings": {"predicted_n": 7, "predicted_ms": 200, "prompt_n": 29, "cache_n": 811},
                 "done": True,
             }
         elif question == "Interrupt this reply.":
@@ -129,7 +129,8 @@ def main():
                 expect(latest_rate).to_have_attribute("aria-live", "off")
                 provider.finish.set()
                 expect(send).to_be_enabled()
-                expect(latest_rate).to_have_text("30.0 tok/s · 7 tokens")
+                expect(latest_rate).to_have_text("30.0 tok/s · 7 tokens · 811 input tokens reused")
+                assert "29 new input tokens" in latest_rate.get_attribute("title")
                 expect(all_rates).to_have_count(1)
                 expect(meter).to_be_hidden()
                 expect(meter).to_be_empty()
@@ -138,7 +139,11 @@ def main():
                 submit("Inspect the test workspace.")
                 expect(send).to_be_enabled()
                 expect(all_rates).to_have_text(
-                    ["30.0 tok/s · 7 tokens", "6.0 tok/s · 6 tokens", "30.0 tok/s · 9 tokens"]
+                    [
+                        "30.0 tok/s · 7 tokens · 811 input tokens reused",
+                        "6.0 tok/s · 6 tokens",
+                        "30.0 tok/s · 9 tokens",
+                    ]
                 )
                 submit("What is my name?")
                 expect(send).to_be_enabled()
@@ -162,7 +167,11 @@ def main():
                 open_workspace(page, "chat")
                 page.locator(f'[data-conversation="{conversation}"]').click()
                 expect(all_rates).to_have_text(
-                    ["30.0 tok/s · 7 tokens", "6.0 tok/s · 6 tokens", "30.0 tok/s · 9 tokens"]
+                    [
+                        "30.0 tok/s · 7 tokens · 811 input tokens reused",
+                        "6.0 tok/s · 6 tokens",
+                        "30.0 tok/s · 9 tokens",
+                    ]
                 )
                 expect(bubbles.last).to_contain_text("Incomplete turn")
                 for width in (390, 320):

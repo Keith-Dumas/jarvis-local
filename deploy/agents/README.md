@@ -26,6 +26,12 @@ You can also use the [local coding client](../../AGENT_CLIENT.md).
 | `--profile cpu` (default) | Linux CPU build, zero GPU layers | Qwen3.5 9B Q4 CPU, review and reasoning |
 | `--profile nine` | NVIDIA GPU, compatible driver and CUDA build | Qwen3.5 9B Q4, review, reasoning and coding |
 
+The updated worker bridge can request an exact input count from the local
+llama.cpp server in one request. When that endpoint is unavailable it falls
+back to applying the chat template and tokenizing the result. A malformed
+count stops the request. Updating the laptop alone leaves existing PC
+installations unchanged. The usual kit installation includes this change.
+
 Both use `models/nine.gguf`, six inference threads and one 8,192-token slot.
 The bridge advertises the window during health checks. If a request might
 overflow, the local model counts the formatted prompt and reserves 32 more

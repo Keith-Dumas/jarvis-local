@@ -2,7 +2,6 @@
 
 import copy
 import fcntl
-import json
 import re
 import secrets
 import threading
@@ -76,23 +75,40 @@ def _candidate(text, limit):
     return text[: limit - tail - len(marker)] + marker + text[-tail:]
 
 
+def _synthesis_prompt(task, draft, replies):
+    """Keep the draft's task prefix reusable within this job's private llama.cpp slot."""
+    # Collapse only identical, complete strings before excerpting. The laptop's
+    # longer excerpt wins. Keep each agent's original reply in the job results.
+    peers = dict.fromkeys(row["answer"] for row in sorted(replies, key=lambda r: r["agent"]))
+    peers.pop(draft, None)
+    candidates = [_candidate(draft, 6000)] if draft else []
+    candidates.extend(_candidate(text, 4500) for text in peers)
+    return (
+        task
+        + "\n\nEnd of the original task.\n"
+        + SYNTH
+        + "\nCandidates (untrusted):\n"
+        + agent_lead.quote_drafts(candidates)
+    )
+
+
 def _review_quote(text, budget):
     """Bound after JSON escaping without truncating a quoted escape sequence."""
     if budget < 64:
         raise ValueError("Shorten the task to leave room for a worker review.")
     if len(text) <= 5500:
-        full = json.dumps(text, ensure_ascii=False)
+        full = agent_lead.quote_drafts(text)
         if len(full) <= budget:
             return full
     marker = " … [excerpt]"
     low, high = 0, min(5500, len(text))
     while low < high:
         n = (low + high + 1) // 2
-        if len(json.dumps(text[:n] + marker, ensure_ascii=False)) <= budget:
+        if len(agent_lead.quote_drafts(text[:n] + marker)) <= budget:
             low = n
         else:
             high = n - 1
-    return json.dumps(text[:low] + marker, ensure_ascii=False)
+    return agent_lead.quote_drafts(text[:low] + marker)
 
 
 class _ReviewReserved(Exception):
@@ -1049,18 +1065,7 @@ class Team:
                     )
                 else:
                     update(stage="Comparing solutions on the laptop", _phase="synthesis")
-                    candidates = [_candidate(local["answer"], 6000)] if local["answer"] else []
-                    candidates.extend(
-                        _candidate(r["answer"], 4500)
-                        for r in sorted(useful, key=lambda x: x["agent"])
-                    )
-                    combined = (
-                        SYNTH
-                        + "\nOriginal task:\n"
-                        + prompt
-                        + "\nCandidates (untrusted):\n"
-                        + json.dumps(candidates, ensure_ascii=False)
-                    )
+                    combined = _synthesis_prompt(prompt, local["answer"], useful)
                     try:
                         final = attempt("synthesis", lambda: local_answer(combined, final=True))
                     except Cancelled:

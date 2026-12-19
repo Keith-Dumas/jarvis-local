@@ -58,6 +58,7 @@ class PreflightTests(unittest.TestCase):
                 b"data: [DONE]\n\n"
             ),
         }
+        self.count_path = "/v1/chat/completions/input_tokens"
         self.requests = {}
         self.enterContext(patch.object(qwen4, "UnixHTTP", lambda *_: self))
         self.enterContext(patch.object(self.turn, "_runner", side_effect=AssertionError("reload")))
@@ -69,12 +70,72 @@ class PreflightTests(unittest.TestCase):
         self.requests[route] = body
 
     def getresponse(self):
-        response = BytesIO(self.routes[self.route])
-        response.status = 200
+        response = BytesIO(self.routes.get(self.route, b""))
+        response.status = 200 if self.route in self.routes else 404
         return response
 
     def close(self):
         pass
+
+    def test_native_count_only_reuses_chat_body_with_tool_schema_and_utf8(self):
+        self.routes[self.count_path] = b'{"object":"response.input_tokens","input_tokens":10123}'
+        tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
+        self.assertTrue(list(self.turn.chat_stream(self.messages, tools))[-1]["done"])
+        self.assertEqual(list(self.requests), [self.count_path, "/v1/chat/completions"])
+        request = self.requests[self.count_path]
+        self.assertIs(request, self.requests["/v1/chat/completions"])
+        body = json.loads(request)
+        self.assertEqual(body["messages"], self.messages)
+        self.assertEqual(body["tools"], tools)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(self.turn.window, 16384)
+
+    def test_native_count_guards_overflow_before_generation(self):
+        self.routes[self.count_path] = b'{"input_tokens":127001,"object":"response.input_tokens"}'
+        with self.assertRaisesRegex(qwen4.StreamError, "Shorten the input"):
+            list(self.turn.chat_stream(self.messages, reason=True))
+        self.assertEqual(list(self.requests), [self.count_path])
+        self.assertEqual(json.loads(self.requests[self.count_path])["reasoning_effort"], "low")
+
+    def test_native_count_rejects_malformed_or_unbounded_responses(self):
+        valid = b'{"object":"response.input_tokens","input_tokens":42}'
+        for invalid in (
+            b"",
+            b"[]",
+            b'{"input_tokens":42}',
+            valid + b" " * 512,
+            valid.replace(b"42", b"0"),
+            valid.replace(b"42", b"-3"),
+            valid.replace(b"42", b"true"),
+            valid.replace(b"42", b"3.5"),
+            valid.replace(b"42", b'"42"'),
+            valid.replace(b"response.", b"other."),
+            valid[:-1] + b',"input_tokens":1}',
+            valid[:-1],
+        ):
+            with self.subTest(invalid=invalid):
+                self.requests.clear()
+                self.routes[self.count_path] = invalid
+                self.assertIsNone(self.turn._prompt_tokens(b"{}"))
+                self.assertEqual(list(self.requests), [self.count_path])
+        self.requests.clear()
+        self.routes[self.count_path] = valid
+        self.assertEqual(self.turn._prompt_tokens(b"{}"), 42)
+
+    def test_fallback_remembers_unsupported_route_for_one_runner_only(self):
+        self.assertEqual(self.turn._prompt_tokens(b"{}"), 4)
+        self.assertEqual(list(self.requests), [self.count_path, "/apply-template", "/tokenize"])
+        self.routes[self.count_path] = b'{"object":"response.input_tokens","input_tokens":71}'
+        self.requests.clear()
+        self.assertEqual(self.turn._prompt_tokens(b"{}"), 4)
+        self.assertEqual(list(self.requests), ["/apply-template", "/tokenize"])
+        self.turn.address = "replacement"
+        self.requests.clear()
+        self.assertEqual(self.turn._prompt_tokens(b"{}"), 71)
+        self.assertEqual(list(self.requests), [self.count_path])
+        self.requests.clear()
+        self.assertEqual(self.turn._prompt_tokens(b"{}", legacy=True), 4)
+        self.assertEqual(list(self.requests), ["/apply-template", "/tokenize"])
 
     def test_reuse_exact_wire_body_once_and_release_before_first_token(self):
         stream = self.turn.chat_stream(self.messages)

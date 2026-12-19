@@ -87,7 +87,7 @@ class WorkerDisconnectTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 if stage == "template":
                     proc = self.submit(dict(ASK, limit=8192))
-                    model = self.accept("/apply-template")
+                    model = self.accept("/v1/chat/completions/input_tokens")
                 else:
                     proc = self.submit()
                     model = self.accept()

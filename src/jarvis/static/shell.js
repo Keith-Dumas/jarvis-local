@@ -101,13 +101,14 @@ function refreshWorkspaceSection(view){
     }
     if(section==='imports')return refreshImports();
     if(section==='organizer')return inboxOrganizer.open();
+    if(section==='people')return window.refreshPeopleTimeline();
     if(section==='instagram')return instagramPeople.open();
     if(section==='images')return window.jarvisOcr.open(false);
     if(section==='notes')return refreshContinuity(true);
   }
   if(view==='memory'){
     if(section==='approved')return memories();
-    if(section==='review')return refreshProposals();
+    if(section==='review')return Promise.all([refreshProposals(),inboxReview.refresh()]);
     if(section==='accounts')return Promise.all([refreshAuthors(),refreshContinuity(true)]);
     if(section==='history')return refreshContinuity(true);
   }
@@ -131,11 +132,12 @@ function selectWorkspaceSection(view,id,{refresh=true,focus=true,historyEntry=tr
 function selectLibrarySection(id,options){return selectWorkspaceSection('library',id,options);}
 function selectMemorySection(id,options){return selectWorkspaceSection('memory',id,options);}
 function selectActivitySection(id,options){return selectWorkspaceSection('activity',id,options);}
-const librarySections=createWorkspaceSections('library',[['search','Search',openContinuity],['imports','Imports'],['organizer','Inbox organizer'],['instagram','Instagram people'],['images','Images / PDFs',$('open-ocr')],['notes','Notes']]);
+const librarySections=createWorkspaceSections('library',[['search','Search',openContinuity],['imports','Imports'],['organizer','Inbox organizer'],['people','People & timeline'],['instagram','Instagram people'],['images','Images / PDFs',$('open-ocr')],['notes','Notes']]);
 librarySections.get('search').append(node('h3','Search your shared evidence'),node('p','Find indexed excerpts with attribution, or browse current records below. Filters apply to the form they belong to.','muted'),searchKnowledge,activeKnowledgeFilters,knowledgeResults,$('record-browser'));
 $('record-browser').open=true;
 librarySections.get('imports').append($('imports'));
 librarySections.get('organizer').append(inboxOrganizer.panel);
+librarySections.get('people').append($('people-timeline'));
 librarySections.get('instagram').append(instagramPeople.panel);
 librarySections.get('images').append(window.jarvisOcr.element);
 librarySections.get('notes').append(summarySection);summarySection.open=true;
@@ -158,7 +160,7 @@ factGuide.append(uiIcon('memory',24),node('h3','Learn from your files'),
 $('memory-form').after(factGuide);
 const proposalHeading=$('proposal-status').previousElementSibling.previousElementSibling;
 const proposalIntro=$('proposal-status').previousElementSibling;
-memorySections.get('review').append(proposalHeading,proposalIntro,$('proposal-status'),proposalSearch,proposalCount,$('import-proposals'),proposalPages);
+memorySections.get('review').append(proposalHeading,proposalIntro,inboxReview.panel,$('proposal-status'),proposalSearch,proposalCount,$('import-proposals'),proposalPages);
 memorySections.get('accounts').append(node('h3','Your imported accounts'),node('p','Confirm which sender is you. Review each suggested fact before saving it.','muted'),ownerAliasForm,$('account-matching'),identityList);$('account-matching').open=true;
 memorySections.get('history').append(profileHistory);
 if(typeof setupLibraryEntry==='function')setupLibraryEntry();
@@ -345,7 +347,7 @@ function installQuickFind(){
     projects:'work decision next steps', approved:'save a fact edit delete forget remember profile',
     jobs:'index progress pause resume background work',tools:'permissions functions access allow',
     notes:'summaries summary',
-    organizer:'sort files inbox ingestion',instagram:'contacts senders',images:'ocr',
+    organizer:'sort files inbox ingestion',people:'contacts timeline messages people link dates',instagram:'contacts senders',images:'ocr',
     review:'proposals suggestions',accounts:'aliases identities',audit:'history',
     models:'choose change a model qwen inference load unload switch local provider',tokens:'tps context speed limits replies max window length size performance',
     recovery:'backups restore',learning:'training adapters examples feedback',
@@ -354,7 +356,7 @@ function installQuickFind(){
     compute:'hub monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
-    guide:'guide tips troubleshoot',
+    guide:'guide tips troubleshoot',modelsetup:'connect external AI models gguf setup download ollama import llama providers codex chatgpt claude API',
   };
   const all=[];
   for(const [view,nav] of workspaceButtons){
@@ -363,6 +365,7 @@ function installQuickFind(){
     if(view==='home'){
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
     }
+    if(view==='settings')all.push({view:'pages',id:'modelsetup',title:'Set up external AI models',group:'Help',run:()=>openModelGuide()});
     for(const [id,tab] of workspaceSections[view]?.buttons||[]){
       all.push({view,id,title:tab.textContent,group:title,run:()=>selectWorkspaceSection(view,id)});
     }
@@ -444,6 +447,7 @@ installQuickFind();
 
 // Help follows the same navigation rules as Quick find. Opening a topic never
 // starts a scan, changes a setting, submits a message or approves an action.
+let openModelGuide;
 function installGettingStarted(){
   const button=workspaceAction('',open);
   button.id='help-button';
@@ -518,16 +522,72 @@ function installGettingStarted(){
   topic('settings','Choose a model and token limits',
     'Set your default in Models. In Tokens, choose Qwen 4 or the shared default. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
     link('Model settings','settings','models'),link('Adjust tokens','settings','tokens'));
+  const connect=node('div',undefined,'model-guide');
+  const routes=[
+    ['Ollama · local chat','Models','settings','models',[
+      'Install Ollama on this computer. If it is stopped, run ollama serve in a terminal. Keep it on loopback.',
+      'In another terminal, run ollama list. To download a small example, run ollama pull qwen3.5:4b.',
+      'In Models, choose Refresh availability. In Chat, pick the exact model below your message. Try a short greeting, then ask it to use current_time.',
+      'Use a downloaded local model for private work. A model that chats successfully may still lack reliable tool support.']],
+    ['GGUF file · import into Ollama','Models','settings','models',[
+      'Keep a trusted, compatible model outside your inbox. In its folder, create a plain file called Modelfile with the line FROM ./model.gguf. Match the real filename.',
+      'Run ollama create my-chat -f Modelfile, then ollama run my-chat. Verify the reply.',
+      'Refresh availability in Models. Choose my-chat in Chat. This creates an Ollama model. The native Qwen coordinator needs its own runtime.']],
+    ['Codex · ChatGPT sign-in','Agents','agents',null,[
+      'Set up the native laptop worker first. Install the native Codex CLI and Bubblewrap with --ro-bind-fd support on Linux. Run codex login and sign in with ChatGPT.',
+      'Open the agent window. Select Use subscription, then Codex · ChatGPT sign-in. Check again runs the readiness check.',
+      'Review the task and recipients. Send to Codex shares your task and draft excerpts. JARVIS checks plan eligibility and stops if it cannot confirm included usage.']],
+    ['ChatGPT, Claude or another app · manual','Agents','agents',null,[
+      'Open the agent window and choose Use subscription. Pick a copy and paste option. The local worker must be ready.',
+      'Review task → Copy request. Paste it into your other app. Return just the role letters in device order within 15 minutes, then choose Run workers.',
+      'Review and copy the drafts. Paste the outside response into Final answer, then choose Use this answer. Only transfer text you intend to share.']],
+    ['OpenAI API · metered','Agents','agents',null,[
+      'API calls can cost money separately from a ChatGPT subscription. Check billing before connecting. This option leads an agent task.',
+      'In the agent window select OpenAI API and a supported model. Enter the key only in OpenAI API key, then choose Connect for 1 hour.',
+      'Review & send shows the recipients. Send to OpenAI permits up to two calls for planning and review. Use Forget key to end early. Closing the tab keeps the session active.']],
+    ['Linux PC · independent worker','Manage PCs','settings','computers',[
+      'Use deploy/agents/README.md from the source folder to prepare the CPU or NVIDIA profile. Use a separate expiring SSH key and a verified host.',
+      'In Manage PCs, verify the paused worker and check the model name. Enable the device only after the checks pass.',
+      'In Agents, choose One remote agent. Send a fictional task first with workspace actions off. Compute enrollment is separate.']],
+    ['iPhone · OnDevice','iPhone settings','settings','phone',[
+      'Test a chat on the phone. Start Local API Server in OnDevice and keep the app open on the unlocked phone.',
+      'In iPhone settings, check the server. Compare the entire TLS pin with Connection → OpenAI on the phone before entering its API key.',
+      'Choose the loaded model and run a sample. Authorize for one hour to use the phone as a worker in Agents.']]
+  ];
+  const modelKind=node('select');
+  modelKind.id='model-guide-kind';
+  modelKind.setAttribute('aria-label','Choose how to connect a model');
+  for(const [label] of routes)modelKind.add(new Option(label));
+  const steps=node('ol'),actions=node('div',undefined,'guide-links');
+  function explain(){
+    const [,label,view,id,items]=routes[modelKind.selectedIndex];
+    steps.replaceChildren(...items.map(item=>node('li',item)));
+    actions.replaceChildren(link('Open '+label,view,id));
+  }
+  modelKind.onchange=explain;
+  connect.append(node('p','Choose where the model runs. Chat uses a local model by default. Outside assistants can lead selected agent tasks.'),modelKind,steps,actions);
+  explain();
+  const connections=topic('logo','Set up external AI models',connect);
+  openModelGuide=()=>{
+    if(!dialog.open)open();
+    if(!dialog.open)return;
+    connections.open=true;
+    modelKind.focus({preventScroll:true});
+    topics.scrollTop=connections.offsetTop-topics.firstElementChild.offsetTop;
+  };
+  const openConnections=workspaceAction('Set up external AI models',openModelGuide);
+  openConnections.id='model-setup-guide';
+  modelNotice.before(openConnections);
   const inbox=node('code');
   const imports=node('p','Drop exports or documents into ');
-  imports.append(inbox,'. Check Imports for progress or choose Scan inbox now. Search finds indexed text. The organizer lets you preview file moves and undo them later.');
+  imports.append(inbox,'. Check Imports for progress or choose Scan inbox now. Open What changed? in import history to compare two chat exports. The organizer lets you preview file moves and undo them later.');
   topic('inbox','Import, organize and search files',imports,
     link('Check imports','library','imports'),link('Organize inbox','library','organizer'),link('Search library','library','search'));
   topic('lock','Review tool requests',
     'Ask for an action in Chat. When an approval appears, check the tool, file path and arguments. Select Allow this action only if they match your request. Otherwise select Deny. Activity shows the outcome.',
     link('Available tools','settings','tools'),link('View tool audit','activity','audit'));
   topic('memory','Save memories and train a model',
-    'Confirm your sender names in Accounts. Review suggested facts before keeping them across chats. For training, open Learning, choose the model and inspect each example before approving a dataset. Importing files alone does not train a model.',
+    'Confirm your sender names in Accounts. Review suggested facts before keeping them across chats. The Review queue offers optional local Qwen checks on new messages. Try Check my writing style under Learning → Writing samples before training. Importing files alone does not train a model.',
     link('Check accounts','memory','accounts'),link('Review facts','memory','review'),link('Open Learning','learning'));
   const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
   topic('agents','Use agents for coding or a second opinion',
@@ -539,6 +599,15 @@ function installGettingStarted(){
   topic('phone','Run a task on iPhone',
     'First get a reply inside OnDevice. Go back to Studio home → Local API Server → Start. Keep the phone unlocked. In JARVIS, choose Private network or USB and select Check server. Compare the full TLS public-key pin in OnDevice → Connection → OpenAI before entering the phone key. Test a sample. Authorize for one hour to use the phone in Agents. PocketPal over Wi-Fi supports manual tests only.',
     link('Open iPhone settings','settings','phone'));
+  topic('search','Read scans and check conversations',
+    'In Images / PDFs, preview selected pages and correct recognition errors before publishing text. People & timeline groups named senders across conversations. Confirm your own identity separately in Memory → Accounts. Use Notes to revisit summaries.',
+    link('Images / PDFs','library','images'),link('People & timeline','library','people'),link('Instagram people','library','instagram'),link('Notes','library','notes'));
+  topic('compute','Test a spare computer',
+    'Compute runs separate jobs on PCs you enroll. Follow Add a worker PC, then try an offline compression test. Stop Compute blocks new jobs on all devices. Mining needs its own setup and manual approval.',
+    link('Open Compute','compute'));
+  topic('activity','Check jobs, ratings and saved changes',
+    'Inspect queued work in Activity. Open Tool audit to check completed and blocked requests. Rate a finished reply in Chat. A rating does not approve a training example. Check Memory history before correcting a saved fact.',
+    link('Background jobs','activity','jobs'),link('Tool audit','activity','audit'),link('Memory history','memory','history'));
   topic('activity','Troubleshoot and back up',
     'If replies stall, stop the turn. Check Runtime for available memory and unload unused models. Check background jobs for indexing progress. Use Recovery to back up JARVIS and keep your original exports separately.',
     link('Check runtime','settings','runtime'),link('View jobs','activity','jobs'),link('Backup options','settings','recovery'));

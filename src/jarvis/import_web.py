@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .import_changes import compare_imports
 from .inbox_images import IMAGE_REASON, IMAGE_SAMPLE, image_name, image_suffix
 
 
@@ -51,6 +52,11 @@ def route(handler, method, path):
                     "imports": store.batches(),
                 }
             )
+        elif path == "/api/import-changes":
+            values = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+            if set(values) != {"current", "previous"} or any(len(v) != 1 for v in values.values()):
+                raise ValueError("Choose two imports to compare")
+            handler._json(compare_imports(service.db, values["current"][0], values["previous"][0]))
         elif path == "/api/import-record-page":
             values = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
             filter_keys = {

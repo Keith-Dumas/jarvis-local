@@ -385,10 +385,22 @@ let modelControlsData=null,modelControlsRequest=0,modelPreferenceSaving=false;
 const modelPolicyDescriptions={qwen4:'Qwen 4 · use the local Qwen 4 model for chat',qwen4_abliterated:'Qwen 4 · Less restrictive community checkpoint',classic:'Classic · original task routing',adaptive:'Adaptive · profiles for chat and analysis; coder for code',fast:'Fast · prefer the lightest profile',balanced:'Balanced · prefer the mixed GPU/RAM profile',heavy:'Heavy · prefer the large profile when RAM allows'};
 function modelControlsBusyChanged(){modelPolicy.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicySave.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicyCancel.disabled=!modelControlsData||modelPreferenceSaving;for(const button of modelCards.querySelectorAll('button'))button.disabled=state.busy||button.dataset.available!=='true';}
 modelPolicy.onchange=()=>{modelPreference.dataset.dirty='true';modelPreferenceResult.textContent='Unsaved routing choice. Save it to change Auto for future turns.';};
-async function refreshModelControls(){
+async function refreshModelControls(refresh=false){
  const request=++modelControlsRequest;modelNotice.textContent='Checking installed profiles and RAM availability…';let data;
- try{data=await api('model-settings');}catch(error){if(request!==modelControlsRequest)return;modelNotice.textContent='Model availability could not be refreshed. '+error.message;throw error;}if(request!==modelControlsRequest)return;
+ try{data=await api('model-settings',undefined,{refresh});}catch(error){if(request!==modelControlsRequest)return;modelNotice.textContent='Model availability could not be refreshed. '+error.message;throw error;}if(request!==modelControlsRequest)return;
+ // Use this inventory for Chat too. A newly pulled model should be selectable
+ // without reloading the app. Preserve an explicit pick on a provider outage.
+ const picked=$('model').value;
+ if(!state.busy&&Array.isArray(data.models)){
+  if(data.ollama_error){
+   state.connectionLabel=data.models.length?'Local models available':'Ollama unavailable';
+   $('connection').textContent=state.connectionLabel;
+  }else if(data.token_budget&&data.qwen4_budget){
+   applyChatStatus({...data,model_policy:data.policy});
+  }
+ }
  const previous=modelControlsData;modelControlsData=data;modelNotice.textContent='Availability checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
+ if(picked&&!$('model').value)modelNotice.textContent+=' The selected model is no longer listed. Chat is now set to Auto.';
  modelAvailability.replaceChildren(node('p',(typeof data.available_memory_gib==='number'?data.available_memory_gib.toFixed(1)+' GiB RAM available':'RAM availability unknown')+' · '+(data.native_default?data.qwen4_budget.context_tokens:data.context_tokens).toLocaleString()+' token context'));
  if(data.ollama_error)modelAvailability.append(node('p',data.ollama_error,'conflict'));
  if(!data.automatic_routing_enabled)modelAvailability.append(node('p','Automatic routing is disabled in your startup settings. The configured model is used unless you select one manually.','conflict'));
@@ -403,7 +415,7 @@ modelPreference.onsubmit=async event=>{event.preventDefault();if(!modelControlsD
  try{if(state.busy)throw new Error('Finish or stop the current chat before changing models.');++modelControlsRequest;await api('model-settings',{policy});modelPreference.dataset.dirty='false';modelPolicySave.blur();modelPolicy.blur();refreshModelPicker(modelControlsData.models,policy);$('model').value='';$('model').dispatchEvent(new Event('change'));modelPreferenceResult.textContent='Saved. Auto will use '+modelControlsData.policies[policy]+' for your next turn.';await refreshModelControls();}catch(error){modelPreferenceResult.textContent=error.message;}finally{modelPreferenceSaving=false;modelControlsBusyChanged();}
 };
 modelPolicyCancel.onclick=async()=>{modelPreference.dataset.dirty='false';modelPolicyCancel.blur();modelPolicy.blur();modelPreferenceResult.textContent='';if(modelControlsData)modelPolicy.value=modelControlsData.policy;try{await refreshModelControls();}catch{}};
-modelRefresh.onclick=async()=>{try{await refreshModelControls();}catch{}};
+modelRefresh.onclick=async()=>{try{await refreshModelControls(true);}catch{}};
 const openModels=node('button','Models','quiet');openModels.id='open-models';openModels.onclick=()=>{if(typeof selectWorkspaceSection==='function')selectWorkspaceSection('settings','models');};document.querySelector('.header-actions').append(openModels);
 // Keep the token and bracket rules aligned with citations.py, including Unicode
 // word boundaries. A longer or malformed identifier can never match by prefix.

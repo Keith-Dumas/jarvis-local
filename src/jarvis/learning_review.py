@@ -1,10 +1,12 @@
 """Conversation-balanced review pages. Every choice is bound to the displayed text."""
 
+import json
 import re
+import unicodedata
 from heapq import nsmallest
 
 from .instagram_people import InstagramPeople
-from .learning_dataset import _id, _record, _scope
+from .learning_dataset import END, MAX_REVIEWS, PREFIX, _digest, _id, _record, _scope
 from .read_snapshot import snapshot
 
 # Keep the starter set short enough for manual review and a 64-token training pilot.
@@ -114,10 +116,41 @@ def approve_batch(dataset, items):
     return {"approved": len(seen)}
 
 
+def _wording(text):
+    # Match the local writing profile's treatment of case, Unicode and whitespace.
+    return _digest(" ".join(unicodedata.normalize("NFKC", text).casefold().split()))
+
+
+def _current_approvals(dataset, db, cache, platform):
+    """Only validated decisions can cover a conversation or match reply wording."""
+    key = "approved." + platform
+    if key not in cache:
+        groups, replies, direct_threads = set(), set(), {}
+        rows = db.execute(
+            """SELECT value FROM app_settings WHERE name>=? AND name<?
+               AND json_extract(value,'$.state')='approved'
+               AND json_extract(value,'$.records[#-1].platform')=? LIMIT ?""",
+            (PREFIX, END, platform, MAX_REVIEWS),
+        )
+        for (raw,) in rows:
+            current = dataset._current(db, json.loads(raw), direct_threads)
+            if current["state"] != "approved":
+                continue
+            # Keep whole conversations together even for a grounded or dated
+            # example. Only owner style targets participate in the wording check.
+            if current["group"].startswith("source:thread:"):
+                groups.add(current["group"])
+            if current["kind"] == "style":
+                replies.add(_wording(current["answer"]))
+        # Source edits and review decisions expire this pinned snapshot. Only
+        # digests survive between pages, never prompts, replies or display names.
+        cache[key] = (frozenset(groups), frozenset(replies))
+    return cache[key]
+
+
 def new_conversations(dataset, platform, model=None, cursor=None):
     """One pending reply per new conversation, keeping whole threads out of earlier trials."""
     from . import qwen4, qwen4_dataset
-    from .learning_dataset import END, PREFIX, _digest
 
     if platform not in ("instagram", "chatgpt") or (
         model is not None and (not isinstance(model, str) or model not in qwen4.CHECKPOINTS)
@@ -131,14 +164,7 @@ def new_conversations(dataset, platform, model=None, cursor=None):
     # the offline tokenizer. A cursor refers to the last thread, never to a mutable offset.
     buckets = []
     with snapshot(dataset.db, "style-discovery") as (db, cache):
-        reviewed = {
-            row[0]
-            for row in db.execute(
-                """SELECT DISTINCT json_extract(value,'$.group') FROM app_settings
-            WHERE name>=? AND name<? AND json_extract(value,'$.state')='approved'""",
-                (PREFIX, END),
-            )
-        }
+        reviewed, replies = _current_approvals(dataset, db, cache, platform)
         if platform == "instagram":
             if "threads" not in cache:
                 cache["threads"] = tuple(
@@ -184,7 +210,7 @@ def new_conversations(dataset, platform, model=None, cursor=None):
                     or re.search(r"https?://|www\.|[@#]|\d{3}|[<>]", question + " " + answer, re.I)
                 ):
                     continue
-                bucket.append(pair)
+                bucket.append({**pair, "repeated_reply": _wording(answer) in replies})
             if bucket:
                 # Prefer substantive replies while rotating concise, Unicode
                 # and longer conversational turns. Use stable ties across scans.
@@ -194,6 +220,7 @@ def new_conversations(dataset, platform, model=None, cursor=None):
                     text = example["answer"]
                     preferred = (len(text) <= 14, not text.isascii(), len(text.split()) >= 4)[goal]
                     return (
+                        example["repeated_reply"],
                         len(text.strip()) < 3,
                         not preferred,
                         abs(len(text) - (8, 18, 36)[goal]),
@@ -221,9 +248,15 @@ def new_conversations(dataset, platform, model=None, cursor=None):
     for bucket in buckets:
         if fit:
             limit = fit["limit"]
-            bucket.sort(key=lambda pair: max(0, pair["tokens"] - limit))
+            # Keep usable alternatives ahead of overlong ones. Among fits,
+            # prefer wording that has not already been approved on this source.
+            bucket.sort(key=lambda pair: (max(0, pair["tokens"] - limit), pair["repeated_reply"]))
+        else:
+            # The top choice might already appear on this page. Preserve
+            # the same preference for fresh wording among fallback replies.
+            bucket.sort(key=lambda pair: pair["repeated_reply"])
         for pair in bucket:
-            key = " ".join(pair["answer"].casefold().split())
+            key = _wording(pair["answer"])
             if key in seen:
                 continue
             seen.add(key)

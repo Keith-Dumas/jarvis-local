@@ -412,7 +412,7 @@ class Registry:
             with self.lock:
                 self.pending.pop((name, stamp), None)
 
-    def _schedule(self, pool, item, stamp, fresh):
+    def _schedule(self, submit, item, stamp, fresh):
         # A reservation can change without rotating the key or invalidating the AI stamp.
         if compute_dedicated.reserved(self.root.parent, item["target"]):
             return self._reserved_row(item)
@@ -436,7 +436,7 @@ class Registry:
                 return dict(
                     self._row(item), reason="Checking other registrations. Refresh shortly."
                 )
-            future = pool.submit(self._refresh, item, stamp)
+            future = submit(self._refresh, item, stamp)
             self.pending[key] = future
             return future
 
@@ -452,16 +452,36 @@ class Registry:
             self.cache.pop(item["id"], None)
         return dict(self._row(item), enabled=False, reason=MINING_ONLY)
 
-    def _rows(self, snapshots, fresh=False):
+    def _rows(self, snapshots, fresh=False, *, cancel=None):
         if not snapshots:
             return []
-        # ThreadPoolExecutor creates threads only for submitted work. A warm read
-        # never schedules a worker, and a quiet registry owns no background threads.
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            checks = [self._schedule(pool, item, stamp, fresh) for item, stamp in snapshots]
+        # Cache hits and callers sharing an existing probe need no executor.
+        pool = None
+
+        def submit(*args):
+            nonlocal pool
+            if pool is None:
+                pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+            return pool.submit(*args)
+
+        try:
+            checks = [self._schedule(submit, item, stamp, fresh) for item, stamp in snapshots]
             live = [check for check in checks if isinstance(check, Future)]
-            if live:
+            if live and cancel is None:
                 wait(live)
+            elif live:
+                # During a long plan the preflight may expire. A stopped task
+                # must not lose the final review window waiting for fresh health.
+                pending = live
+                while pending and not cancel.is_set():
+                    _, pending = wait(pending, timeout=0.1)
+        finally:
+            # A bounded probe is shared with other callers. Let it finish even
+            # when the task that launched it has stopped waiting.
+            if pool is not None:
+                pool.shutdown(wait=False)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Agent task stopped")
         rows = []
         for (item, stamp), check in zip(snapshots, checks, strict=True):
             row = check.result() if isinstance(check, Future) else check
@@ -507,10 +527,12 @@ class Registry:
     def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None, allow_partial=False):
         if type(allow_partial) is not bool:
             raise ValueError("Choose whether to allow a partial draft.")
+        if cancel.is_set():
+            raise Cancelled("Agent task stopped")
         item, stamp = self._read(name, with_stamp=True)
         if expected_revision is not None and revision(name, stamp) != expected_revision:
             raise ValueError("Worker registration changed")
-        row = self._rows([(item, stamp)])[0]
+        row = self._rows([(item, stamp)], cancel=cancel)[0]
         if not row["online"]:
             if row.get("reason") == MINING_ONLY:
                 raise MiningOnly(MINING_ONLY)

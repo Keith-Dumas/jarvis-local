@@ -17,6 +17,8 @@ ROOT = Path.home() / ".local/share/jarvis-agent"
 SOCKET = ROOT / "run/model.sock"
 CONTEXT_TOKENS = 8192
 CONTEXT_RESERVE = 32
+COUNT_PATH = "/v1/chat/completions/input_tokens"
+_LEGACY_COUNT = object()
 LEGACY_DRAFT_TOKENS = 1536
 MAX_GENERATION_SECONDS = 1800
 MAX_RESPONSE_CHARS = 65536
@@ -70,16 +72,24 @@ def call(path, body=None):
         client.request(
             "GET" if body is None else "POST",
             path,
-            json.dumps(body).encode() if body else None,
+            json.dumps(body, ensure_ascii=False).encode() if body else None,
             {"Content-Type": "application/json"},
         )
         with client.getresponse() as reply:
+            if path == COUNT_PATH and reply.status in (404, 405, 501):
+                return _LEGACY_COUNT
             if reply.status != 200:
                 raise ValueError
-            # Include the JSON envelope, escaped Unicode and separate reasoning.
-            raw = reply.read(1048576 + 1)
-            if len(raw) > 1048576:
+            # Only chat and legacy tokenizer responses can be large.
+            limit = 512 if path == COUNT_PATH else 1048576
+            raw = reply.read(limit + 1)
+            if len(raw) > limit:
                 raise ValueError
+            if path == COUNT_PATH:
+                fields = json.loads(raw, object_pairs_hook=tuple)
+                if not isinstance(fields, tuple) or len(fields) != 2:
+                    raise ValueError
+                return dict(fields)
             return json.loads(raw)
     finally:
         client.close()
@@ -88,6 +98,14 @@ def call(path, body=None):
 def prompt_tokens(request):
     """Count long inputs using the actual local model and its chat template."""
     try:
+        # The local server can count the templated request without sending
+        # the rendered task or its token IDs back over the worker socket.
+        result = call(COUNT_PATH, request)
+        if result is not _LEGACY_COUNT:
+            if not isinstance(result, dict) or result.get("object") != "response.input_tokens":
+                return None
+            count = result.get("input_tokens")
+            return count if type(count) is int and count > 0 else None
         prompt = call("/apply-template", request)["prompt"]
         if not isinstance(prompt, str) or not prompt:
             return None

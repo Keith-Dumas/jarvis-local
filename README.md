@@ -1,6 +1,6 @@
 # JARVIS Local · Working prototype
 
-**2.4.0 · Linux · Single user · Source available for personal use**
+**2.5.0 · Linux · Single user · Source available for personal use**
 
 JARVIS turns your exported conversations and documents into a searchable
 library on your computer. Ask a local model a question, open the record it
@@ -14,6 +14,23 @@ You choose the devices and whether an outside assistant sees the task.
 [Watch the 34-second tour](docs/tour.webm) · [Try the offline demo](#try-the-offline-demo) · [See the test results](AGENT_RESULTS.md) · [Licensing and acquisition inquiries](#licensing-and-acquisition-inquiries)
 
 ![Fictional hiking project in the JARVIS Local interface](docs/home.png)
+
+## New in 2.5.0
+
+- [See the changes and upgrade steps](RELEASE_2_5.md). Find people on a
+  timeline, compare exports and trace a message back to its source.
+- [Review how the app learns](LEARNING_RESEARCH.md). Try a writing profile
+  with no training or compare three drafts without knowing which model
+  wrote each one. See [personal training](TRAINING.md) for prerequisites.
+- [Check local model latency](MODEL_PERFORMANCE.md), including the slower
+  first load and the faster follow-up questions in the benchmark.
+
+- [Find every screen](USER_GUIDE.md) or open Help in the app.
+- [Set up an external model](MODEL_TOOLS.md) and check what it can access.
+  In JARVIS press **Ctrl K** and type **external models**. **Tools** lists
+  real arguments, example prompts, approval requirements and project scope.
+- [Review the performance tests](PERFORMANCE_CHECKS.md) for chat, imports,
+  project search and reloading the interface.
 
 ## What you can evaluate
 
@@ -50,7 +67,7 @@ To try the interface, run `.venv/bin/jarvis serve --open` and choose
 [Check the inbox and storage settings](GETTING_STARTED.md) before starting
 it on a machine that already has JARVIS data.
 
-## New in 2.4 · Compute
+## Optional Compute workspace
 
 **Compute** is a separate workspace for PCs you manage. Start with an offline
 compression test. Choose a worker and thread count, monitor temperatures

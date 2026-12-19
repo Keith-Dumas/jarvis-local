@@ -416,14 +416,77 @@ async function refreshImports() {
   $('record-category').value=category;
   if($('record-browser').checkVisibility())await browseRecords();
 }
+function exportPlatforms(item) {
+  if(!['complete','partial'].includes(item.status))return [];
+  return ['chatgpt','instagram','meta'].filter(platform=>item.report.categories?.[platform+'/message']);
+}
+function addExportComparison(card,item,earlier) {
+  const sources=exportPlatforms(item);
+  if(!sources.length)return;
+  const choices=earlier.filter(other=>exportPlatforms(other).some(source=>sources.includes(source)));
+  if(!choices.length)return;
+  const panel=node('details'), summary=node('summary','What changed?');
+  panel.dataset.batchId=item.id+'-changes';
+  panel.append(summary);
+  panel.ontoggle=()=>{
+    if(!panel.open||panel.querySelector('select'))return;
+    const label=node('label','Compare with an earlier import');
+    const select=node('select');
+    select.style.maxWidth='100%';
+    for(const other of choices) {
+      const option=node('option',new Date(other.created_at).toLocaleString()+' · '+other.filename);
+      option.value=other.id;
+      select.append(option);
+    }
+    label.append(select);
+    const button=node('button','Compare messages','quiet');
+    const result=node('div');
+    result.setAttribute('role','status');
+    select.onchange=()=>result.replaceChildren();
+    button.onclick=async()=>{
+      select.disabled=button.disabled=true;
+      result.textContent='Comparing indexed messages locally…';
+      try {
+        const data=await api('import-changes?'+new URLSearchParams({current:item.id,previous:select.value}));
+        const m=data.messages, c=data.conversations, n=v=>v.toLocaleString();
+        result.replaceChildren(node('p',`${n(m.new)} new · ${n(m.repeated)} repeated · ${n(m.previous_only)} only in the earlier import`),
+          node('p',`Conversations · ${n(c.new)} new · ${n(c.changed)} changed · ${n(c.unchanged)} unchanged · ${n(c.previous_only)} earlier only`));
+        if(m.possible_edits)result.append(node('p',`${n(m.possible_edits)} possible ChatGPT edit${m.possible_edits===1?'':'s'} among the new versions. These versions share an earlier message ID but have different text.`));
+        if(data.edits_limited)result.append(node('small','Edit checks reached the comparison limit.'));
+        if(data.partial)result.append(node('p','One or both imports are partial. Only indexed messages count.'));
+        result.append(node('p','Counts cover distinct message versions on active branches. A missing message can reflect a different export range or account.','muted'));
+        for(const thread of data.threads) {
+          const open=node('button',thread.title||'Untitled conversation','record-link');
+          open.onclick=safely(()=>openRecord(thread.record_id));
+          const line=node('p');
+          line.append(open,node('small',` ${thread.platform} · ${thread.state.replace('_',' ')} · ${n(thread.new)} new · ${n(thread.repeated)} repeated · ${n(thread.previous_only)} earlier only`+(thread.possible_edits?` · ${n(thread.possible_edits)} possible edit${thread.possible_edits===1?'':'s'}`:'')));
+          result.append(line);
+        }
+        if(data.omitted)result.append(node('p',`Showing the first ${data.threads.length} conversations by new versions. ${n(data.omitted)} more are included in the totals.`));
+      } catch(error) { result.textContent=error.message; }
+      finally { select.disabled=button.disabled=false; }
+    };
+    panel.append(label,button,result);
+  };
+  card.append(panel);
+  return panel;
+}
 function renderImportHistory(batches) {
   const expanded = new Set(Array.from($('import-batches').querySelectorAll('details[open]'),el=>el.dataset.batchId));
   $('import-batches').replaceChildren();
   if(!batches.length) $('import-batches').append(node('p','Your first report will appear here after a scan.','muted'));
-  for (const item of batches) {
+  for (const [index,item] of batches.entries()) {
     const card=node('div',undefined,'card');card.append(node('h3',item.filename),node('p',`${item.status} · ${item.report.records ?? 0} records · ${item.report.new_records ?? 0} new`));
     if(item.report.ignored_images)card.append(node('small',item.report.ignored_images.toLocaleString()+' images skipped'));
     if(item.report.ignored_private)card.append(node('small',item.report.ignored_private.toLocaleString()+' skipped for privacy'));
+    if(item.report.reused_members)card.append(node('p',`${item.report.reused_members.toLocaleString()} unchanged file${item.report.reused_members===1?'':'s'} reused · ${item.report.reused_records.toLocaleString()} record${item.report.reused_records===1?'':'s'} verified`));
+    const check=item.report.memory_preview;
+    if(check&&check.status!=='skipped'){
+      const note={queued:'Queued a local check of '+check.candidates+' new messages. See Activity for the current status.',queue_full:'Automatic suggestions skipped because the job queue was full.',model_unavailable:'Automatic suggestions skipped because the chosen Qwen model was unavailable.'};
+      if(note[check.status])card.append(node('p',note[check.status],'muted'));
+    }
+    const compare=addExportComparison(card,item,batches.slice(index+1));
+    if(compare)compare.open=expanded.has(compare.dataset.batchId);
     const details=node('details');
     details.dataset.batchId=item.id;
     details.append(node('summary','View import report'));

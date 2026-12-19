@@ -1958,23 +1958,96 @@ backupForm.onsubmit=async event=>{event.preventDefault();const mode=recoveryData
 setInterval(()=>{if(!state.token||document.hidden)return;if(runtimePanel.checkVisibility())refreshRuntime();if(recoveryPanel.checkVisibility()&&!backupStarting)refreshRecovery();},8000);
 
 const toolCatalog = node('section');
-async function refreshToolCatalog() {
- const data = await api('tools');
- const list = node('div', undefined, 'overview-grid');
- for (const tool of data.tools) {
-  const card = node('details', undefined, 'card');
-  card.append(node('summary', tool.name), node('p', tool.description));
-  const fields = Object.entries(tool.parameters.properties || {});
-  const required = tool.parameters.required || [];
-  for (const [name, spec] of fields) {
-   card.append(node('div', name + ' · ' + spec.type + (required.includes(name) ? ' · required' : ' · optional'), 'muted'));
+toolCatalog.id='tool-catalog';
+const toolExamples={
+  list_files:'List the files in my workspace.',
+  read_file:'Read notes.txt in my workspace. Summarize the first paragraph.',
+  search_knowledge:'Search the library for Fernlight Bridge and cite the original message.',
+  current_time:'Use current_time to tell me the local time.',
+  remember:'Remember that I prefer metric units.',
+  write_file:'Create a new workspace file named outline.txt with a two-line outline.',
+  run_command:'Run pwd in the isolated workspace copy.',
+  inbox_list:'List the top level of my inbox.',
+  inbox_manifest:'Find files already indexed from my inbox.',
+  inbox_preview:'Preview example.zip in my inbox. Leave it in place.',
+  inbox_archive_coverage:'Check which types of records were indexed from example.zip.',
+  inbox_move:'Preview example.zip, then ask before moving that exact file.',
+  inbox_ingest:'Preview example.zip, then ask before indexing that exact file.',
+  inbox_undo:'Show the move history and ask before undoing the move I choose.',
+  inbox_history:'Show reversible moves and their IDs.',
+  inbox_instagram_senders:'Check how many imported Instagram messages match confirmed senders.',
+  learning_qwen4_status:'Check how many approved Qwen training examples are available.',
+  learning_prepare_qwen4:'Check the reviewed dataset and ask before preparing the matching Qwen files.'
+};
+let toolRequest=0;
+async function refreshToolCatalog(){
+  const request=++toolRequest;
+  let data;
+  try{data=await api('tools');}catch(error){
+    if(request!==toolRequest)return;
+    toolCatalog.replaceChildren(node('p','Tool access could not be verified. Refresh Tools to try again.','conflict'),
+      workspaceAction('Refresh tools',refreshToolCatalog));
+    return;
   }
-  list.append(card);
- }
- toolCatalog.replaceChildren(
-  node('h2', 'Tools available in personal chat'),
-  node('p', 'Workspace files', 'section-label'), node('code', data.workspace),
-  node('p', 'Import inbox', 'section-label'), node('code', data.inbox),
-  node('p', 'Active tool policy: ' + data.policy), list
- );
+  if(request!==toolRequest)return;
+  const filter=node('input');
+  filter.id='tool-search';filter.type='search';filter.placeholder='Find a tool or task';
+  filter.setAttribute('aria-label','Search tools and examples');
+  const access=node('select');
+  access.setAttribute('aria-label','Filter tools by access');
+  for(const [label,value] of [['All permissions',''],['Read only','read'],['Needs approval','ask'],['Available in projects','project']]){
+    access.add(new Option(label,value));
+  }
+  const count=node('p',undefined,'muted');
+  count.setAttribute('role','status');
+  const list=node('div',undefined,'tool-reference');
+  const rows=data.tools.map(tool=>{
+    const rule=data.access?.[tool.name];
+    const ask=rule?.approval;
+    const scope=rule?.personal_only?'Personal chat only':'Personal and project chats';
+    const example=toolExamples[tool.name];
+    const details=node('details');
+    const summary=node('summary');
+    const label=rule?(ask?'Needs approval':'Read only'):'Check access';
+    summary.append(node('span',tool.name),node('small',label,ask?'tool-approval':''));
+    const info=node('div');
+    info.append(node('p',tool.description));
+    if(rule)info.append(node('p',scope,'muted'));
+    if(example)info.append(node('p','Try asking “'+example+'”','tool-prompt'));
+    const required=tool.parameters.required||[];
+    for(const [name,spec] of Object.entries(tool.parameters.properties||{})){
+      const field=node('div',undefined,'tool-field');
+      field.append(node('code',name),node('span',' · '+spec.type+' · '+(required.includes(name)?'required':'optional')));
+      if(spec.description)field.append(node('small',spec.description,'muted'));
+      info.append(field);
+    }
+    details.append(summary,info);
+    list.append(details);
+    return {details,rule,haystack:[tool.name.replaceAll('_',' '),details.textContent].join(' ').toLowerCase()};
+  });
+  function applyFilter(){
+    const words=filter.value.toLowerCase().trim().split(/\s+/);
+    let total=0;
+    for(const {details,rule,haystack} of rows){
+      const match=!access.value||(rule&&(access.value==='project'?!rule.personal_only:
+        rule.approval===(access.value==='ask')));
+      details.hidden=!match||!words.every(word=>haystack.includes(word));
+      if(!details.hidden)total++;
+    }
+    count.textContent=total?total+' of '+rows.length+' tools':'No matches. Clear your search or change permissions filter.';
+  }
+  filter.oninput=access.onchange=applyFilter;
+  const controls=node('div',undefined,'tool-filters');
+  controls.append(filter,access);
+  const paths=node('details',undefined,'tool-paths');
+  paths.append(node('summary','Workspace and inbox paths'),node('p','Workspace files'),node('code',data.workspace),
+    node('p','Import inbox'),node('code',data.inbox));
+  const links=node('div',undefined,'guide-links');
+  links.append(workspaceAction('Model setup guide',()=>openModelGuide()),workspaceAction('View tool audit',()=>selectWorkspaceSection('activity','audit')));
+  toolCatalog.replaceChildren(node('h2','Tools available in personal chat'),
+    node('p',data.policy==='read-only'?'Read-only policy. Tools that change data or run commands are hidden.':
+      'Review each proposed change or command before you allow it. Opening a tool here only shows its instructions.','muted'),
+    node('p','Project chats exclude inbox and learning tools. Agent tasks have separate access rules. Model support varies.','muted'),
+    paths,links,controls,count,list);
+  applyFilter();
 }

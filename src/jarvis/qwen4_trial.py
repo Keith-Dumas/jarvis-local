@@ -22,6 +22,7 @@ from jarvis.instagram_people import InstagramPeople
 from jarvis.personal_learning import PersonalLearning, fingerprint
 from jarvis.runtime import gpu_snapshot, memory_snapshot
 from jarvis.streaming import Cancelled
+from jarvis.warm_runner import release_idle
 
 LAB = Path.home() / ".local/share/jarvis-qwen4-trial"
 WORKER = Path(__file__).resolve().with_name("qwen4_worker.py")
@@ -107,7 +108,9 @@ def structure_rows(summaries):
     return rows, counts
 
 
-def prepare(learner, model, mode, digest=None, *, original_ids=None, style_groups=None):
+def prepare(
+    learner, model, mode, digest=None, *, original_ids=None, style_groups=None, for_training=False
+):
     checkpoint = qwen4.CHECKPOINTS[model]
     meta = {
         "mode": mode,
@@ -131,13 +134,16 @@ def prepare(learner, model, mode, digest=None, *, original_ids=None, style_group
             raise ValueError("Review the current Qwen 4 dataset and supply its exact digest")
         if not selected["train_count"] or not selected["evaluation_count"]:
             raise ValueError("Approve examples from at least two conversations or source groups")
-        if original_ids is None or style_groups is not None:
+        if for_training or original_ids is None or style_groups is not None:
             fit = qwen4_dataset.trial_fit(model, selected["pairs"], selected["holdout_groups"])
             if fit and (not fit["train_count"] or not fit["evaluation_count"]):
                 raise ValueError(
                     f"Both splits need examples within {fit['limit']} tokens. "
                     "Review shorter examples before starting a Qwen 4 trial."
                 )
+            # Reconstruct existing trials without applying a new policy retroactively.
+            if for_training:
+                qwen4_dataset.require_clean_split(selected, fit)
         holdout = set(selected["holdout_groups"])
         if style_groups is not None:
             # Keep only anonymous, per-run group numbers in the metrics. Leave
@@ -388,11 +394,19 @@ def run(learner, model, mode, digest=None, *, cancel=None, progress=None, origin
         raise ValueError("Install the verified checkpoint and pinned Qwen 4 training environment")
     assets = qwen4.assets(model)
     _, shard = assets
-    with learner._model_lock() as lock_fd:
+    with learner._model_lock(evict=False) as lock_fd:
         style_groups = []
         rows, manifest = prepare(
-            learner, model, mode, digest, original_ids=original_ids, style_groups=style_groups
+            learner,
+            model,
+            mode,
+            digest,
+            original_ids=original_ids,
+            style_groups=style_groups,
+            for_training=True,
         )
+        # A rejected dataset should leave a warm chat model alone.
+        release_idle(learner.db.path)
         check_resources()
         work = Path(tempfile.mkdtemp(prefix="jarvis-" + mode + ".", dir=LAB))
         if progress is None:

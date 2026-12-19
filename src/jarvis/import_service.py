@@ -18,13 +18,16 @@ from pathlib import Path
 from .archive_privacy import private_prefixes
 from .config import Settings
 from .database import Database, utc_now
+from .import_reuse import ArchiveReuse
 from .import_staging import batches, stage
 from .import_store import ImportStore
 from .inbox_classification import inspect_file
 from .inbox_images import check_image, ignored_image, image_name, instagram_image_path
+from .inbox_memory import InboxSuggestions
 from .inbox_organizer import InboxOrganizer, relative, visible
 from .ingestion import iter_chunks
 from .read_snapshot import snapshot
+from .semantic import pending_embeddings, store_embeddings
 from .warm_runner import release_idle
 from .workspace import Workspace
 
@@ -240,6 +243,7 @@ class ImportService:
                 result = self.store.batch(import_id)
                 result["duplicate"] = True
                 return result
+            suggestions = InboxSuggestions.start(c)
             now = utc_now()
             c.execute(
                 """INSERT INTO imports(id,filename,blob_path,size,status,created_at,updated_at) VALUES (?,?,?,?,'processing',?,?)
@@ -268,14 +272,21 @@ class ImportService:
                         )
                     self.progress = {"filename": filename, **info}
 
-                spool, parsed = stage(
-                    original,
-                    filename,
-                    Path(temporary),
-                    progress,
-                    skip_images=skip_images,
-                    private=private,
-                )
+                with self.db.connect() as reader:
+                    reuse = (
+                        ArchiveReuse(reader, filename, skip_images, private)
+                        if filename.lower().endswith(".zip")
+                        else None
+                    )
+                    spool, parsed = stage(
+                        original,
+                        filename,
+                        Path(temporary),
+                        progress,
+                        skip_images=skip_images,
+                        private=private,
+                        reuse=reuse,
+                    )
                 report.update(parsed)
                 report["records"] = 0
                 for batch in batches(spool):
@@ -283,7 +294,9 @@ class ImportService:
                         raise InterruptedError(
                             "Import stopped; retry resumes without duplicate records"
                         )
-                    result = self._commit(import_id, batch, parsed["entries"], [], [])
+                    result = self._commit(
+                        import_id, batch, parsed["entries"], [], [], reuse, suggestions
+                    )
                     del batch  # Release this batch before the reader assembles the next one.
                     for key in ("records", "new_records", "duplicates"):
                         report[key] += result[key]
@@ -308,6 +321,8 @@ class ImportService:
                 if report["errors"] or report["warnings"] or report["view_errors"]
                 else "complete",
                 report,
+                reuse,
+                suggestions,
             )
         except Exception as exc:
             report["error"] = str(exc)[:1000]
@@ -328,43 +343,15 @@ class ImportService:
                 raise ValueError(
                     "JARVIS is using a model; try again when the current task finishes"
                 ) from exc
-            release_idle(self.settings.database)
-            count = 0
-            while True:
-                with self.db.connect() as c:
-                    rows = c.execute(
-                        """SELECT c.id,c.text FROM chunks c JOIN import_records r ON r.document_id=c.document_id
-                        WHERE c.embedding IS NULL OR c.embedding_model IS NULL OR c.embedding_model != ?
-                        ORDER BY c.id LIMIT 16""",
-                        (self.settings.embed_model,),
-                    ).fetchall()
-                if not rows:
-                    return {"embedded_chunks": count, "model": self.settings.embed_model}
-                vectors = provider.embed(self.settings.embed_model, [r["text"] for r in rows])
-                import math
-
-                if (
-                    len(vectors) != len(rows)
-                    or not vectors
-                    or any(
-                        not v
-                        or len(v) != len(vectors[0])
-                        or any(not isinstance(n, (int, float)) or not math.isfinite(n) for n in v)
-                        for v in vectors
-                    )
-                ):
-                    raise ValueError(
-                        "Embedding provider returned invalid vectors; completed batches are retained"
-                    )
-                with self.db.connect() as c:
-                    c.executemany(
-                        "UPDATE chunks SET embedding=?,embedding_model=? WHERE id=?",
-                        [
-                            (json.dumps(v), self.settings.embed_model, r["id"])
-                            for r, v in zip(rows, vectors, strict=True)
-                        ],
-                    )
-                count += len(rows)
+            model = self.settings.embed_model
+            count = after = 0
+            while rows := pending_embeddings(self.db, model, after, 16, imports_only=True):
+                if not after:
+                    release_idle(self.settings.database)
+                vectors = provider.embed(model, [r["text"] for r in rows])
+                count += store_embeddings(self.db, model, rows, vectors)
+                after = rows[-1]["id"]
+            return {"embedded_chunks": count, "model": model}
 
     def retry(self, import_id):
         batch = self.store.batch(import_id)
@@ -394,11 +381,11 @@ class ImportService:
                     )
                 return len(rows)
 
-    def _commit(self, import_id, records, entries, warnings, errors):
+    def _commit(self, import_id, records, entries, warnings, errors, reuse=None, suggestions=None):
         new = 0
         duplicate = 0
         categories = Counter()
-        views = []
+        views = {}
         with self.db.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             for record, member in records:
@@ -441,6 +428,8 @@ class ImportService:
                             utc_now(),
                         ),
                     )
+                    if suggestions is not None:
+                        suggestions.consider(c, record, record_id)
                     c.executemany(
                         "INSERT INTO chunks(document_id,ordinal,start_line,end_line,text) VALUES (?,?,?,?,?)",
                         (
@@ -454,11 +443,14 @@ class ImportService:
                             for ch in iter_chunks(text)
                         ),
                     )
-                c.execute(
+                origin = c.execute(
                     "INSERT OR IGNORE INTO record_origins(import_id,record_id,member,locator) VALUES (?,?,?,?)",
                     (import_id, record_id, member, record.locator),
                 )
-                views.append((record, record_id))
+                if reuse:
+                    reuse.linked(member, origin)
+                # A repeated sighting still receives its own origin above.
+                views.setdefault((record.platform, record.kind), {}).setdefault(record_id, record)
             c.execute(
                 "INSERT INTO import_events(import_id,action,detail,created_at) VALUES (?,?,?,?)",
                 (
@@ -469,20 +461,7 @@ class ImportService:
                 ),
             )
         # Views are disposable; the database and retained originals are authoritative.
-        view_errors = []
-        for record, key in views:
-            try:
-                folder = self.organized / record.platform / record.kind
-                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-                target = folder / (key + ".md")
-                if not target.exists():
-                    with target.open("x", encoding="utf-8") as stream:
-                        stream.write(
-                            f"# {record.title}\n\nRecord: {key}\nAuthor: {record.author}\nTime: {record.occurred_at or 'unknown'}\n\n{record.content}\n"
-                        )
-                    target.chmod(0o600)
-            except OSError as exc:
-                view_errors.append(str(exc))
+        view_errors = self._write_views(views)
         return {
             "entries": entries,
             "records": len(records),
@@ -496,12 +475,64 @@ class ImportService:
             "index": "lexical; embeddings optional",
         }
 
-    def _report(self, import_id, status, report):
+    def _write_views(self, views):
+        """Create private mirrors once per record, reusing each safe directory per batch."""
+        errors = []
+        workspace = Workspace(self.root)
+        for (platform, kind), records in views.items():
+            try:
+                folder = self.organized.relative_to(self.root)
+                for part in (platform, kind):
+                    if not part or part in {".", ".."} or "/" in part or "\x00" in part:
+                        raise PermissionError("Invalid view directory")
+                    with workspace.opened(str(folder), os.O_RDONLY | os.O_DIRECTORY) as fd:
+                        try:
+                            os.mkdir(part, mode=0o700, dir_fd=fd)
+                        except FileExistsError:
+                            pass
+                    folder /= part
+                with workspace.opened(str(folder), os.O_RDONLY | os.O_DIRECTORY) as fd:
+                    for key, record in records.items():
+                        try:
+                            self._write_view(fd, key, record)
+                        except OSError as exc:
+                            if len(errors) < 10:
+                                errors.append(str(exc))
+            except OSError as exc:
+                if len(errors) < 10:
+                    errors.append(str(exc))
+        return errors
+
+    @staticmethod
+    def _write_view(fd, key, record):
+        # Exclusive creation prevents overwriting an existing view or following
+        # a link. Set permissions at creation, never chmod a subsequently reused path.
+        name = key + ".md"
+        try:
+            output = os.open(
+                name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
+            )
+        except FileExistsError:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise PermissionError("Unsafe record view") from None
+            return
+        with os.fdopen(output, "w", encoding="utf-8") as stream:
+            stream.write(
+                f"# {record.title}\n\nRecord: {key}\nAuthor: {record.author}\nTime: {record.occurred_at or 'unknown'}\n\n{record.content}\n"
+            )
+
+    def _report(self, import_id, status, report, reuse=None, suggestions=None):
         with self.db.connect() as c:
+            if suggestions is not None and status == "complete":
+                c.execute("BEGIN IMMEDIATE")
+                report["memory_preview"] = suggestions.enqueue(c, import_id)
             c.execute(
                 "UPDATE imports SET status=?,report=?,updated_at=? WHERE id=?",
                 (status, json.dumps(report), utc_now(), import_id),
             )
+            if reuse and status == "complete":
+                reuse.publish(c, import_id)
 
     def eligible_paths(self):
         """Enumerate regular inbox inputs without following links or mount boundaries."""

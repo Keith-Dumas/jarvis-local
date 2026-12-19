@@ -54,6 +54,7 @@ function backgroundJobCard(job,afterRefresh){
  const label={verify:'Database verification',ocr:'Page extraction',embed:'Semantic indexing',memory:'Memory discovery',summary:'Continuity note',backup:'Backup'}[job.kind]||job.kind;
  const scope=job.scope||{},progress=job.progress||{};
  const scopeParts=[scope.title,scope.query?'Search: '+scope.query:'',scope.record_id?'Record: '+scope.record_id:'',...Object.entries(scope.filters||{}).map(([key,value])=>key+': '+value)].filter(Boolean);
+ if(scope.inbox_model)scopeParts.push('Automatic check · '+scope.record_ids.length+' new messages · '+scope.inbox_model);
  if(job.kind==='ocr'&&job.options)scopeParts.push('Pages '+job.options.first_page+'–'+job.options.last_page);
  if(job.kind==='backup')scopeParts.push(scope.mode==='library'?'Database and retained originals':'Database only');
  card.append(node('h3',label+' · '+job.status),node('small',scopeParts.join(' · ')||'Scope: whole database'),node('small','Job '+job.id+' · Updated '+(job.updated_at||job.created_at||'Unknown time')));
@@ -192,3 +193,49 @@ pollVisible(8000,()=>{
     if(!memoryLoading)return memories();
   }else return refreshContinuity();
 },error=>{continuityNotice.textContent=error.message;});
+
+// Inference on new messages is a separate opt-in from import and from training.
+const inboxReview=(()=>{
+  const panel=node('details',undefined,'card');
+  panel.id='inbox-memory';
+  const heading=node('summary','Automatic suggestions from new messages');
+  const label=node('label','Local model for new imports');
+  const menu=node('select');menu.id='inbox-memory-model';label.append(menu);
+  const save=node('button','Save choice','quiet');save.type='button';save.id='inbox-memory-save';
+  const notice=node('p','','muted');notice.setAttribute('role','status');
+  const explanation=node('p','','muted');
+  panel.append(heading,explanation,label,save,notice);
+  let revision=0,dirty=false,saved='',saving=false;
+  function render(info){
+    saved=info.model;
+    const options=[new Option('Off', '')];
+    for(const id of info.installed){
+      const name=id.includes('abliterated')?'Qwen 4 · SC117':'Qwen 4 · Original';
+      options.push(new Option(name,id));
+    }
+    if(saved&&!info.installed.includes(saved))options.push(new Option('Selected model unavailable',saved));
+    menu.replaceChildren(...options);menu.value=saved;
+    heading.textContent='Automatic suggestions from new messages · '+(saved?'On':'Off');
+    explanation.textContent='For each complete import, local Qwen can check up to '+info.limit+' new first-person statements from your ChatGPT or Instagram messages. It may load the model when chat is idle. Suggestions wait here for approval. This never starts training.';
+    notice.textContent=info.installed.length?'Turning this off or changing models cancels outstanding automatic checks.':'Install a native Qwen 4 model to enable this option. Basic fact suggestions still work.';
+    dirty=false;menu.disabled=options.length===1;save.disabled=true;
+  }
+  async function refresh(){
+    if(dirty||saving)return;
+    const request=++revision;
+    try {const info=await api('continuity/inbox-memory');if(request===revision)render(info);}
+    catch(error){if(request===revision)notice.textContent=error.message;}
+  }
+  menu.disabled=save.disabled=true;
+  menu.onchange=()=>{revision++;dirty=menu.value!==saved;save.disabled=!dirty;};
+  save.onclick=async()=>{
+    if(saving||!dirty)return;
+    revision++;saving=true;save.disabled=menu.disabled=true;
+    try {
+      render(await api('continuity/inbox-memory',{model:menu.value}));
+      notice.textContent=saved?'Enabled for future imports. Track checks under Activity → Background jobs.':'Automatic model checks are off.';
+    }catch(error){notice.textContent=error.message;save.disabled=menu.disabled=false;}
+    finally{saving=false;}
+  };
+  return {panel,refresh};
+})();

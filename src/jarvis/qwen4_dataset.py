@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -53,6 +54,41 @@ def _preview(selection, model):
 
 def preview(learner, model=qwen4.MODEL):
     return _preview(learner.preview(), model)
+
+
+def comparison_keys(pairs):
+    """Give the browser local equality labels so it can check any subset.
+
+    Labels refer only to this preview. They are never persisted in a digest,
+    artifact or report. Keep punctuation and word order distinct.
+    """
+    labels = {}
+
+    def label(text):
+        normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+        return labels.setdefault(normalized, len(labels))
+
+    return [(label(p["question"]), label(p["answer"])) for p in pairs]
+
+
+def has_split_overlap(selection, fit=None):
+    """Ignore overlong examples only when the exact tokenizer excluded them."""
+    pairs = selection["pairs"]
+    groups = set(selection["holdout_groups"])
+    train, test = set(), set()
+    for i, (pair, key) in enumerate(zip(pairs, comparison_keys(pairs), strict=True)):
+        if fit and fit["lengths"][i] > fit["limit"]:
+            continue
+        (test if pair["group"] in groups else train).add(key)
+    return not train.isdisjoint(test)
+
+
+def require_clean_split(selection, fit=None):
+    if has_split_overlap(selection, fit):
+        raise ValueError(
+            "The same prompt and reply appear in both training and evaluation. "
+            "In Learning, open Automatic Qwen training and uncheck one copy."
+        )
 
 
 def trial_fit(model, pairs, holdout_groups):

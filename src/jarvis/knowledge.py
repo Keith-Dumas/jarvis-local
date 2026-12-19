@@ -20,6 +20,24 @@ FILTERED_JOINS = """ FROM import_records r{index}
 DATE_JOINS = FILTERED_JOINS.format(index=" INDEXED BY import_records_event_date")
 
 
+# The project_members view expands entire linked exports and OCR children.
+# Conversation windows contain only messages. Each is a direct member via a
+# pin, a live project item, or an exact link. Probe those keys locally instead
+# of rebuilding both UNIONs for every window. Keep the full view for searches
+# that can return OCR pages inheriting their parent's membership.
+_MESSAGE_MEMBER = """(
+    EXISTS (SELECT 1 FROM project_records WHERE project_id=? AND record_id=r.id)
+    OR r.id IN (SELECT record_id FROM project_items
+                WHERE project_id=? AND status!='archived' AND record_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM project_links p WHERE p.project_id=? AND (
+        (p.kind='thread' AND p.platform=r.platform AND p.value=r.thread_id)
+        OR (p.kind='repository' AND p.platform=r.platform
+            AND p.value=json_extract(r.metadata,'$.repository'))
+        OR (p.kind='import' AND EXISTS (
+            SELECT 1 FROM record_origins WHERE import_id=p.value AND record_id=r.id))))
+)"""
+
+
 def conversation_attribution(db, platform, thread_id, project_id=None):
     """Describe observed usernames, without guessing people or rewriting source IDs.
 
@@ -31,11 +49,8 @@ def conversation_attribution(db, platform, thread_id, project_id=None):
         return None
     if project_id is not None:
         filters_sql({"project_id": project_id})
-    member = (
-        "EXISTS(SELECT 1 FROM project_members WHERE project_id=? AND record_id=r.id)"
-        if project_id
-        else "1"
-    )
+    member = _MESSAGE_MEMBER if project_id else "1"
+    member_args = [project_id] * 3 if project_id else []
     # Resolve ownership once per distinct (sender, role), not once per
     # message. Limit *before* filtering to bound work even for sparse projects.
     # A separate covering-index probe distinguishes exactly 1000 from more.
@@ -59,7 +74,7 @@ def conversation_attribution(db, platform, thread_id, project_id=None):
             WHERE EXISTS(SELECT 1 FROM sample)
             UNION ALL
             SELECT r.author,r.role,{SELF_AUTHOR_SQL},0 FROM observed r""",
-            (*([project_id] if project_id else []), platform, thread_id, platform, thread_id),
+            (*member_args, platform, thread_id, platform, thread_id),
         ).fetchall()
     if not rows:
         return None
@@ -463,11 +478,7 @@ def neighbors(db, record_id, radius=2, project_id=None):
             return []
         output = []
         for op, order in [("<", "DESC"), (">", "ASC")]:
-            scope = (
-                "AND id IN (SELECT record_id FROM project_members WHERE project_id=?) "
-                if project_id
-                else ""
-            )
+            scope = f"AND {_MESSAGE_MEMBER} " if project_id else ""
             part = [
                 dict(r)
                 for r in c.execute(
@@ -488,7 +499,7 @@ def neighbors(db, record_id, radius=2, project_id=None):
                         row["occurred_at"],
                         row["occurred_at"],
                         record_id,
-                        *([project_id] if project_id else []),
+                        *([project_id] * 3 if project_id else []),
                         radius,
                     ),
                 )

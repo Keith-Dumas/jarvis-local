@@ -1,3 +1,3 @@
 """JARVIS: a local-first personal AI foundation."""
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"

@@ -1751,3 +1751,70 @@ kbd { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 1
 #compute-gpu .gpu-profile { color:var(--accent); font-weight:600; }
 #compute-gpu .gpu-profile::before { content:" · "; color:var(--muted); }
 #compute-gpu .gpu-sample { color:var(--mint); font-variant-numeric:tabular-nums; }
+
+/* Read-only connection help and the live tool reference. */
+.model-guide select { display: block; width: 100%; max-width: 100%; margin: 14px 0; }
+.model-guide ol { padding-left: 22px; margin: 12px 0; line-height: 1.55; overflow-wrap: anywhere; }
+.model-guide li + li { margin-top: 10px; }
+.model-guide li::marker { color: var(--accent); font-weight: 650; }
+#tool-catalog { max-width: 900px; overflow-wrap: anywhere; }
+#tool-catalog .tool-paths { color: var(--muted); margin-top: 13px; }
+#tool-catalog .tool-paths summary { font-size: 14px; }
+.tool-filters { display: grid; grid-template-columns: minmax(0,1fr) auto; margin: 24px 0 8px; gap: 10px; }
+.tool-filters input, .tool-filters select { min-width: 0; }
+.tool-reference { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.tool-reference details { background: var(--panel); }
+.tool-reference details + details { border-top: 1px solid var(--line); }
+.tool-reference summary { display:flex; align-items:center; gap:12px; padding:14px 16px; cursor:pointer; font-weight:600; }
+.tool-reference summary::before { content:'›'; color:var(--accent); }
+.tool-reference [open] summary::before { transform:rotate(90deg); }
+.tool-reference summary:hover, .tool-reference [open] { background: var(--card); }
+.tool-reference summary small { margin-left:auto; font-weight:500; color:var(--muted); text-align:right; flex:none; }
+.tool-reference summary small.tool-approval { color:var(--accent); }
+.tool-reference details > div { padding:0 18px 16px 34px; }
+.tool-reference details p { margin: 0 0 10px; }
+.tool-reference .tool-prompt { color:var(--accent); }
+.tool-field { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; padding:8px 0; border-top:1px solid var(--line); font-size:13px; }
+.tool-field small { flex-basis:100%; font-size:13px; }
+@media (max-width:580px) {
+  .tool-filters { grid-template-columns:minmax(0,1fr); }
+  .tool-reference summary { flex-wrap:wrap; gap:6px; padding:13px; }
+  .tool-reference summary span { max-width:calc(100% - 18px); }
+  .tool-reference details > div { padding:0 14px 14px; }
+}
+
+/* Three versions of the same prompt set, with aligned metrics on narrow screens. */
+#learning-view .style-comparison {
+  max-width: 740px; padding: 16px; margin-block: 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  container-type: inline-size;
+}
+.style-comparison table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.style-comparison caption { text-align:left; font-size:15px; font-weight:600; padding-bottom:8px; }
+.style-comparison :is(th, td) { text-align:right; padding:7px 4px; overflow-wrap:anywhere; }
+.style-comparison th { font-weight:550; }
+.style-comparison th:first-child { text-align:left; width:34%; }
+.style-comparison thead { color:var(--accent); }
+.style-comparison tbody tr { border-top:1px solid var(--line); }
+.style-comparison p { margin:10px 0 0; }
+@container (max-width: 390px) {
+  .style-comparison :is(th, td) { font-size:12px; padding:7px 1px; line-height:1.4; }
+  .style-comparison th:first-child { width:31%; }
+}
+
+#learning-view .qwen-blind-draft {
+  border-top:1px solid var(--line); margin-top:12px; padding-top:12px;
+}
+#learning-view .qwen-blind-draft form { margin-top:0; }
+.qwen-blind-draft textarea { resize:vertical; }
+.qwen-blind-draft .conflict:empty, .blind-actions:empty { display:none; }
+.blind-results { max-width:950px; margin-bottom:14px; }
+.blind-list {
+  display:grid; gap:10px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));
+}
+.blind-list article { padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+.blind-list .blind-picked { background:var(--selected); border-color:var(--accent); }
+.blind-list h4 { color:var(--accent); margin:0; }
+.blind-list p { white-space:pre-wrap; margin:8px 0 0; }
+.blind-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }

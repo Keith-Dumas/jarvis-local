@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from jarvis import qwen4
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
 from jarvis.database import Database
@@ -156,7 +157,22 @@ def main():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     page.screenshot(path=str(output / "jarvis-memory-discovery-mobile.png"))
                     open_workspace(page, "memory")
-                    page.locator("#memory-tab-review").click()
+                    with patch.object(
+                        qwen4, "installed_models", return_value=[qwen4.ABLITERATED_MODEL]
+                    ):
+                        page.locator("#memory-tab-review").click()
+                        check = page.locator("#inbox-memory")
+                        expect(check.locator("summary")).to_contain_text("Off")
+                        check.locator("summary").click()
+                        menu = check.locator("select")
+                        menu.select_option(qwen4.ABLITERATED_MODEL)
+                        check.locator("#inbox-memory-save").click()
+                        expect(check.locator("summary")).to_contain_text("On")
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        menu.select_option("")
+                        check.locator("#inbox-memory-save").click()
+                        expect(check.locator("summary")).to_contain_text("Off")
+                        check.locator("summary").click()
                     expect(page.locator("#import-proposals")).to_contain_text("Model suggestion")
                     assert not page.locator("#import-proposals img").count()
                     page.locator("#import-proposals").get_by_role(
