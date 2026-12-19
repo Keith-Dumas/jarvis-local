@@ -1,15 +1,20 @@
-# JARVIS Local · Working prototype
+# JARVIS Local · Switch AI models without starting over
 
-**2.5.0 · Linux · Single user · Source available for personal use**
+Import your ChatGPT conversations, Instagram messages and documents once.
+JARVIS gives your local AI models a shared, searchable library on your
+computer. You decide which facts they remember across chats.
 
-JARVIS turns your exported conversations and documents into a searchable
-library on your computer. Ask a local model a question, open the record it
-cites and decide what it should remember across chats. Switch models and
-keep the same library.
+Ask **“Where did we agree to meet?”** and open the message your model
+cites. In the offline demo, you can trace the meeting place and time back
+to the exact message in a fictional Instagram chat. No GPU, model download
+or personal files required.
 
-You can also give a coding problem to two computers. One proposes a fix,
-the other checks it, and you can compare both replies with the final answer.
-You choose the devices and whether an outside assistant sees the task.
+Have a second PC? Let one model propose a code fix and another review it.
+Compare both drafts with the final answer and see how long each took.
+You choose which devices participate and what to share with outside
+assistants.
+
+**Working prototype · 2.5.0 · Linux · Single user · Source available for personal use**
 
 [Watch the 34-second tour](docs/tour.webm) · [Try the offline demo](#try-the-offline-demo) · [See the test results](AGENT_RESULTS.md) · [Licensing and acquisition inquiries](#licensing-and-acquisition-inquiries)
 
@@ -24,7 +29,6 @@ You choose the devices and whether an outside assistant sees the task.
   wrote each one. See [personal training](TRAINING.md) for prerequisites.
 - [Check local model latency](MODEL_PERFORMANCE.md), including the slower
   first load and the faster follow-up questions in the benchmark.
-
 - [Find every screen](USER_GUIDE.md) or open Help in the app.
 - [Set up an external model](MODEL_TOOLS.md) and check what it can access.
   In JARVIS press **Ctrl K** and type **external models**. **Tools** lists
