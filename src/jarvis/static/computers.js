@@ -1,5 +1,18 @@
 'use strict';
 
+// The AI registration can have a different name from the Compute registration.
+// A reservation blocks contact even when AI was enabled and Compute is paused.
+function dedicatedPC(pc) {
+  return pc.dedicated === true || pc.state === 'dedicated';
+}
+function reservationNote(pc) {
+  return (pc.saved_enabled ? 'AI access is blocked.' : 'AI access is paused.') +
+    ' Pausing Compute keeps this PC reserved. Release it in Compute to use it for AI.';
+}
+function manageReservedPC(pc) {
+  if (selectWorkspace('compute') && pc.compute_id) window.computeView?.focusDevice?.(pc.compute_id);
+}
+
 // Reading registrations is local. Only Check and Enable contact a paired PC.
 const computerPanel = node('section', undefined, 'overview-card');
 const loadComputerList = (() => {
@@ -55,9 +68,11 @@ const loadComputerList = (() => {
 
   function device(pc) {
     const card = node('article', undefined, 'computer-device');
-    card.dataset.state = pc.state;
+    const reserved = dedicatedPC(pc) && pc.state !== 'expired';
+    card.dataset.state = reserved ? 'dedicated' : pc.state;
     const info = node('div', undefined, 'computer-info');
-    const stateLabel = {enabled:'Enabled', paused:'Paused', expired:'Expired'}[pc.state];
+    const stateLabel = reserved ? 'Reserved for Compute' :
+      {enabled:'Enabled', paused:'Paused', expired:'Expired'}[pc.state];
     const expiry = new Date(pc.expires_at).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'});
     const name = pc.label === pc.id ? pc.label : pc.label + ' · ' + pc.id;
     info.append(
@@ -76,9 +91,17 @@ const loadComputerList = (() => {
       control.setAttribute('aria-label', label + ' ' + name);
       controls.append(control);
     }
-    action('check', 'Check', 'check');
-    if (pc.state === 'enabled') action('pause', 'Pause', 'disable');
-    else action('enable', 'Enable', 'enable', 'primary');
+    if (reserved) {
+      info.append(node('p', reservationNote(pc), 'muted'));
+      if (pc.saved_enabled) action('pause', 'Pause AI', 'disable');
+      const manage = button('manage-compute-' + pc.id, 'Manage in Compute', () => manageReservedPC(pc));
+      manage.setAttribute('aria-label', 'Manage in Compute ' + name);
+      controls.append(manage);
+    } else {
+      action('check', 'Check', 'check');
+      if (pc.state === 'enabled') action('pause', 'Pause', 'disable');
+      else action('enable', 'Enable', 'enable', 'primary');
+    }
     card.append(controls);
     return card;
   }

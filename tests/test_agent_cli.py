@@ -39,6 +39,182 @@ def invoke(test, *argv, text="", code=0):
 
 
 class ClientTests(unittest.TestCase):
+    def test_ask_submits_once_waits_and_exposes_only_final_text(self):
+        task = "Check the boundary case.\n"
+        base = dict(id=JOB, results=[dict(agent="helper", answer="private draft")])
+        replies = [
+            {"id": JOB},
+            dict(base, status="running", can_skip_results=True),
+            dict(base, status="done", answer="Line 1\nLine 2 🚀", stage="private details"),
+        ]
+        with (
+            patch.object(cli, "request", side_effect=replies) as send,
+            patch.object(cli.time, "sleep"),
+        ):
+            got = invoke(
+                self,
+                "ask",
+                "--mode",
+                "lead",
+                "--agent",
+                "helper",
+                "--lead-style",
+                "fast",
+                "--deadline",
+                "120",
+                text=task,
+            )
+        self.assertEqual(got, dict(id=JOB, status="done", answer="Line 1\nLine 2 🚀"))
+        submit, poll, again = send.call_args_list
+        self.assertEqual(
+            submit.args,
+            (
+                "/run",
+                dict(
+                    prompt=task,
+                    mode="lead",
+                    agents=["helper"],
+                    lead_style="fast",
+                    allow_tools=False,
+                    deadline_s=120,
+                ),
+            ),
+        )
+        self.assertEqual(poll.args, ("/job?id=" + JOB + "&wait=1",))
+        self.assertEqual(again.args, (poll.args[0] + "&known=1",))
+
+    def test_ask_no_workers_by_default_and_no_extra_modes_or_access(self):
+        with patch.object(
+            cli, "request", side_effect=[{"id": JOB}, dict(id=JOB, status="done", answer="Yes")]
+        ) as send:
+            self.assertEqual(
+                invoke(self, "ask", text="Check"), dict(id=JOB, status="done", answer="Yes")
+            )
+            self.assertEqual(
+                send.call_args_list[0].args[1],
+                dict(prompt="Check", mode="solo", agents=[], allow_tools=False),
+            )
+            send.reset_mock()
+            for args in (
+                ["--mode", "parallel", "--agent", "helper"],
+                ["--mode", "review", "--agent", "helper"],
+                ["--mode", "openai"],
+                ["--mode", "delegate"],
+                ["--agent", "helper"],
+                ["--allow-tools"],
+                ["--deadline", "14401"],
+                ["--lead-style", "fast"],
+            ):
+                invoke(self, "ask", *args, text="Check", code=2)
+            for text in (" ", "x" * 12001):
+                invoke(self, "ask", text=text, code=2)
+            send.assert_not_called()
+
+    def test_ask_withholds_failed_or_incomplete_replies(self):
+        base = dict(id=JOB, status="done", answer="private")
+        for job, code in (
+            (dict(base, status="error", error="private"), 3),
+            (dict(base, status="cancelled"), 3),
+            (dict(base, answer=" "), 3),
+            (dict(base, answer=["private"]), 3),
+            (dict(base, partial=True), 3),
+            (dict(base, results=[dict(agent="local", partial=True)]), 3),
+            (dict(base, results_unchanged=True), 3),
+            (dict(base, requests=[{"content": "private"}]), 1),
+            (dict(base, id="b" * 32), 1),
+            (cli.ClientError("private"), 1),
+            (KeyboardInterrupt(), 130),
+        ):
+            with patch.object(cli, "request", side_effect=[{"id": JOB}, job]) as send:
+                result = invoke(self, "ask", text="private", code=code)
+                self.assertEqual(set(result), {"id", "error"})
+                self.assertEqual(result["id"], JOB)
+                self.assertNotIn("private", result["error"])
+                self.assertEqual(send.call_count, 2)
+
+    def test_ask_delegate_fallback_only_for_selected_complete_worker(self):
+        row = dict(agent="helper", answer="Done.")
+        args = ["ask", "--mode", "delegate", "--agent", "helper"]
+        for rows, code in (
+            ([row], 0),
+            ([dict(row, agent="another")], 3),
+            ([dict(row, partial=True)], 3),
+            ([dict(row, error="private")], 3),
+            ([row, row], 3),
+            ([], 3),
+        ):
+            job = dict(id=JOB, status="done", results=rows)
+            with patch.object(cli, "request", side_effect=[{"id": JOB}, job]):
+                result = invoke(self, *args, text="Check", code=code)
+                if code:
+                    self.assertEqual(set(result), {"id", "error"})
+                else:
+                    self.assertEqual(result, dict(id=JOB, status="done", answer="Done."))
+
+    def test_ask_waits_for_task_deadline_plus_cleanup_without_cancelling(self):
+        with (
+            patch.object(cli, "request", return_value={"id": JOB}) as send,
+            patch.object(cli.time, "monotonic", side_effect=[1, cli.MAX_WAIT_SECONDS + 1]),
+        ):
+            result = invoke(self, "ask", "--deadline", "14400", text="Check", code=4)
+            self.assertEqual(result["id"], JOB)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], "/run")
+
+    def test_long_jobs_and_wait_grace_match_server_limits(self):
+        self.assertEqual(cli.MAX_TASK_SECONDS, agents.MAX_TASK_SECONDS)
+        with patch.object(cli, "request", return_value={"id": JOB}) as request:
+            for seconds in (1801, 3600, 7200, 14400):
+                invoke(self, "run", "--deadline", str(seconds), text="Synthetic")
+                self.assertEqual(request.call_args.args[1]["deadline_s"], seconds)
+            request.return_value = {"id": JOB, "status": "done"}
+            invoke(self, "wait", JOB, "--timeout", "14520")
+            self.assertLessEqual(request.call_args.kwargs["timeout"], 15)
+            request.reset_mock()
+            invoke(self, "run", "--deadline", "14401", text="Synthetic", code=2)
+            invoke(self, "wait", JOB, "--timeout", "14521", code=2)
+            request.assert_not_called()
+
+    def test_lead_style_is_explicit_and_scoped(self):
+        with patch.object(cli, "request", return_value={"id": JOB}) as request:
+            for style in ("auto", "fast", "thorough"):
+                invoke(
+                    self,
+                    "run",
+                    "--mode",
+                    "lead",
+                    "--agent",
+                    "helper",
+                    "--lead-style",
+                    style,
+                    text="Synthetic",
+                )
+                self.assertEqual(
+                    request.call_args.args[1],
+                    dict(
+                        mode="lead",
+                        agents=["helper"],
+                        prompt="Synthetic",
+                        lead_style=style,
+                        allow_tools=False,
+                    ),
+                )
+            request.reset_mock()
+            invoke(self, "run", "--lead-style", "fast", text="Synthetic", code=2)
+            invoke(
+                self,
+                "run",
+                "--mode",
+                "lead",
+                "--agent",
+                "helper",
+                "--lead-style",
+                "unknown",
+                text="Synthetic",
+                code=2,
+            )
+            request.assert_not_called()
+
     def test_reject_invalid_cli_without_network_or_secret_echo(self):
         secret = "sensitive-example"
         cases = [
@@ -215,6 +391,35 @@ class LocalApiTests(test_release.Fixture):
         return invoke(
             self, "run", "--mode", "delegate", "--agent", "helper", text="Test this snippet."
         )["id"]
+
+    def test_ask_laptop_lead_and_worker_over_scoped_http(self):
+        with patch.object(agents, "coordinator") as coordinator:
+            local = coordinator.return_value.__enter__.return_value
+            local.return_value = {"answer": "Laptop reply"}
+            for options, answer in (
+                ([], "Laptop reply"),
+                (["--mode", "delegate", "--agent", "helper"], self.worker.return_value["answer"]),
+                (["--mode", "lead", "--lead-style", "fast", "--agent", "helper"], "Laptop reply"),
+            ):
+                result = invoke(self, "ask", *options, text="Check the small snippet.")
+                job_id = result["id"]
+                self.assertRegex(job_id, cli.JOB_ID)
+                self.assertEqual(result, dict(id=job_id, status="done", answer=answer))
+                self.assertEqual(self.app.team.get(job_id, client=True)["requests"], [])
+            self.assertEqual(self.worker.call_count, 2)
+            self.assertIsNone(self.app.team.jobs.get(False))
+
+    def test_ask_scoped_token_never_sent_in_prompt_or_returned_in_answer(self):
+        options = ["ask", "--mode", "delegate", "--agent", "helper"]
+        secret = self.app.agent_token
+        output = invoke(self, *options, text=secret, code=1)
+        self.assertNotIn(secret, json.dumps(output))
+        self.worker.assert_not_called()
+        self.worker.return_value = {"answer": secret}
+        output = invoke(self, *options, text="Check", code=1)
+        self.assertEqual(set(output), {"id", "error"})
+        self.assertNotIn(secret, json.dumps(output))
+        self.worker.assert_called_once()
 
     def test_inspection_is_read_only_and_scoped(self):
         self.assertIn("No task history", invoke(self, "inspect")["report"])

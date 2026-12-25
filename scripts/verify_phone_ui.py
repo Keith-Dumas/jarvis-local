@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -60,7 +61,7 @@ def main():
                     page.goto(server.origin + "/#token=" + app.token)
                     settings_button = page.get_by_role("button", name="Settings", exact=True)
                     settings_button.click()
-                    page.locator("#settings-tab-phone").click()
+                    open_section(page, "settings", "phone")
 
                     def field(name):
                         return page.locator("#phone-" + name)
@@ -95,7 +96,7 @@ def main():
                     field("draft").click()
                     expect(page.locator("#prompt")).to_have_value("<b>plain text</b>")
                     settings_button.click()
-                    page.locator("#settings-tab-phone").click()
+                    open_section(page, "settings", "phone")
                     field("draft").click()
                     expect(field("status")).to_contain_text("already has a draft")
                     field("disconnect").click()

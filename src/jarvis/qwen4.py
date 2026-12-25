@@ -29,6 +29,7 @@ CPU_MAX_CONTEXT = 16384
 CPU_MIN_RAM_GIB = 24
 MTP_MAX_CONTEXT = 16384
 MTP_MIN_FREE_MIB = 5600
+LARGE_BATCH_MIN_RAM_GIB = 38
 CPU_SCOPE = [
     "/usr/bin/systemd-run",
     "--user",
@@ -163,8 +164,13 @@ def request_window(ceiling, reply, request_bytes, message_count):
     return min(ceiling, max(MTP_MAX_CONTEXT, 1 << (needed - 1).bit_length()))
 
 
-def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, alias=MODEL):
+def server_args(
+    runner, model, address, context=8192, *, cpu=False, mtp=False, alias=MODEL, large_batch=False
+):
     batch, micro_batch = "256", "128"
+    # Only the 65,536-token SC117 slot has measurements for two-token
+    # prediction and eight prompt threads. The same model checks the draft.
+    tuned = not cpu and mtp and alias == ABLITERATED_MODEL and context == 65536
     device = [
         "--device",
         "CUDA0",
@@ -174,7 +180,7 @@ def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, a
         "750",
         "--no-warmup",
         "--threads-batch",
-        str(min(12, os.cpu_count() or 8)),
+        str(min(8 if tuned else 12, os.cpu_count() or 8)),
     ]
     if cpu:
         batch, micro_batch = "128", "64"
@@ -192,11 +198,14 @@ def server_args(runner, model, address, context=8192, *, cpu=False, mtp=False, a
     elif mtp:
         # Expanded SC117 window measured with 5,600+ MiB free and Q8 KV.
         batch, micro_batch = ("1024", "512") if alias == ABLITERATED_MODEL else ("512", "256")
-        device.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "1"])
+        device.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2" if tuned else "1"])
     if not cpu and context == 65536:
         # A 32K reply reservation normally starts here. The small default
         # micro-batch made prompt prefill much slower even without draft-MTP.
         batch, micro_batch = "2048", "1024"
+    elif not cpu and large_batch and alias == ABLITERATED_MODEL and context in (131072, 262144):
+        # A 2,048 batch read the prompt faster but slowed replies at 131K. See the matched tests in PERFORMANCE.md.
+        batch, micro_batch = "1024", "512"
     if not cpu and context > STANDARD_CONTEXT:
         # Verified on the two installed b12977 GGUF checkpoints. Keep the
         # short-context/MTP and CPU paths on their original cache format.
@@ -306,13 +315,17 @@ class ResponseLimit(StreamError):
         self.timings = timings if isinstance(timings, dict) else None
 
 
-def _read_events(response, allowed_tools=()):
+def _read_events(response, allowed_tools=(), *, check_active=None):
     # Hold calls until the provider confirms completion. Text and partial
     # arguments never become executable requests.
     pending = MessageAccumulator()
     reason = None
     final_timings = None
     while True:
+        # A stop can arrive while the consumer displays the previous frame.
+        # Check before blocking again, including between keepalives.
+        if check_active is not None:
+            check_active()
         line = response.readline(1048577)
         if not line or len(line) > 1048576:
             raise StreamError("Qwen 4 stream ended early or exceeded the record size limit")
@@ -465,6 +478,7 @@ class ModelTurn:
         self.window = 0
         self.resources = ExitStack()
         self.pressure = threading.Event()
+        self._runner_expired = False
         self.process = None
         self.progress = None
         self.adaptive_timeout = False
@@ -525,7 +539,9 @@ class ModelTurn:
         # for longer contexts or when another process occupies GPU memory.
         tested = window <= MTP_MAX_CONTEXT or window == 65536
         # Only the standard decoder is verified with locally converted LoRA weights.
-        mtp = self.adapter is None and not cpu and tested and free_vram_mib(gpu) >= MTP_MIN_FREE_MIB
+        gpu_headroom = self.adapter is None and not cpu and free_vram_mib(gpu) >= MTP_MIN_FREE_MIB
+        mtp = gpu_headroom and tested
+        large_batch = gpu_headroom and (memory["available_gib"] or 0) >= LARGE_BATCH_MIN_RAM_GIB
         with tempfile.TemporaryDirectory(prefix="jarvis-q4-", dir="/tmp") as folder:
             address = Path(folder) / "chat.sock"
             args = [
@@ -533,7 +549,15 @@ class ModelTurn:
                 "--pdeathsig",
                 "KILL",
                 "--",
-                *server_args(*installation, address, window, cpu=cpu, mtp=mtp, alias=self.model),
+                *server_args(
+                    *installation,
+                    address,
+                    window,
+                    cpu=cpu,
+                    mtp=mtp,
+                    alias=self.model,
+                    large_batch=large_batch,
+                ),
             ]
             if cpu:
                 args = [*CPU_SCOPE, *args]
@@ -558,6 +582,7 @@ class ModelTurn:
                 for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
                     if key in os.environ:
                         env[key] = os.environ[key]
+            self._check_runner_allowed()
             process = subprocess.Popen(
                 args,
                 cwd=folder,
@@ -585,6 +610,9 @@ class ModelTurn:
                     if self.cancel.is_set() or (
                         deadline is not None and time.monotonic() >= deadline
                     ):
+                        # The optional laptop draft may time out before the job.
+                        # Invalidate the socket before kill, even if poll() races.
+                        self._runner_expired = True
                         process.kill()
                         return
 
@@ -639,7 +667,11 @@ class ModelTurn:
         count_path = "/v1/chat/completions/input_tokens"
 
         def post(path, body):
-            with closing(UnixHTTP(self.address, 15)) as client:
+            self._check_runner_allowed()
+            timeout = 15
+            if self.deadline is not None:
+                timeout = min(timeout, max(0.001, self.deadline - time.monotonic()))
+            with closing(UnixHTTP(self.address, timeout)) as client:
                 client.request(
                     "POST",
                     path,
@@ -692,18 +724,36 @@ class ModelTurn:
         ):
             return None
 
-    def _grow(self, size, deadline, *, fit=False):
-        if self.address is not None and size <= self.window:
-            return
+    def _check_runner_allowed(self):
         if self.cancel.is_set():
             raise Cancelled("Turn cancelled")
+        if self.pressure.is_set():
+            raise StreamError(
+                "Qwen 4 stopped to protect free RAM. Shorten the chat or close other apps."
+            )
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise StreamError("Qwen 4 timed out while generating an answer")
+
+    def _grow(self, size, deadline, *, fit=False):
+        self._check_runner_allowed()
+        if (
+            self.address is not None
+            and size <= self.window
+            and not self._runner_expired
+            and (self.process is None or self.process.poll() is None)
+        ):
+            return
         # Only replay the messages, never the actions. Release the previous
         # model before allocating the next even when a tool returned a lot.
         self.resources.close()
         self.address = None
+        # Closing the prior runner joins its pressure and cancellation watcher.
+        self._check_runner_allowed()
+        self._runner_expired = False
         self.window = size
         if self.progress:
             self.progress("loading", size)
+            self._check_runner_allowed()
         self.address = self.resources.enter_context(self._runner(deadline, fit=fit))
 
     def _fit_agent_payload(self, request, count, ceiling):
@@ -770,7 +820,17 @@ class ModelTurn:
             if required <= self.window:
                 return payload
             needed = min(ceiling, 1 << (required + 127).bit_length())
-        self._grow(needed, deadline)
+        self._grow(needed, deadline, fit=fit)
+        if fit and self.window < needed:
+            # Headroom can change between planning and a longer reply. The
+            # replacement runner measured fresh capacity after releasing the
+            # old weights. Preserve the entire task and fit only the output.
+            if count is None:
+                count = self._prompt_tokens(payload)
+            if count is None:
+                raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
+            if count + reply > self.window:
+                payload, _ = self._fit_agent_payload(request, count, self.window)
         return payload
 
     def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False, reason=False):
@@ -789,9 +849,10 @@ class ModelTurn:
             "max_tokens": self.response_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        # Separate the bounded internal budget from the visible answer. Keep
-        # ordinary chat, tool selection and short replies on the direct path.
-        if reason and not tools and self.response_tokens >= MIN_REASONING_REPLY:
+        # Request a small internal budget only for explicit reasoning passes,
+        # including workspace construction and compiler diagnostics. Named
+        # lookups and short answers remain direct.
+        if reason and required_tool is None and self.response_tokens >= MIN_REASONING_REPLY:
             request.pop("chat_template_kwargs")
             request["reasoning_effort"] = "low"
         # Independent agent work uses greedy decoding like the SSH worker.
@@ -803,12 +864,24 @@ class ModelTurn:
         if tools:
             request["tools"] = tools
         if required_tool is not None:
-            # The named constraint selects one tool while keeping the rendered catalog
-            # stable for prompt-cache reuse when the tool result is added next round.
+            # Some chat templates still consider the other schemas despite
+            # tool_choice. Keep a named turn as narrow as the output policy.
             request.update(
+                tools=[tool for tool in tools if tool["function"]["name"] == required_tool],
                 tool_choice={"type": "function", "function": {"name": required_tool}},
                 temperature=0,
             )
+            # Limit the instruction to this request. The history and later
+            # rounds still have their original system message and catalog.
+            directive = (
+                f"Call only {required_tool}, exactly once. "
+                "Use the supplied arguments. Omit unspecified optional fields."
+            )
+            wire = request["messages"]
+            if wire and wire[0]["role"] == "system":
+                wire[0]["content"] = wire[0]["content"] + "\n" + directive
+            else:
+                wire.insert(0, {"role": "system", "content": directive})
             allowed_tools = {required_tool}
         self._validate()
         payload = json.dumps(request, ensure_ascii=False).encode()
@@ -825,6 +898,7 @@ class ModelTurn:
             del request
             if self.progress:
                 self.progress("reading", self.window)
+            self._check_runner_allowed()
             with closing(UnixHTTP(self.address, max(0.001, deadline - time.monotonic()))) as client:
                 client.request(
                     "POST",
@@ -839,9 +913,12 @@ class ModelTurn:
                         raise StreamError(
                             f"Qwen 4 rejected the chat request (HTTP {response.status}). Check the {self.window:,}-token request window and reply limit."
                         )
-                    for chunk in _read_events(response, allowed_tools):
-                        if self.cancel.is_set():
-                            raise Cancelled("Turn cancelled")
+                    for chunk in _read_events(
+                        response, allowed_tools, check_active=self._check_runner_allowed
+                    ):
+                        # A frame may already have been in flight when the
+                        # watchdog stopped this request. Never publish it.
+                        self._check_runner_allowed()
                         if (
                             required_tool is not None
                             and chunk["done"]

@@ -26,6 +26,11 @@ _FIELDS = {
     "read_file": {"path", "max_chars"},
     "write_file": {"path", "content", "overwrite"},
 }
+_EXAMPLES = {
+    "list_files": {"path": "."},
+    "read_file": {"path": "notes.txt"},
+    "write_file": {"path": "new.txt", "content": "first line\nsecond line"},
+}
 _LIMIT = 32768
 # Seven characters, each potentially encoded as a six-character JSON escape.
 # Only used to quarantine embedded, truncated or otherwise invalid envelopes.
@@ -42,6 +47,29 @@ def _tools(value):
     if type(value) is not list or not all(type(v) is str and v in _FIELDS for v in value):
         raise ValueError("Unknown delegated tools")
     return set(value)
+
+
+def proposal_guide(names=None):
+    """Render a worker's enabled proposal formats without sharing any laptop data."""
+    examples = [
+        json.dumps({"request": {"name": name, "arguments": args}}, separators=(",", ":"))
+        for name, args in _EXAMPLES.items()
+        if names is None or name in names
+    ]
+    if not examples:
+        return "No workspace operations are available. Answer in text. Never claim an action ran."
+    lines = [
+        "Propose one workspace action as plain JSON or answer normally. "
+        "Only the user can approve it. You cannot act or see results.",
+        *examples,
+        'Keep the outer {"request": ...} object. Its only key is "request". '
+        'Nest "name" and "arguments" inside. Replace example values. '
+        "Relative paths only. No hidden files, traversal, shell, overwrite, extra keys, "
+        "code fences or claims of execution.",
+    ]
+    if names is None or "write_file" in names:
+        lines.append("write_file requires a new file and full content up to 16384 UTF-8 bytes.")
+    return "\n".join(lines)
 
 
 def _permissions(home, agent):
@@ -170,6 +198,16 @@ class Requests:
         self._discarded = deque(maxlen=64)
         self._lock = threading.Lock()
 
+    def available(self, agent):
+        """This hint is never a grant. Check current policy again on collection and approval."""
+        try:
+            permitted = _permissions(self._owner.settings.home, agent)
+            return permitted.intersection(
+                schema["function"]["name"] for schema in self._owner.tools.schemas
+            )
+        except (OSError, ValueError, RecursionError):
+            return set()
+
     def _allowed(self, agent, name, args):
         settings, tools = self._owner.settings, self._owner.tools
         root = tools.workspace
@@ -180,12 +218,7 @@ class Requests:
             for area in (settings.home, settings.inbox, settings.database)
         ):
             return False
-        try:
-            return name in _permissions(settings.home, agent) and any(
-                schema["function"]["name"] == name for schema in tools.schemas
-            )
-        except (OSError, ValueError, RecursionError):
-            return False
+        return name in self.available(agent)
 
     def _audit(self, job, agent, status, req=None):
         record = {"job": job, "agent": agent, "status": status}
@@ -201,7 +234,7 @@ class Requests:
             status,
         )
 
-    def collect(self, job_id, agent_id, answer: str) -> None:
+    def collect(self, job_id, agent_id, answer: str) -> str | None:
         """Accept one standalone JSON object per agent. Never parse prose as instructions."""
         try:
             proposal = parse_proposal(answer)
@@ -225,6 +258,7 @@ class Requests:
                 request.status = "blocked"
             self._audit(job_id, agent_id, request.status, request)
             entries[request.id] = request
+            return request.status
 
     def _expire(self, job_id):
         for req in self._jobs.get(job_id, {}).values():

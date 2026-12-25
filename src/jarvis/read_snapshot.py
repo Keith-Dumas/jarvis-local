@@ -11,6 +11,8 @@ import threading
 from contextlib import contextmanager
 from weakref import WeakKeyDictionary, finalize
 
+from .search_query import SearchLimit
+
 _readers = WeakKeyDictionary()
 _lock = threading.Lock()
 
@@ -50,7 +52,7 @@ class _Reader:
 
 
 @contextmanager
-def snapshot(database, view="instagram"):
+def snapshot(database, view="instagram", *, timeout=None):
     """Hold a consistent read snapshot and a per-view lock during a cache lookup.
 
     Use fixed view names, never user inputs. Cache only bounded view data,
@@ -62,8 +64,12 @@ def snapshot(database, view="instagram"):
         if view not in readers:
             readers[view] = _Reader()
         reader = readers[view]
-    with reader.lock:
+    if not reader.lock.acquire(timeout=-1 if timeout is None else timeout):
+        raise SearchLimit()
+    try:
         connection = reader.open(database.path)
+        if timeout is not None:
+            connection.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
         with connection:
             connection.execute("BEGIN")
             # Pin a snapshot before comparing data_version. A concurrent writer
@@ -78,3 +84,5 @@ def snapshot(database, view="instagram"):
             except BaseException:
                 reader.cache.clear()
                 raise
+    finally:
+        reader.lock.release()

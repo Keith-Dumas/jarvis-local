@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import test_release
 
+from jarvis import qwen4
 from jarvis.database import Database
 from jarvis.model_controls import (
     apply_token_budget,
@@ -249,6 +250,60 @@ class ModelPreferenceWebTests(test_release.Fixture):
         self.assertEqual(data["qwen4_budget"], native)
         ram.assert_not_called()
         gpu.assert_not_called()
+
+    def test_qwen_estimate_accounts_for_its_own_loaded_window_without_saving(self):
+        saved = save_token_budget(self.db, qwen4.MAX_CONTEXT, 32768, native=True)
+        gpu = {
+            "state": "observed",
+            "devices": [
+                {"name": "Fixture", "total_vram_bytes": 6 << 30, "used_vram_bytes": 5 << 30}
+            ],
+        }
+        ram = {"total_gib": 48, "available_gib": 24}
+        slot = dict(name=qwen4.ABLITERATED_MODEL, context_tokens=65536, idle_seconds_left=60)
+        with (
+            patch.object(self.agent, "warm", self.app.warm),
+            patch.object(self.app.warm, "snapshot") as warm,
+            patch.object(self.provider, "models", return_value=[slot["name"], FAST]),
+            patch("jarvis.model_controls.memory_snapshot", return_value=ram),
+            patch("jarvis.model_controls.gpu_snapshot", return_value=gpu),
+        ):
+            for idle, expected in (
+                (slot, 65536),
+                (dict(slot, context_tokens=131072), 131072),
+                (dict(slot, name=FAST), 32768),
+                (dict(slot, idle_seconds_left=0), 32768),
+                (None, 32768),
+            ):
+                with self.subTest(idle=idle):
+                    warm.return_value = idle
+                    code, body, _ = self.request("/api/model-settings")
+                    self.assertEqual(code, 200)
+                    data = json.loads(body)
+                    self.assertEqual(data["qwen4_context_max"], expected)
+                    self.assertEqual(data["qwen4_budget"], saved)
+            warm.return_value = slot
+            ram["available_gib"] = 40
+            gpu["devices"][0]["used_vram_bytes"] = 0
+            self.assertEqual(snapshot(self.agent)["qwen4_context_max"], qwen4.MAX_CONTEXT)
+        self.assertEqual(read_token_budget(self.db, 8192, 2048, native=True), saved)
+        self.assertEqual(self.provider.received, [])
+
+    def test_parked_runner_cannot_raise_the_floor_above_a_new_user_limit(self):
+        # Another process can lower the budget before this app releases its slot.
+        save_token_budget(self.db, 65536, 8192, native=True)
+        slot = dict(name=qwen4.MODEL, context_tokens=131072, idle_seconds_left=60)
+        with (
+            patch.object(self.agent, "warm", self.app.warm),
+            patch.object(self.app.warm, "snapshot", return_value=slot),
+            patch.object(self.provider, "models", return_value=[slot["name"]]),
+            patch(
+                "jarvis.model_controls.memory_snapshot",
+                return_value={"total_gib": 48, "available_gib": 24},
+            ),
+        ):
+            data = snapshot(self.agent, gpu={"state": "observed", "devices": []})
+        self.assertEqual(data["qwen4_context_max"], 65536)
 
     def test_settings_require_auth_and_validate_writes(self):
         self.assertEqual(self.request("/api/model-settings", headers={"Authorization": ""})[0], 403)

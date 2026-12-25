@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -19,13 +20,6 @@ from jarvis.web import LocalServer, WebApp
 class Provider:
     def models(self):
         return ["jarvis-fast:latest", "qwen3.5:4b"]
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def new_chat(page):
@@ -126,7 +120,7 @@ def main():
                 page.wait_for_timeout(8500)
                 expect(card.get_by_role("textbox", name="Suggested wording")).to_have_value(wording)
                 open_workspace(page, "library")
-                page.locator("#library-tab-imports").click()
+                open_section(page, "library", "imports")
                 page.locator("#refresh-imports").click()
                 open_workspace(page, "memory")
                 page.locator("#memory-tab-review").click()

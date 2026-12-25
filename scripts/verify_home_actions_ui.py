@@ -65,6 +65,44 @@ def first_run(page, server):
             )
             if output:
                 page.screenshot(path=str(Path(output) / f"new-{theme}-{width}.png"))
+    # Opening the temporary model window from any shortcut must not infer,
+    # register a device, or replace the normal chat draft.
+    models_window = page.locator("#model-chat")
+    for width in (320, 1280):
+        page.set_viewport_size({"width": width, "height": 760})
+        chooser = home.get_by_role("button", name="Chat with models", exact=True)
+        chooser.press("Enter")
+        expect(models_window).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(chooser).to_be_focused()
+        page.keyboard.press("Control+k")
+        finder = page.locator("#quick-dialog input")
+        finder.fill("talk to all three models at once")
+        finder.press("Enter")
+        expect(models_window).to_be_visible()
+        page.keyboard.press("Escape")
+        page.locator("#help-button").click()
+        page.locator("#getting-started").get_by_role(
+            "button", name="Chat with models", exact=True
+        ).click()
+        expect(models_window).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(home).to_be_visible()
+        menu = page.locator("#menu")
+        if menu.is_visible():
+            menu.click()
+        nav = page.locator("#workspace-nav")
+        expect(nav.get_by_role("button")).to_have_count(6)
+        more = page.locator("#workspace-more")
+        more.press("Enter")
+        expect(more).to_have_attribute("aria-expanded", "true")
+        expect(nav.get_by_role("group")).to_have_count(3)
+        assert nav.evaluate("""el => [...el.querySelectorAll('button')].every(
+          b => b.scrollWidth<=b.clientWidth+1 && b.scrollHeight<=b.clientHeight+1)""")
+        more.press("Space")
+        expect(page.locator("#workspace-secondary")).to_be_hidden()
+        if menu.is_visible():
+            page.keyboard.press("Escape")
     sample.focus()
     page.keyboard.press("Enter")
     file = page.locator("#import-file")
@@ -101,6 +139,22 @@ def exercise(page, server):
     page.route("**/api/agents", lambda r: r.fulfill(json=roster))
     page.goto(server.origin + "/#token=" + server.app.token)
     expect(page.locator("#home-content")).to_contain_text("Photo library")
+    page.locator("#home-open-chat").click()
+    draft = page.locator("#prompt")
+    draft.fill("Keep this private draft in the normal chat.")
+    for width in (320, 390, 810, 1280):
+        page.set_viewport_size({"width": width, "height": 760})
+        page.locator("#open-model-chat").click()
+        expect(page.locator("#model-chat")).to_be_visible()
+        expect(page.locator("#mc-input")).to_have_value("")
+        assert page.locator("#mc-send").evaluate("""button => {
+          const text=document.createRange();
+          text.selectNode(button.firstChild);
+          return text.getClientRects().length===1;
+        }""")
+        page.keyboard.press("Escape")
+        expect(draft).to_have_value("Keep this private draft in the normal chat.")
+    page.locator("#open-home").click()
     output = os.getenv("JARVIS_PREVIEW_DIR")
     shortcuts = page.get_by_role("group", name="Quick actions")
     expect(shortcuts.get_by_role("button")).to_have_count(6)
@@ -143,6 +197,30 @@ def exercise(page, server):
     expect(page.locator("#agent-recipients")).to_contain_text("Only Worker1")
     page.go_forward()
     expect(page.locator("#phone-panel")).to_be_visible()
+    # Switching groups and using browser history returns to the same live panel.
+    category = page.locator("#settings-category")
+    expect(category).to_have_value("devices")
+    expect(page.locator("#settings-tools [role=tab]:visible")).to_have_count(2)
+    category.select_option("ai")
+    expect(page.locator("#settings-tools [role=tab]:visible")).to_have_count(3)
+    page.locator("#settings-tab-tokens").click()
+    category.select_option("devices")
+    expect(page.locator("#settings-tab-phone")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#phone-transport")).to_have_value("usb")
+    page.go_back()
+    expect(category).to_have_value("ai")
+    expect(page.locator("#settings-tab-tokens")).to_have_attribute("aria-selected", "true")
+    page.go_forward()
+    expect(category).to_have_value("devices")
+    page.keyboard.press("Control+k")
+    page.locator("#quick-dialog input").fill("libray")
+    page.keyboard.press("Enter")
+    expect(page.locator("#library-category")).to_have_value("browse")
+    page.locator("#knowledge-query").fill("Draft search")
+    page.locator("#library-category").select_option("inbox")
+    expect(page.locator("#library-tools [role=tab]:visible")).to_have_count(3)
+    page.locator("#library-category").select_option("browse")
+    expect(page.locator("#knowledge-query")).to_have_value("Draft search")
     for name, dest in (
         ("computers", "computer-panel"),
         ("phone", "phone-panel"),

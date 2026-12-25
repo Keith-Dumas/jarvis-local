@@ -14,7 +14,7 @@ from jarvis.agent import JarvisAgent
 from jarvis.archive_coverage import inventory
 from jarvis.import_service import ImportService, InboxWatcher
 from jarvis.inbox_batch import PLAN, InboxBatch
-from jarvis.inbox_organizer import InboxOrganizer
+from jarvis.inbox_organizer import InboxOrganizer, no_replace
 from jarvis.tools import ToolExecutor
 
 
@@ -93,6 +93,56 @@ class OrganizerTests(test_release.Fixture):
         self.assertTrue(self.org.preview("incoming/note")["in_manifest"])
         self.assertEqual(self.org.undo(moved["id"]), self.org.history()[0])
 
+    def test_manifest_obeys_new_exclusions_before_matching_and_pagination(self):
+        source = self.write("a/secret.txt", b"private example")
+        hidden = self.service.import_path(source)["id"]
+        for name in ("ab/file.txt", "c/open.txt"):
+            self.service.import_path(self.write(name, b"public example"))
+        with self.db.connect() as c:
+            c.execute(
+                "INSERT INTO app_settings VALUES (?,?)",
+                ("private_archive_prefixes", json.dumps(["a/"])),
+            )
+        first = self.org.manifest(limit=1)
+        self.assertEqual([r["path"] for r in first["items"]], ["ab/file.txt"])
+        self.assertTrue(first["has_more"])
+        second = self.org.manifest("documents", limit=1, offset=1)
+        self.assertEqual([r["path"] for r in second["items"]], ["c/open.txt"])
+        self.assertFalse(second["has_more"])
+        for query in ("secret", hidden):
+            self.assertEqual(self.org.manifest(query)["items"], [])
+        self.assertTrue(source.exists())
+        with self.db.connect() as c:
+            c.execute("UPDATE app_settings SET value='!' WHERE name='private_archive_prefixes'")
+        with self.assertRaisesRegex(ValueError, "Invalid private"):
+            self.org.manifest()
+
+    def test_manifest_matches_unicode_names_without_modifying_display_paths(self):
+        name = "Straße/CAFE\u0301.txt"
+        self.service.import_path(self.write(name, b"sample"))
+        for query in ("STRASSE", "café", "CAFE\u0301", "straße/café"):
+            with self.subTest(query=query):
+                self.assertEqual([r["path"] for r in self.org.manifest(query)["items"]], [name])
+
+    def test_manifest_hides_legacy_exclusions_and_sibling_roots_without_opening_files(self):
+        item = self.service.import_path(self.write("visible.txt", b"public example"))
+        excluded = [
+            self.inbox / "photo.jpg",
+            self.inbox / "messages/inbox/test/photos/123",
+            self.inbox / ".hidden/legacy.txt",
+            self.inbox / "partial.download",
+            self.inbox.with_name(self.inbox.name + "-old") / "private.txt",
+            self.inbox.with_name(self.inbox.name + "0") / "private.txt",
+        ]
+        with self.db.connect() as c:
+            c.executemany(
+                "INSERT INTO import_inputs VALUES (?,?,?)",
+                [(str(path), "old", item["id"]) for path in excluded],
+            )
+        with patch.object(self.service.inbox_files, "opened", side_effect=AssertionError("opened")):
+            found = self.org.manifest(item["id"])
+        self.assertEqual([r["path"] for r in found["items"]], ["visible.txt"])
+
     def test_refuses_stale_digest_conflicts_links_and_changed_content(self):
         path = self.write("sub/n.txt", b"kept")
         digest = self.org.preview("sub/n.txt")["sha256"]
@@ -137,6 +187,47 @@ class OrganizerTests(test_release.Fixture):
         self.assertEqual(moved["state"], "moved")
         self.assertEqual(len(restarted.history()), 1)
         self.assertEqual(restarted.undo(moved["id"])["state"], "undone")
+
+    def test_edit_during_move_never_binds_the_old_digest_to_new_bytes(self):
+        self.check_edit_during_rename(undo=False)
+
+    def test_edit_during_undo_never_binds_the_old_digest_to_new_bytes(self):
+        self.check_edit_during_rename(undo=True)
+
+    def check_edit_during_rename(self, undo):
+        source = self.write("file.txt", b"oldword")
+        digest = self.service.import_path(source)["id"]
+        if undo:
+            moved = self.org.move("file.txt", digest)
+        target = "file.txt" if undo else "Sorted/documents/file.txt"
+
+        def edit(*args):
+            no_replace(*args)
+            item = self.inbox / target
+            old = item.stat()
+            item.write_bytes(b"newword")
+            os.utime(item, ns=(old.st_atime_ns, old.st_mtime_ns + 1_000_000_000))
+
+        with (
+            patch("jarvis.inbox_organizer.no_replace", edit),
+            self.assertRaisesRegex(ValueError, "changed"),
+        ):
+            if undo:
+                self.org.undo(moved["id"])
+            else:
+                self.org.move("file.txt", digest)
+
+        review = self.org.preview(target)
+        self.assertFalse(review["in_manifest"])
+        self.assertFalse(review["duplicate"])
+        self.assertNotEqual(review["sha256"], digest)
+        self.assertEqual((self.inbox / target).read_bytes(), b"newword")
+        self.assertEqual((self.service.originals / digest).read_bytes(), b"oldword")
+        watcher = InboxWatcher(self.service)
+        watcher.poll()
+        watcher.poll()
+        self.assertTrue(self.org.preview(target)["in_manifest"])
+        self.assertEqual(len(self.db.lexical_search("newword")), 1)
 
     def test_content_inspection_and_incremental_archive_ingestion(self):
         chat = [

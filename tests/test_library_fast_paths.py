@@ -33,7 +33,7 @@ class LibraryFastPathTests(LibraryFixture):
             )
 
     @contextmanager
-    def bounded_queries(self):
+    def bounded_queries(self, instructions=50000):
         # Count SQLite instructions, which are independent of machine speed.
         # A scan, or a materialization of every match, will exceed this budget.
         connect = self.db.connect
@@ -41,7 +41,7 @@ class LibraryFastPathTests(LibraryFixture):
         @contextmanager
         def limited():
             with connect() as c:
-                c.set_progress_handler(lambda: 1, 50000)
+                c.set_progress_handler(lambda: 1, instructions)
                 yield c
 
         with patch.object(self.db, "connect", side_effect=limited):
@@ -273,3 +273,85 @@ class LibraryFastPathTests(LibraryFixture):
             self.assertEqual(self.ids(self.store.records_page(filters=scope)), [f"{100:064x}"])
             hits = lexical(self.db, "", filters=scope)
             self.assertEqual([item["record_id"] for item in hits], [f"{100:064x}"])
+
+    def test_dense_keyword_scattered_scope_avoids_unrelated_record_reads(self):
+        self.bulk(12000)
+        with self.db.connect() as c:
+            c.execute(
+                """UPDATE import_records SET author='Rare', thread_id='Scattered',
+                   metadata='{"repository":"fixture/rare"}', occurred_at='2026-10-01'
+                   WHERE document_id=1 OR document_id%800=0"""
+            )
+        for filters in (
+            {"author": "Rare"},
+            {"thread_id": "Scattered"},
+            {"platform": "github", "author": "Rare"},
+            {"repository": "fixture/rare"},
+            {"from_date": "2026-10-01", "to_date": "2026-10-01"},
+        ):
+            with self.subTest(filters=filters):
+                # Compare the complete results and BM25 scores with the ordinary
+                # ranking query. Only the optimized path should fit this budget.
+                with patch("jarvis.knowledge._dense", return_value=False):
+                    expected = lexical(self.db, "Cedar", filters=filters, limit=50)
+                self.assertEqual(len(expected), 16)
+                with self.bounded_queries(150000):
+                    self.assertEqual(lexical(self.db, "Cedar", filters=filters, limit=50), expected)
+
+    @patch("jarvis.knowledge.RANK_WINDOW", 2)
+    def test_scattered_scope_keeps_owner_inbox_project_and_window_constraints(self):
+        options = dict(author="Shared", platform="instagram", kind="message")
+        self.bulk(900)
+        with self.db.connect() as c:
+            c.execute(
+                "UPDATE import_records SET author='Shared', platform='instagram', "
+                "kind='message' WHERE document_id=1"
+            )
+            c.execute("INSERT INTO import_identities VALUES ('instagram','Shared','now')")
+        active = self.record(901, **options, extra_chunk=True)
+        denied = self.record(902, **options)
+        withdrawn = self.record(903, **options, metadata={"withdrawn": True})
+        inactive = self.record(904, **options, metadata={"active_branch": False})
+        outside_project = self.record(905, **options)
+        outside_inbox = self.record(906, **options)
+        another = self.record(907, author="Shared", kind="message", platform="github")
+        old = f"{1:064x}"
+        project = "a" * 32
+        rows = [old, active, denied, withdrawn, inactive, outside_project, outside_inbox, another]
+        for key in rows:
+            if key != outside_inbox:
+                batch = self.origin(9, key)
+        with self.db.connect() as c:
+            c.execute("UPDATE import_records SET role='assistant' WHERE id=?", (denied,))
+            c.execute("INSERT INTO import_inputs VALUES ('/inbox/a.zip','fixture',?)", (batch,))
+            c.execute(
+                "INSERT INTO projects VALUES (?, 'Demo','','active',1,'now','now')", (project,)
+            )
+            c.executemany(
+                "INSERT INTO project_records VALUES (?,?,'now')",
+                [(project, key) for key in rows if key != outside_project],
+            )
+        filters = {"author": "Shared", "project_id": project}
+        hits = lexical(self.db, "Cedar", filters=filters, inbox="/inbox", owner_only=True)
+        self.assertEqual([(r["record_id"], r["ordinal"]) for r in hits], [(active, 0), (active, 1)])
+        self.assertTrue(all(r["search_limited"] and r["author_is_self"] for r in hits))
+        with patch("jarvis.knowledge._dense", return_value=False):
+            self.assertEqual(
+                hits, lexical(self.db, "Cedar", filters=filters, inbox="/inbox", owner_only=True)
+            )
+
+    def test_small_platform_stays_bounded_inside_a_scattered_date_or_repository(self):
+        self.bulk(12000)
+        with self.db.connect() as c:
+            c.execute(
+                """UPDATE import_records SET occurred_at='2026-10-01',
+                   metadata='{"repository":"fixture/shared"}'
+                   WHERE document_id IN (1,6000,12000) OR document_id%800=0"""
+            )
+            c.execute(
+                "UPDATE import_records SET platform='tiny' WHERE document_id BETWEEN 5990 AND 6010"
+            )
+        for field in ({"from_date": "2026-10-01"}, {"repository": "fixture/shared"}):
+            with self.subTest(field=field), self.bounded_queries():
+                hits = lexical(self.db, "Cedar", filters={"platform": "tiny", **field})
+                self.assertEqual([hit["record_id"] for hit in hits], [f"{6000:064x}"])

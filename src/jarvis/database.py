@@ -23,6 +23,28 @@ from .proposal_schema import PROPOSAL_SCHEMA
 from .streaming import Cancelled
 
 
+def _only_build_calls(group):
+    """Check every assistant call against its corresponding deferred result."""
+    middle = iter(reversed(group[1:-1]))
+    wrote = False
+    for item in middle:
+        calls = item.get("tool_calls")
+        if item["role"] != "assistant" or item["content"] or not calls:
+            return False
+        for call in calls:
+            name = call.get("function", {}).get("name")
+            result = next(middle, None)
+            if (
+                name not in {"list_files", "code_map", "read_file", "write_file", "run_command"}
+                or not result
+                or result["role"] != "tool"
+                or result.get("tool_name") != name
+            ):
+                return False
+            wrote |= name == "write_file"
+    return wrote
+
+
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
@@ -840,6 +862,7 @@ class Database:
         budget: int,
         *,
         compact=None,
+        compact_builds=False,
         minify_tools=(),
         group_sizes: list[tuple[int, int]] | None = None,
     ) -> list[dict]:
@@ -870,11 +893,20 @@ class Database:
             for row in rows:
                 if not group:
                     turn_id, same_turn, has_tools = row["turn_id"], True, False
+                    has_build_receipt = False
                 if row["turn_id"] != turn_id:
                     same_turn = False
                 item = {"role": row["role"], "content": row["content"]}
                 if row["metadata"] != "{}":
-                    for key, value in json.loads(row["metadata"]).items():
+                    metadata = json.loads(row["metadata"])
+                    if compact_builds and compact and not group and row["role"] == "assistant":
+                        has_build_receipt = bool(
+                            turn_id
+                            and row["content"]
+                            and metadata.get("build_checks")
+                            and not metadata.get("tool_calls")
+                        )
+                    for key, value in metadata.items():
                         if key in {"tool_calls", "tool_name", "thinking"}:
                             item[key] = value
                 if compact is not None and (item["role"] == "tool" or item.get("tool_calls")):
@@ -891,6 +923,10 @@ class Database:
                 if item["role"] != "user":
                     continue
                 if has_tools:
+                    # Only skip complete, host-receipted build batches. The stored
+                    # final answer contains exact paths and real check outcomes.
+                    if same_turn and has_build_receipt and _only_build_calls(group):
+                        group = [group[0], group[-1]]
                     if same_turn:
                         group = compact(group[::-1])[::-1]
                     minify = same_turn and all(

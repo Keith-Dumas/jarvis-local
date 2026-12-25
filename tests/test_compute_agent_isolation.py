@@ -109,6 +109,96 @@ class DedicatedAgentTests(unittest.TestCase):
         self.exchange.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_inventory_and_roster_share_reservation_but_keep_the_saved_pause(self):
+        self.register()
+        original = self.inventory.snapshot()["pcs"][0]
+        self.blocked.add(TARGET)
+        with patch.object(agent_nodes.compute_dedicated, "reservation_id", return_value="cedar"):
+            for enabled in (True, False):
+                pc = self.inventory.snapshot()["pcs"][0]
+                row = self.registry.describe()[0]
+                self.assertEqual(pc["state"], "dedicated")
+                self.assertEqual(pc["revision"], row["revision"])
+                self.assertFalse(row["enabled"] or row["online"])
+                for record in (pc, row):
+                    self.assertTrue(record["dedicated"])
+                    self.assertIs(record["saved_enabled"], enabled)
+                    self.assertEqual(record["compute_id"], "cedar")
+                    self.assertNotIn(TARGET, str(record))
+                if enabled:
+                    self.assertEqual(pc["revision"], original["revision"])
+                    self.inventory.update(
+                        dict(agent="miner", action="disable", revision=pc["revision"])
+                    )
+        self.blocked.clear()
+        pc = self.inventory.snapshot()["pcs"][0]
+        self.assertEqual(pc["state"], "paused")
+        self.assertFalse({"compute_id", "dedicated", "saved_enabled"}.intersection(pc))
+        self.exchange.assert_not_called()
+
+    def test_missing_role_label_does_not_reenable_worker_or_hide_expiry(self):
+        item = self.register()
+        self.blocked.add(TARGET)
+        with patch.object(agent_nodes.compute_dedicated, "reservation_id", return_value=None):
+            for expired, now in ((False, item["expires"] - 1), (True, item["expires"])):
+                with patch.object(agent_nodes.time, "time", return_value=now):
+                    pc = self.inventory.snapshot()["pcs"][0]
+                    row = self.registry.describe()[0]
+                self.assertTrue(pc["dedicated"] and row["dedicated"])
+                self.assertFalse(pc.get("compute_id") or row.get("compute_id"))
+                self.assertFalse(row["enabled"] or row["online"])
+                self.assertEqual(pc["state"], "expired" if expired else "dedicated")
+                self.assertEqual(row["reason"], "Expired" if expired else REASON)
+        self.exchange.assert_not_called()
+
+    def test_inventory_invalidates_cached_health_even_if_role_already_released(self):
+        self.register()
+        self.assertTrue(self.registry.describe()[0]["online"])
+        self.blocked.add(TARGET)
+        self.inventory.snapshot()
+        self.blocked.clear()
+        self.assertFalse(self.registry.cache)
+        self.registry.describe()
+        self.assertEqual(self.exchange.call_count, 2)
+
+    def test_health_crossing_a_reservation_cannot_repopulate_cache(self):
+        self.register()
+
+        def switch_roles(*args):
+            reply = self.reply(*args)
+            self.blocked.add(TARGET)
+            self.inventory.snapshot()
+            self.blocked.clear()
+            return reply
+
+        self.exchange.side_effect = switch_roles
+        self.assertFalse(self.registry.describe()[0]["online"])
+        self.assertFalse(self.registry.cache)
+        self.assertFalse(self.registry.pending)
+        self.exchange.side_effect = self.reply
+        self.assertTrue(self.registry.describe()[0]["online"])
+        self.assertEqual(self.exchange.call_count, 2)
+
+    def test_reservation_after_probe_blocks_check_and_already_enabled_update(self):
+        self.register()
+        pc = self.inventory.snapshot()["pcs"][0]
+        probe = self.registry.probe
+
+        def switch_after_probe(*args, **kwargs):
+            row = probe(*args, **kwargs)
+            self.blocked.add(TARGET)
+            return row
+
+        with patch.object(self.registry, "probe", side_effect=switch_after_probe):
+            for action in ("check", "enable"):
+                self.blocked.clear()
+                with self.assertRaisesRegex(ValueError, "Mining only"):
+                    self.inventory.update(
+                        dict(agent="miner", action=action, revision=pc["revision"])
+                    )
+                self.assertFalse(self.registry.cache)
+        self.assertEqual(self.exchange.call_count, 2)
+
     def test_no_direct_enable_or_ssh_bypass(self):
         item = self.register(enabled=False)
         self.blocked.add(TARGET)
@@ -195,4 +285,5 @@ class DedicatedAgentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mining only"):
             self.registry.ask("miner", "example", threading.Event())
         self.assertEqual(self.exchange.call_count, 2)
+        self.assertFalse(self.registry.cache)
         self.assertEqual(self.registry.describe()[0]["reason"], REASON)

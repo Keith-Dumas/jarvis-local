@@ -90,6 +90,16 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(self.turn.window, 16384)
 
+    def test_workspace_reasoning_survives_tool_schema(self):
+        self.routes[self.count_path] = b'{"object":"response.input_tokens","input_tokens":10123}'
+        tools = [{"type": "function", "function": {"name": "write_file", "parameters": {}}}]
+        list(self.turn.chat_stream(self.messages, tools, greedy=True, reason=True))
+        body = json.loads(self.requests[self.count_path])
+        self.assertEqual(body["tools"], tools)
+        self.assertEqual(body["temperature"], 0)
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertNotIn("chat_template_kwargs", body)
+
     def test_native_count_guards_overflow_before_generation(self):
         self.routes[self.count_path] = b'{"input_tokens":127001,"object":"response.input_tokens"}'
         with self.assertRaisesRegex(qwen4.StreamError, "Shorten the input"):

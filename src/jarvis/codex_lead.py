@@ -29,7 +29,12 @@ _LIMIT = "Included Codex usage is unavailable or credits could be used. Try Lapt
 _FAILURE = "Codex could not finish this task. Check your usage before trying again."
 _ISOLATION = "Codex could not confirm tool isolation. Check your CLI version and Bubblewrap."
 _IDENTITY_KEY = secrets.token_bytes(32)
-_ENV = {"HOME": "/home/fixture/user", "CODEX_HOME": "/home/fixture/user/.codex", "LANG": "C.UTF-8", "PATH": "/bin"}
+_ENV = {
+    "HOME": "/home/fixture/user",
+    "CODEX_HOME": "/home/fixture/user/.codex",
+    "LANG": "C.UTF-8",
+    "PATH": "/bin",
+}
 _SERVER = (
     "app-server",
     "--stdio",

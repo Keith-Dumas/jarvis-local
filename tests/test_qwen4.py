@@ -245,6 +245,10 @@ class Qwen4Tests(unittest.TestCase):
             list(turn.chat_stream(messages, greedy=True))
             incoming = self.folder / "incoming.json"
             self.assertEqual(json.loads(incoming.read_text())["temperature"], 0)
+            list(self.client.chat_stream(qwen4.MODEL, messages, native_turn=turn, greedy=True))
+            continuation = json.loads(incoming.read_text())
+            self.assertEqual(continuation["temperature"], 0)
+            self.assertNotIn("reasoning_effort", continuation)
             list(turn.chat_stream(messages, greedy=True, reason=True))
             self.assertEqual(json.loads(incoming.read_text())["reasoning_effort"], "low")
             list(turn.chat_stream(messages))
@@ -430,7 +434,54 @@ class Qwen4Tests(unittest.TestCase):
             list(turn.chat_stream(messages))
         launch.assert_not_called()
 
-    def test_required_native_tool_keeps_catalog_but_checks_selected_name(self):
+    def test_adaptive_growth_rechecks_fit_when_available_vram_drops(self):
+        self.client.context_tokens = 131072
+        roomy = {
+            "state": "observed",
+            "devices": [{"total_vram_bytes": 6144 * 2**20, "used_vram_bytes": 500 * 2**20}],
+        }
+        limited = {
+            "state": "observed",
+            "devices": [{"total_vram_bytes": 6144 * 2**20, "used_vram_bytes": 2000 * 2**20}],
+        }
+        for counts, expected, reason in (
+            ([95], 32673, False),
+            ([None, 95], 32673, False),
+            ([32500, 32513], 255, True),
+            ([32768], None, False),
+            ([None, None], None, False),
+        ):
+            with (
+                self.subTest(counts=counts),
+                patch.object(qwen4, "gpu_snapshot", side_effect=[roomy, limited]),
+                patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 40}),
+                self.client.qwen_turn(threading.Event()) as turn,
+                patch.object(turn, "_prompt_tokens", side_effect=counts),
+            ):
+                turn.fit_reply = True
+                turn.response_tokens = 32
+                list(turn.chat_stream([{"role": "user", "content": "Plan"}]))
+                self.assertEqual(turn.window, 16384)
+                before = (self.folder / "incoming.json").read_bytes()
+                turn.response_tokens = 32768
+                task = [{"role": "user", "content": "x" * 45000}]
+                if expected is None:
+                    with self.assertRaisesRegex(StreamError, "Shorten the input"):
+                        list(turn.chat_stream(task))
+                    self.assertEqual((self.folder / "incoming.json").read_bytes(), before)
+                    self.assertEqual(turn.last_reply_limit, 0)
+                else:
+                    list(turn.chat_stream(task, reason=reason))
+                    request = json.loads((self.folder / "incoming.json").read_text())
+                    self.assertEqual(request["messages"], task)
+                    self.assertEqual(request["max_tokens"], expected)
+                    self.assertEqual(turn.last_reply_limit, expected)
+                    self.assertNotIn("reasoning_effort", request)
+                self.assertEqual(turn.window, 32768)
+                self.assertEqual(turn.response_tokens, 32768)
+            self.assert_cleanup()
+
+    def test_required_native_tool_limits_schemas_and_checks_selected_name(self):
         schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
         messages = [{"role": "user", "content": "Save the cedar fixture"}]
         with self.client.qwen_turn(threading.Event()) as turn:
@@ -439,7 +490,17 @@ class Qwen4Tests(unittest.TestCase):
                 result[-1]["message"]["tool_calls"][0]["function"]["name"], "write_file"
             )
             request = json.loads((self.folder / "incoming.json").read_text())
-            self.assertEqual(request["tools"], schemas)
+            self.assertEqual(
+                request["tools"], [s for s in schemas if s["function"]["name"] == "write_file"]
+            )
+            self.assertEqual(schemas, [tool.schema() for tool in TOOL_DEFINITIONS])
+            self.assertIn("Call only write_file", request["messages"][0]["content"])
+            self.assertEqual(request["messages"][1:], messages)
+            prior = [{"role": "system", "content": "Keep instructions"}, *messages]
+            list(turn.chat_stream(prior, schemas, required_tool="write_file"))
+            request = json.loads((self.folder / "incoming.json").read_text())
+            self.assertTrue(request["messages"][0]["content"].startswith("Keep instructions\n"))
+            self.assertEqual(prior[0]["content"], "Keep instructions")
             self.assertEqual(
                 request["tool_choice"], {"type": "function", "function": {"name": "write_file"}}
             )
@@ -552,6 +613,68 @@ class Qwen4Tests(unittest.TestCase):
                 self.assertEqual("draft-mtp" in args, expected)
                 self.assertEqual(args[args.index("-b") + 1], "512" if expected else "256")
                 self.assertEqual(args[args.index("-ub") + 1], "256" if expected else "128")
+
+    def test_draft_depth_and_threads_are_specific_to_the_measured_profile(self):
+        sc117 = qwen4.ABLITERATED_MODEL
+        for model, context, mtp, cpu, depth, threads in (
+            (sc117, 65536, True, False, "2", "8"),
+            (sc117, 65536, False, False, None, "12"),
+            (sc117, 16384, True, False, "1", "12"),
+            (qwen4.MODEL, 65536, True, False, "1", "12"),
+            (sc117, 131072, False, False, None, "12"),
+            (sc117, 16384, False, True, None, "4"),
+        ):
+            with (
+                self.subTest(alias=model, context=context, mtp=mtp, cpu=cpu),
+                patch.object(qwen4.os, "cpu_count", return_value=16),
+            ):
+                args = qwen4.server_args(
+                    self.runner,
+                    self.folder,
+                    self.root / "chat.sock",
+                    context,
+                    cpu=cpu,
+                    mtp=mtp,
+                    alias=model,
+                )
+                self.assertEqual(args[args.index("--threads-batch") + 1], threads)
+                if depth:
+                    self.assertEqual(args[args.index("--spec-draft-n-max") + 1], depth)
+                else:
+                    self.assertNotIn("--spec-draft-n-max", args)
+                self.assertEqual(args[args.index("-np") + 1], "1")
+                self.assertEqual(args[args.index("--load-mode") + 1], "mmap")
+
+    def test_medium_batch_requires_benchmarked_window_and_spare_ram_and_vram(self):
+        self.install_checkpoint(qwen4.ABLITERATED_MODEL)
+        for model, window, free, available, expected in [
+            (qwen4.ABLITERATED_MODEL, 131072, 5600, 38, 1024),
+            (qwen4.ABLITERATED_MODEL, 262144, 5600, 38, 1024),
+            (qwen4.ABLITERATED_MODEL, 262144, 5599, 40, 256),
+            (qwen4.ABLITERATED_MODEL, 131072, 5600, 37, 256),
+            (qwen4.ABLITERATED_MODEL, 524288, 5600, 40, 256),
+            (qwen4.ABLITERATED_MODEL, 1048576, 5600, 40, 256),
+            (qwen4.MODEL, 131072, 5600, 40, 256),
+        ]:
+            with (
+                self.subTest(model=model, window=window, free=free, available=available),
+                patch.object(qwen4, "free_vram_mib", return_value=free),
+                patch.object(qwen4, "memory_snapshot", return_value={"available_gib": available}),
+                qwen4.ModelTurn(
+                    threading.Event(),
+                    context=1048576,
+                    response_tokens=32768,
+                    timeout=4,
+                    model=model,
+                ) as turn,
+            ):
+                turn._grow(window, time.monotonic() + 4)
+                folder = self.root / "models" / qwen4.CHECKPOINTS[model].folder
+                args = json.loads((folder / "launch.json").read_text())["args"]
+                self.assertEqual(args[args.index("-b") + 1], str(expected))
+                self.assertEqual(args[args.index("-ub") + 1], str(expected // 2))
+                self.assertNotIn("draft-mtp", args)
+        self.assert_cleanup()
 
     def test_variant_uses_larger_batches_only_on_the_guarded_gpu_path(self):
         for cpu, mtp, batch in [(False, True, "1024"), (False, False, "256"), (True, False, "128")]:
@@ -894,6 +1017,45 @@ class Qwen4Tests(unittest.TestCase):
         next(interrupted)
         with self.assertRaises(StreamError):
             next(interrupted)
+
+    def test_think_requests_reasoning_only_after_a_forced_tool_lookup(self):
+        settings = Settings(
+            self.root / "db",
+            self.root / "work",
+            self.root / "db/test.db",
+            "http://127.0.0.1:1",
+            qwen4.MODEL,
+            "test",
+            4,
+            20,
+            tool_policy="read-only",
+        )
+        agent = JarvisAgent.create(settings)
+        conversation = agent.new_conversation()
+        call = {"function": {"name": "read_file", "arguments": {"path": "sample.txt"}}}
+        (settings.workspace / "sample.txt").write_text("A short note")
+        with (
+            patch.object(agent, "_context", return_value=("", [])),
+            patch("jarvis.routing.available_memory_gib", return_value=24),
+            patch.object(
+                qwen4.ModelTurn,
+                "chat_stream",
+                side_effect=[
+                    iter([{"message": {"tool_calls": [call]}, "done": True}]),
+                    iter([{"message": {"content": "A short note"}, "done": True}]),
+                ],
+            ) as provider,
+        ):
+            agent.ask(
+                "Use read_file on sample.txt",
+                conversation,
+                lambda *_: False,
+                model=qwen4.MODEL,
+                think=True,
+            )
+            first, second = provider.call_args_list
+            self.assertEqual(first.kwargs, {"required_tool": "read_file"})
+            self.assertEqual(second.kwargs, {"greedy": True, "reason": True})
 
     def test_agent_preserves_evidence_and_rejects_out_of_policy_tool(self):
         settings = Settings(

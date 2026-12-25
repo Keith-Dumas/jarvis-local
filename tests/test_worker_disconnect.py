@@ -78,7 +78,12 @@ class WorkerDisconnectTests(unittest.TestCase):
 
     def assert_abandoned(self, proc, model):
         self.assertEqual(proc.wait(timeout=2), 1)
-        self.assertEqual(model.recv(1), b"")
+        try:
+            self.assertEqual(model.recv(1), b"")
+        except ConnectionResetError:
+            # If cancellation beats the worker reading a partial HTTP body,
+            # Linux reports a reset for the unread bytes. Both paths disconnect.
+            pass
         self.assertEqual(proc.stderr.read(), b"")
         self.assert_lock(held=False)
 

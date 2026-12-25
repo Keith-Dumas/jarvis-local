@@ -33,26 +33,44 @@ CONTEXT_SECONDS = 0.5
 
 # Only narrow direct first-person questions. A mention of Instagram as a
 # topic, quoted text or a question about another person is not a scope.
-_PLATFORM = r"(?:on|in|from|to) (?:my )?(instagram|chatgpt)(?: (?:messages|chats|export))?"
+_PLATFORM = r"(?:on|in|from|to) (?:my )?(instagram|chatgpt|github)(?: (?:messages|chats|export))?"
 _OWNER_TOPIC = re.compile(
-    rf"what did i (?:(?:say|write|ask|post|mention|tell you)(?: {_PLATFORM})?|(?:ask|tell) (chatgpt)) "
+    r"what (?:(?:did i (?:last )?(?:say|write|ask|post|mention|tell you|decide|confirm|approve|choose|agree)"
+    r"|have i (?:said|written|asked|posted|mentioned|told you|decided|confirmed|approved|chosen|agreed)"
+    r"|was my (?:last |latest )?decision)"
+    rf"(?: {_PLATFORM})?|(?:did i (?:ask|tell)|have i (?:asked|told)) (chatgpt)) "
     rf"(?:about|regarding) (.+?)(?: {_PLATFORM})?",
+    flags=re.I,
+)
+_OWNER_CHOICE = re.compile(
+    r"what (?:did i (?:last )?(?:decide|agree|confirm|choose)|have i (?:decided|agreed|confirmed|chosen))"
+    rf"(?: {_PLATFORM})? (?:on|for) (.+?)(?: {_PLATFORM})?",
+    flags=re.I,
+)
+_SECOND_QUESTION = re.compile(
+    r"(?:[,;] |(?:^| )(?:and|but|or) )(?:what|who|when|where|why|how|did|does|has|have) ",
     flags=re.I,
 )
 
 
 def owner_question(query):
     """Return a topic and optional source platform for explicit self recall."""
-    if len(query) > 4000 or "\n" in query:
+    if len(query) > 4000 or "\n" in query or "\r" in query:
         return None
     normalized = " ".join(query.split()).rstrip("?.!").strip()
-    if "?" in normalized:
+    if "?" in normalized or _SECOND_QUESTION.search(normalized):
         return None
     match = _OWNER_TOPIC.fullmatch(normalized)
-    if not match:
-        return None
-    before, direct, topic, after = match.groups()
-    before = before or direct
+    if match:
+        before, direct, topic, after = match.groups()
+        before = before or direct
+    else:
+        # "Decide on X" uses "on" for the topic. Do not mistake a platform
+        # alone ("on Instagram") for a search term or guess a missing topic.
+        choice = _OWNER_CHOICE.fullmatch(normalized)
+        if not choice or re.fullmatch(_PLATFORM, "on " + choice[2], re.I):
+            return None
+        before, topic, after = choice.groups()
     if before and after:
         return None
     return topic, (before or after or "").lower()

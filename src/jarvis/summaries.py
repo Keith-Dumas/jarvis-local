@@ -6,13 +6,15 @@ import uuid
 
 from .database import utc_now
 from .evidence import current_record
+from .memory_discovery import evidence_model
 from .projects import ProjectService
 from .streaming import Cancelled, MessageAccumulator
 
 
 class SummaryService:
-    def __init__(self, db, retriever, provider, settings):
+    def __init__(self, db, retriever, provider, settings, *, draft_stream=None):
         self.db, self.retriever, self.provider, self.settings = db, retriever, provider, settings
+        self.draft_stream = draft_stream
 
     def generate(self, scope, cancel, summary_id=None):
         if summary_id:
@@ -87,7 +89,9 @@ class SummaryService:
             snapshots.append(item)
         if not snapshots:
             raise ValueError("Context budget is too small for source attribution")
-        model = "qwen3.5:4b" if "qwen3.5:4b" in self.provider.models() else self.settings.chat_model
+        if cancel.is_set():
+            raise Cancelled("Summary cancelled")
+        model = evidence_model(self.db, self.settings, self.provider)
         messages = [
             {
                 "role": "system",
@@ -100,7 +104,8 @@ class SummaryService:
         ]
         acc = MessageAccumulator()
         complete = False
-        for chunk in self.provider.chat_stream(model, messages, cancel=cancel):
+        draft = self.draft_stream or self.provider.chat_stream
+        for chunk in draft(model, messages, cancel=cancel):
             acc.add(chunk.get("message", {}))
             complete = chunk.get("done") is True
         if not complete:

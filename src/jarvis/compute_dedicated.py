@@ -17,14 +17,14 @@ def binding(item, stamp, token):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
-def target(root, name):
+def target(root, name, *, releasing=False):
     """A role is scoped to the original registration, even while Compute is paused."""
     try:
         if not nodes.valid_name(name):
             return None
         folder = root / "dedicated"
         nodes.private(folder, True)
-        path = folder / f"{name}.json"
+        path = folder / (f"{name}.releasing" if releasing else f"{name}.json")
         rev = nodes.private(path)
         doc = json.loads(path.read_bytes())
         item, stamp, token = nodes._load(root, name)
@@ -43,17 +43,34 @@ def target(root, name):
     return None
 
 
-def reserved(home, endpoint):
+def reservation_id(home, endpoint):
+    """Match private hosts even when their AI and Compute names differ."""
     root = Path(home) / "compute-hub"
+    folder = root / "dedicated"
     try:
-        folder = root / "dedicated"
         nodes.private(folder, True)
-        return any(
-            host and host.split("@")[-1] == endpoint.split("@")[-1]
-            for host in (target(root, file.stem) for file in folder.glob("*.json"))
-        )
+        # A CLI removal can lose its reply after the PC has already
+        # changed. Keep the AI exclusion until the worker acknowledges it.
+        for path in folder.glob("*.releasing"):
+            host = target(root, path.stem, releasing=True)
+            if host and host.split("@")[-1] == endpoint.split("@")[-1]:
+                return path.stem
+        for path in folder.glob("*.json"):
+            host = target(root, path.stem)
+            if host and host.split("@")[-1] == endpoint.split("@")[-1]:
+                if host == endpoint and nodes.role_held(root, path.stem):
+                    from .compute_roles import using_ai
+
+                    if using_ai(root, path.stem, endpoint):
+                        continue
+                return path.stem
     except (OSError, ValueError):
-        return False
+        pass
+    return None
+
+
+def reserved(home, endpoint):
+    return reservation_id(home, endpoint) is not None
 
 
 def allowed(root, name, threads, profile="randomx"):

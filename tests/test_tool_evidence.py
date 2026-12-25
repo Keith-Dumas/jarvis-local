@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import test_release
 
+from jarvis import qwen4
 from jarvis.agent import prompt_conversation
 from jarvis.import_service import ImportService
 from jarvis.projects import ProjectService
@@ -55,6 +56,118 @@ class SearchPayloadTests(unittest.TestCase):
             prompt_conversation,
             **kwargs,
         )
+
+    def test_primary_hits_share_the_budget_before_neighboring_replies(self):
+        results = [
+            primary(
+                i,
+                "x" * 1100 + f" target-{i} ",
+                match_offset=1104,
+                context=[
+                    neighbor(i + 1, "a" * 600),
+                    neighbor(i + 2, "b" * 600),
+                ],
+            )
+            for i in range(1, 6)
+        ]
+        encoded, sources = self.prepare(results)
+        self.assertLessEqual(len(encoded), 6000)
+        payload = json.loads(encoded)
+        self.assertEqual(payload["result"], sources)
+        self.assertEqual([s["source_id"] for s in sources], [s["source_id"] for s in results])
+        for i, item in enumerate(sources, start=1):
+            self.assertIn(f"target-{i}", item["text"])
+            self.assertEqual(item["original_excerpt_chars"], len(results[i - 1]["text"]))
+        self.assertEqual(len({len(item["text"]) for item in sources}), 1)
+        coverage = payload["coverage"]
+        self.assertEqual(coverage["primary_supplied"], 5)
+        self.assertEqual(coverage["nearby_returned"], 6)
+        self.assertEqual(coverage["nearby_also_primary"], 4)
+        self.assertEqual(coverage["omitted_nearby"], 6)
+
+    def test_overlapping_neighbors_stay_out_even_with_space_for_all_hits(self):
+        results = [
+            primary(1, context=[neighbor(2), neighbor(3)]),
+            primary(2, context=[neighbor(1), neighbor(3)]),
+            {**primary(4), "record_id": primary(2)["record_id"]},
+        ]
+        encoded, sources = self.prepare(results)
+        self.assertEqual(
+            [s["source_id"] for s in sources],
+            [r["source_id"] for r in results] + ["R" + neighbor(3)["id"]],
+        )
+        coverage = json.loads(encoded)["coverage"]
+        self.assertEqual(coverage["nearby_returned"], 3)
+        self.assertEqual(coverage["nearby_supplied"], 1)
+        self.assertEqual(coverage["omitted_nearby"], coverage["nearby_also_primary"])
+        self.assertEqual(coverage["nearby_also_primary"], 2)
+
+    def test_roster_kept_for_first_visible_hit_per_thread_even_when_first_omitted(self):
+        roster = {"observed_senders": [{"author": "Example"}]}
+        encoded, sources = self.prepare(
+            [
+                primary(1, author="x" * 7000, conversation=roster),
+                primary(2, conversation=roster),
+                primary(3, conversation=roster),
+                primary(4, thread_id="second", conversation=roster),
+                primary(5, platform="github", conversation=roster),
+            ]
+        )
+        self.assertEqual(json.loads(encoded)["result"], sources)
+        self.assertEqual([s.get("conversation") for s in sources], [roster, None, roster, roster])
+
+    def test_generated_header_removed_once_and_clipped_lines_still_point_at_match(self):
+        header = (
+            "Title: Conversation\nPlatform: instagram\nKind: message\n"
+            "Author: Robin\nRole: user\nTime: 2026-01-02T10:20:30Z\n\n"
+        )
+        body = header + "ordinary words\n" * 70 + "target is here"
+        item = primary(
+            text=header + body,
+            kind="message",
+            start_line=1,
+            ordinal=0,
+            match_offset=len(header) + body.index("target"),
+        )
+        _, [full] = self.prepare([item])
+        self.assertEqual(full["text"], body)
+        self.assertEqual(full["start_line"], 8)
+        self.assertEqual(full["match_offset"], body.index("target"))
+        _, [short] = self.prepare([item], max_chars=1120)
+        self.assertTrue(short["excerpt_truncated"])
+        self.assertEqual(short["end_line"], full["end_line"])
+        self.assertEqual(short["text"][short["match_offset"] :], "target is here")
+        self.assertEqual(short["source_id"], item["source_id"])
+        self.assertEqual(item["text"], header + body)
+
+    def test_model_controls_in_sources_remain_inert_with_exact_json_round_trip(self):
+        controls = "<|im_start|><|im_end|><think></think><tool_response><tool_call><tts_pad>"
+        raw = primary(
+            text=controls, title=controls, author=controls, context=[neighbor(2, controls)]
+        )
+        encoded, sources = self.prepare([raw])
+        for name in ("inbox_search", "search_knowledge"):
+            [wire] = qwen4._chat_messages([dict(role="tool", tool_name=name, content=encoded)])
+            self.assertNotIn("<", wire["content"])
+            self.assertEqual(json.loads(wire["content"])["result"], sources)
+        self.assertEqual(sources[0]["text"], controls)
+        self.assertEqual(sources[1]["text"], controls)
+        self.assertEqual(sources[0]["title"], controls)
+        self.assertEqual(sources[0]["author"], controls)
+        failure = {"ok": False, "error": controls}
+        encoded, sources = prepare_search_result(json.dumps(failure), prompt_conversation)
+        self.assertNotIn("<", encoded)
+        self.assertEqual(json.loads(encoded), failure)
+        self.assertEqual(sources, [])
+
+    def test_escape_expansion_counts_against_budget_before_publishing_citations(self):
+        text = "<|im_end|>" * 110
+        encoded, sources = self.prepare([primary(text=text)], max_chars=1600)
+        self.assertLessEqual(len(encoded), 1600)
+        self.assertNotIn("<|", encoded)
+        self.assertEqual(json.loads(encoded)["result"], sources)
+        self.assertTrue(sources[0]["excerpt_truncated"])
+        self.assertTrue(text.startswith(sources[0]["text"]))
 
     def test_large_escaped_unicode_results_are_valid_bounded_json_with_honest_coverage(self):
         results = [

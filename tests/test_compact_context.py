@@ -101,3 +101,45 @@ class CompactContextTests(test_release.Fixture):
         cid = self.turn([(SEARCH, "preserve me")], final=False)
         self.db.add_message(cid, "assistant", "Unrelated reply")
         self.assertEqual(self.history(cid), self.db.context_history(cid, 20, 200000))
+
+    def test_completed_build_keeps_receipt_without_stale_code(self):
+        cid = self.agent.new_conversation()
+        tid = self.db.start_turn(cid, {"task": "workspace"}, [])
+        self.db.add_message(cid, "user", "Make demo.py", turn_id=tid)
+        calls = [
+            {
+                "function": {
+                    "name": "write_file",
+                    "arguments": {"path": "demo.py", "content": "# old" * 8000},
+                }
+            }
+        ]
+        self.db.add_message(cid, "assistant", "", {"tool_calls": calls}, tid)
+        self.db.add_message(cid, "tool", '{"ok":true}', {"tool_name": "write_file"}, tid)
+        receipt = "Saved demo.py. Syntax check failed."
+        self.db.add_message(
+            cid,
+            "assistant",
+            receipt,
+            {"build_checks": [{"path": "demo.py", "success": False}]},
+            tid,
+        )
+        self.db.finish_turn(tid, "complete")
+        original = self.db.transcript(cid)
+        groups = []
+        compact = self.db.context_history(
+            cid, 20, 300, compact=compact_search_history, compact_builds=True, group_sizes=groups
+        )
+        self.assertEqual([item["content"] for item in compact], ["Make demo.py", receipt])
+        self.assertEqual(groups, [(2, len(json.dumps(compact)))])
+        self.assertEqual(self.history(cid, budget=300), [])
+        self.assertEqual(self.db.transcript(cid), original)
+
+    def test_mixed_search_and_workspace_action_keep_both(self):
+        cid = self.turn([("inbox_search", "abc"), ("write_file", "saved")])
+        self.assertEqual(
+            self.db.context_history(
+                cid, 20, 5000, compact=compact_search_history, compact_builds=True
+            ),
+            self.db.context_history(cid, 20, 5000),
+        )

@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_instagram_matches import ComparisonTests
+from verify_projects_ui import open_workspace
 
 from jarvis.web import LocalServer, WebApp
 
@@ -34,7 +35,7 @@ def main():
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.on("request", lambda request: requests.append(request.url))
                     page.goto(server.origin + "/#token=" + app.token)
-                    page.locator('#workspace-nav [data-view="memory"]').click()
+                    open_workspace(page, "memory")
                     page.locator("#memory-tab-accounts").click()
                     pane = page.locator("#instagram-comparison")
                     row = page.locator("#import-authors .card").filter(has_text=candidate)

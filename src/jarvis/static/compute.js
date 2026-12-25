@@ -68,13 +68,131 @@ const computeView=(()=>{
     part.append(node('h5',name),readings);
     return part;
   }
+
+  // A model can take tens of seconds to load. Lock only this PC and keep
+  // the emergency stop and unrelated workers available throughout the switch.
+  const switching=new Map(), switchErrors=new Map();
+  const pausedForAI=d=>!!d.role_error||!!d.switch_role&&d.switch_role.mode!=='compute';
+  const roleBusy=d=>switching.has(d.id)||d.switch_role?.busy===true;
+  async function switchRole(section,d,role){
+    if(!visible()||writing||!section.isConnected||roleBusy(d)||d.busy)return;
+    const request={device:d.id,role,revision:d.switch_role.revision,confirmed:true};
+    const before=revision;
+    switching.set(d.id,role);
+    switchErrors.delete(d.id);
+    render(current);
+    controls();
+    let next;
+    try{
+      const data=await api('compute/role',request);
+      if(!Array.isArray(data?.devices)||typeof data.stopped!=='boolean')throw new Error('Missing device status.');
+      next=data;
+    }catch(error){
+      switchErrors.set(d.id,error.message||'No reply from the worker.');
+    }finally{
+      switching.delete(d.id);
+      // Never replay a failed switch. Read the current state after an error
+      // or concurrent update rather than undoing a newer Stop or Reset.
+      if(visible()&&!writing){
+        if(next&&before===revision&&!reading){
+          revision++;
+          render(next);
+          controls();
+        }else refreshAll();
+      }
+    }
+  }
+  function roleControls(card,d){
+    const role=d.switch_role, previous=card.querySelector('.compute-role');
+    if(!d.id||!d.role_error&&(d.state==='expired'||!role&&!d.dedicated)){
+      previous?.remove();
+      return;
+    }
+    const pending=switching.get(d.id), failure=switchErrors.get(d.id);
+    const label=d.label||d.id;
+    // Refreshes preserve focus and the exact confirmation being reviewed.
+    // A different grant, agent, model or busy state invalidates that review.
+    const key=JSON.stringify([label,role?.mode,role?.ready,role?.agent,role?.model,
+      role?.revision,role?.expires,role?.busy,d.busy,pending,failure,d.role_error]);
+    if(previous?.roleKey===key){
+      const detail=previous.querySelector('.compute-role-detail');
+      if(detail&&detail.textContent!==(role?.detail||''))detail.textContent=role?.detail||'';
+      return;
+    }
+    const section=node('div',undefined,'compute-role');
+    section.roleKey=key;
+    if(previous)previous.replaceWith(section);else card.append(section);
+    if(failure){
+      const error=node('p',failure+' Check the current mode before trying again.','compute-role-error');
+      error.setAttribute('role','alert');
+      section.append(error);
+    }
+    if(d.role_error){
+      const error=node('p',d.role_error,'compute-role-error');
+      error.setAttribute('role','alert');
+      section.append(error,node('p','See “Switch a dedicated PC” in COMPUTE.md.','muted'));
+      return;
+    }
+    if(!role||!['compute','pending','ai'].includes(role.mode)||!/^[a-f0-9]{64}$/.test(role.revision)){
+      section.append(node('p','Pausing keeps this PC reserved. To enable switching, see “Switch a dedicated PC” in COMPUTE.md.','muted'));
+      return;
+    }
+    section.append(node('strong',role.agent+' · '+role.model));
+    const expiry=stamp(role.expires,true);
+    if(expiry)section.append(node('p','Role switching expires '+expiry+'.','muted'));
+    const detail=node('p',role.detail||'','muted compute-role-detail');
+    section.append(detail);
+    if(pending||role.busy||d.busy){
+      const message=pending==='ai'?'Starting and verifying the AI model. This can take about 45 seconds…':
+        pending==='compute'?'Stopping the AI worker and restoring Compute…':'This PC is busy. Wait until it is idle to switch.';
+      const notice=node('p',message);
+      notice.setAttribute('role','status');
+      section.append(notice);
+      return;
+    }
+    const actions=node('div',undefined,'compute-actions');
+    section.append(actions);
+    function add(text,fn,style='quiet'){
+      const button=node('button',text,style);
+      button.type='button';
+      button.onclick=fn;
+      actions.append(button);
+      return button;
+    }
+    function review(target,trigger){
+      const ai=target==='ai';
+      const effect=ai?'Pause Compute and start the AI service for '+role.model+'. JARVIS will verify the worker before enabling it.':
+        'Stop the AI service and reserve this PC for Compute.';
+      const prompt=node('p','Only '+label+' will change. '+effect+' No mining starts.');
+      const reviewActions=node('div',undefined,'compute-actions');
+      actions.hidden=true;
+      const confirm=add(ai?'Confirm AI':'Confirm Compute',()=>switchRole(section,d,target),'primary');
+      const cancel=add('Cancel',()=>{
+        prompt.remove();
+        reviewActions.remove();
+        actions.hidden=false;
+        trigger.focus();
+      });
+      reviewActions.append(cancel,confirm);
+      section.append(prompt,reviewActions);
+      cancel.focus();
+    }
+    if(role.mode==='compute'){
+      add('Switch to AI',event=>review('ai',event.currentTarget),'primary');
+    }else{
+      if(role.mode==='ai'&&role.ready)add('Open Agents',()=>selectWorkspace('agents'),'primary');
+      add('Retry AI',event=>review('ai',event.currentTarget));
+      add(role.mode==='pending'?'Return to Compute':'Switch to Compute',event=>review('compute',event.currentTarget));
+    }
+  }
   function device(card,d){
     const body=node('div',undefined,'compute-readings');
     const head=node('div',undefined,'compute-row');
     const identity=node('div',undefined,'compute-name');
     const host=d.kind==='host';
     const label=node('div');
-    const role=host?'Host':d.dedicated===true?'Worker · Mining only':'Worker';
+    const role=host?'Host':d.role_error?'Worker · Role locked':d.switch_role?.mode==='ai'?'Worker · AI mode':
+      d.switch_role?.mode==='pending'?'Worker · Switch pending':d.switch_role?.mode==='compute'?'Worker · Compute mode':d.dedicated===true?'Worker · Mining only':'Worker';
     label.append(node('small',role),node('h4',d.label||d.id||'Computer'));
     identity.append(uiIcon(host?'logo':'computers',22),label);
     const observed=stamp(d.observed_at);
@@ -85,7 +203,11 @@ const computeView=(()=>{
     head.append(identity,node('span',status,'compute-state'+(online?' online':'')));
     body.append(head);
     const t=d.telemetry;
-    if(!online||!t){
+    if(pausedForAI(d)&&d.state!=='expired'){
+      body.append(node('p',d.role_error?'Compute controls are unavailable until setup is repaired.':
+        d.switch_role.mode==='pending'?'Both roles are paused until this PC confirms the change.':
+        'Compute is paused while this PC is assigned to AI.','muted'));
+    }else if(!online||!t){
       body.append(node('p',stale&&d.state==='online'?'Readings are out of date. Check the connection.':
         reasons[d.state]||reasons.unavailable,'muted'));
     }else{
@@ -116,15 +238,16 @@ const computeView=(()=>{
       if(!card.querySelector('.compute-permit'))card.append(node('p','This device monitors the hub. Tests run on worker PCs.','muted compute-permit'));
       return;
     }
-    const footer=card.lastChild!==body?card.lastChild:node('div',undefined,'compute-row compute-permit');
+    roleControls(card,d);
+    const footer=card.querySelector('.compute-permit')||node('div',undefined,'compute-row compute-permit');
     const metadata=node('div'), expires=stamp(d.expires,true);
     const names=profiles(d).map(key=>jobs[key].name);
-    if(online)metadata.append(node('strong',names.join(' · ')||'Monitoring only'));
+    if(online&&!pausedForAI(d))metadata.append(node('strong',names.join(' · ')||'Monitoring only'));
     if(expires)metadata.append(node('small',(d.state==='expired'?'Expired ':'Key expires ')+expires,'muted'));
     if(!footer.firstChild)footer.append(metadata);
     else footer.firstChild.replaceWith(metadata);
     if(!footer.parentElement)card.append(footer);
-    if(d.state==='expired'||!d.id){
+    if(d.state==='expired'||!d.id||pausedForAI(d)||roleBusy(d)){
       footer.querySelector('button')?.remove();
       return;
     }
@@ -136,7 +259,21 @@ const computeView=(()=>{
     button.onclick=()=>update(action,{device:d.id});
     if(!button.parentElement)footer.append(button);
   }
-  let offeredSetup=false;
+  let offeredSetup=false, focusTarget=null;
+  function focusDevice(id){
+    if(!visible()||!id)return;
+    focusTarget=id;
+    if(!reading&&!writing&&current)focusCard();
+  }
+  function focusCard(){
+    if(!focusTarget||!visible())return;
+    const card=Array.from(devices.children).find(c=>c.dataset.key==='pc:'+focusTarget);
+    focusTarget=null;
+    const target=card||devices;
+    target.tabIndex=-1;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:'center'});
+  }
   function showDevices(rows){
     const saved=new Map(Array.from(devices.children,card=>[card.dataset.key,card]));
     rows.forEach((d,index)=>{
@@ -420,14 +557,20 @@ const computeView=(()=>{
     $('compute-log-warning').hidden=data.log_error!==true;
     showDevices(rows);
     showBenchmark(data.benchmark,rows);
+    window.frameCompute?.(data);
     window.computeEarnings?.render(data);
-    window.computePool?.render(data);
+    // A previously offered job must not survive the beginning of a role change.
+    const unavailable=new Set(rows.filter(d=>pausedForAI(d)||roleBusy(d)).map(d=>d.id));
+    const available=row=>unavailable.size&&Array.isArray(row?.eligible)
+      ? {...row,eligible:row.eligible.filter(item=>!unavailable.has(item?.id))}:row;
+    window.computePool?.render({...data,pool:available(data.pool)});
     window.computeSpare?.render(data);
     window.computeGpu?.render(data);
-    showTrial(data,rows);
+    showTrial({...data,trial:available(data.trial)},rows);
     showEvents(data.events,rows);
     current=data;
     warning.hidden=true;
+    focusCard();
   }
   async function update(action,extra){
     if(!visible()||writing||(!action&&reading))return;
@@ -504,10 +647,15 @@ const computeView=(()=>{
     revision++;reading=false;
     if(visible())void update();
   };
-  window.computeView={refresh:refreshAll};
+  window.computeView={refresh:refreshAll,focusDevice};
   return {refresh:refreshAll,activate(enabled){
     active=enabled;
     clearTimeout(timer);
-    if(active)void update();else {window.computePool?.clear();window.computeSpare?.clear();window.computeGpu?.clear();}
+    if(active)void update();else {
+      focusTarget=null;
+      // Leaving the page cancels local confirmation, never an in-flight request.
+      for(const section of devices.querySelectorAll('.compute-role'))section.remove();
+      window.computePool?.clear();window.computeSpare?.clear();window.computeGpu?.clear();
+    }
   }};
 })();

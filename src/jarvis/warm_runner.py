@@ -11,7 +11,23 @@ from .runtime import memory_snapshot
 
 # End the lease early under memory pressure or on a competing model request.
 IDLE_SECONDS = 30 * 60
+# Larger KV caches are useful for a quick follow-up in the same chat. Keep
+# them only on 48 GB-class hosts with ample headroom. Linux MemAvailable
+# includes reclaimable file pages, so leave more headroom than normal.
 MAX_WARM_WINDOW = 131072
+LARGE_IDLE_SECONDS = 180
+LARGE_MIN_TOTAL_GIB = 44
+LARGE_MIN_AVAILABLE_GIB = 16
+
+
+def _room_for_idle(window):
+    memory = memory_snapshot()
+    available = memory.get("available_gib") or 0
+    if window <= MAX_WARM_WINDOW:
+        return available >= 10
+    return (
+        memory.get("total_gib") or 0
+    ) >= LARGE_MIN_TOTAL_GIB and available >= LARGE_MIN_AVAILABLE_GIB
 
 
 def _sidecar(database, create=False):
@@ -84,23 +100,36 @@ class WarmSlot:
     def snapshot(self):
         with self.lock:
             if self.turn:
-                return {
+                info = {
                     "name": self.turn.model,
                     "context_tokens": self.turn.window,
                     "idle_seconds_left": max(0, int(self.until - time.monotonic())),
                 }
+                if self.turn.window > MAX_WARM_WINDOW:
+                    info["same_chat_only"] = True
+                return info
+
+    def _duration(self, turn):
+        if turn.window > MAX_WARM_WINDOW:
+            return min(self.seconds, LARGE_IDLE_SECONDS)
+        return self.seconds
+
+    def _live(self):
+        return (
+            self.turn is not None
+            and self.turn.process.poll() is None
+            and not self.turn.cancel.is_set()
+            and self.until > time.monotonic()
+        )
 
     def _matches(self, model, budget, adapter):
         turn = self.turn
         return (
-            turn is not None
+            self._live()
             and turn.model == model
             and getattr(turn.adapter, "id", None) == getattr(adapter, "id", None)
             and turn.context == budget["context_tokens"]
             and turn.response_tokens == budget["response_tokens"]
-            and turn.process.poll() is None
-            and not turn.cancel.is_set()
-            and self.until > time.monotonic()
         )
 
     def renew(self, model, budget, *, adapter=None):
@@ -108,13 +137,41 @@ class WarmSlot:
         with self.lock:
             if not self._matches(model, budget, adapter):
                 return False
-            self.until = time.monotonic() + self.seconds
+            if self.turn.window > MAX_WARM_WINDOW and not _room_for_idle(self.turn.window):
+                self._release()
+                return False
+            self.until = time.monotonic() + self._duration(self.turn)
             return True
+
+    def take_for_draft(self, model, budget, cancel):
+        """Only reuse compatible base weights. Never attach a personal adapter."""
+        with self.lock:
+            if not self._live():
+                self._release()
+                return None
+            if not self._matches(model, budget, None):
+                raise ValueError("Another model or adapter is loaded. Unload it before retrying.")
+            if self.turn.window > MAX_WARM_WINDOW:
+                # Release the private chat and start a compact draft instead.
+                self._release()
+                return None
+            turn = self.take(None, model, budget, cancel)
+            if turn is None:
+                raise ValueError("Could not clear the previous chat. Retry the draft.")
+            return turn
 
     def take(self, conversation, model, budget, cancel, *, adapter=None):
         with self.lock:
             turn = self.turn
             if not self._matches(model, budget, adapter):
+                self._release()
+                return None
+            if turn.window > MAX_WARM_WINDOW and (
+                type(conversation) is not int
+                or self.conversation != conversation
+                or not _room_for_idle(turn.window)
+            ):
+                # Starting fresh restores the normal fast path for short chats.
                 self._release()
                 return None
             # An explicit preload has no prompt. Switching chats on a used
@@ -135,24 +192,40 @@ class WarmSlot:
 
     def park(self, conversation, turn):
         if (
-            turn.window > MAX_WARM_WINDOW
-            or turn.cancel.is_set()
+            turn.cancel.is_set()
             or not turn.process
             or turn.process.poll() is not None
             or getattr(turn, "cpu", True)
             or self.seconds <= 0
+            or (
+                turn.window > MAX_WARM_WINDOW
+                and (
+                    type(conversation) is not int
+                    or conversation <= 0
+                    or not _room_for_idle(turn.window)
+                )
+            )
         ):
             return False
         with self.lock:
             if self.closed or self.turn:
                 return False
             lease = None
+            previous = turn.cancel
             try:
                 lease = _sidecar(self.database, create=True)
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 stamp = os.fstat(lease.fileno()).st_mtime_ns
+                # The runner watches turn.cancel even while idle. A late Stop
+                # for the finished reply must not kill this lease. take()
+                # binds the next request's own cancellation event.
+                turn.cancel = threading.Event()
+                if previous.is_set():
+                    turn.cancel = previous
+                    lease.close()
+                    return False
                 self.stop = threading.Event()
-                self.until = time.monotonic() + self.seconds
+                self.until = time.monotonic() + self._duration(turn)
                 self.conversation = conversation
                 self.lease = lease
                 turn.parked = True
@@ -163,6 +236,7 @@ class WarmSlot:
                 ).start()
             except (OSError, ValueError, RuntimeError):
                 self.turn = None
+                turn.cancel = previous
                 turn.parked = False
                 if lease:
                     lease.close()
@@ -185,7 +259,7 @@ class WarmSlot:
                     ):
                         break
                     if now >= next_check:
-                        if (memory_snapshot()["available_gib"] or 0) < 10:
+                        if not _room_for_idle(self.turn.window):
                             break
                         next_check = now + 2
                 except OSError:

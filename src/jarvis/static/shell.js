@@ -1,7 +1,7 @@
 'use strict';
 // Navigation owns visibility only. Workflow DOM, drafts and approval state stay
 // with their original controllers; no private content is copied or stored here.
-const workspaceViews=['home','chat','agents','compute','library','projects','memory','learning','activity','settings'];
+const workspaceViews=['home','chat','agents','compute','library','projects','security','memory','learning','activity','settings'];
 let workspaceView='home';
 let workspaceReady=false;
 let sourcesVisible=false;
@@ -31,10 +31,40 @@ for(const view of workspaceViews){
   button.className='workspace-link';button.type='button';button.dataset.view=view;
   button.removeAttribute('role');button.removeAttribute('aria-selected');
   button.onclick=()=>selectWorkspace(view);
-  workspaceButtons.set(view,button);workspaceNav.append(button);
+  workspaceButtons.set(view,button);
+}
+// Keep everyday destinations in view. All other routes remain searchable,
+// and an active route expands its group when opened from Home or history.
+const workspaceMore=node('button',undefined,'nav-expander');
+workspaceMore.id='workspace-more';
+workspaceMore.type='button';
+workspaceMore.setAttribute('aria-controls','workspace-secondary');
+workspaceMore.setAttribute('aria-expanded','false');
+workspaceMore.append(uiIcon('more',19),node('span','More tools'),uiIcon('next',15));
+const secondaryNav=node('div');
+secondaryNav.id='workspace-secondary';
+secondaryNav.hidden=true;
+function showMoreTools(open){
+  secondaryNav.hidden=!open;
+  workspaceMore.setAttribute('aria-expanded',String(open));
+}
+workspaceMore.onclick=()=>showMoreTools(secondaryNav.hidden);
+workspaceNav.append(...['home','chat','agents','library','settings'].map(view=>workspaceButtons.get(view)),
+  workspaceMore,secondaryNav);
+for(const [id,title,views] of [
+  ['data','Projects and data',['projects','memory','learning']],
+  ['system','System',['compute','security','activity']]
+]){
+  const group=node('div',undefined,'nav-group nav-'+id);
+  group.setAttribute('role','group');
+  group.setAttribute('aria-label',title);
+  group.append(node('div',title,'section-label'));
+  for(const view of views)group.append(workspaceButtons.get(view));
+  secondaryNav.append(group);
 }
 // A shortcut selects the actual destination. It can never submit a form.
-const directLinks=node('nav',undefined,'direct-links');
+const directLinks=node('div',undefined,'direct-links');
+directLinks.setAttribute('role','group');
 directLinks.id='direct-links';
 directLinks.setAttribute('aria-label','Quick access');
 const directHeading=node('div','QUICK ACCESS','section-label');
@@ -56,7 +86,7 @@ for(const [title,icon,view,section,description] of [
   item.onclick=()=>selectWorkspaceSection(view,section);
   directLinks.append(item);
 }
-workspaceNav.after(directLinks);
+secondaryNav.append(directLinks);
 function showDestination(){
   for(const item of directLinks.querySelectorAll('button')){
     item.classList.toggle('current',item.dataset.workspace===workspaceView &&
@@ -77,6 +107,48 @@ homeDialog.addEventListener('close',()=>{if(workspaceView==='home')selectWorkspa
 function workspaceAction(label,fn){const button=node('button',label,'quiet');button.type='button';button.onclick=safely(fn);return button;}
 // Controllers retain their original nodes and drafts in dedicated subviews.
 const workspaceSections={};
+const sectionCategories={
+  library:[
+    ['browse','Browse',['search','notes']],
+    ['inbox','Inbox and files',['imports','organizer','images']],
+    ['people','People',['people','instagram']]
+  ],
+  settings:[
+    ['system','System',['runtime','recovery']],
+    ['ai','Models and tools',['models','tokens','tools']],
+    ['devices','Devices',['computers','phone']]
+  ]
+};
+function addSectionPicker(view,bar,group){
+  const categories=sectionCategories[view];
+  if(!categories)return;
+  const wrap=node('div',undefined,'section-navigation');
+  const picker=node('select');
+  picker.id=view+'-category';
+  picker.setAttribute('aria-label',view[0].toUpperCase()+view.slice(1)+' group');
+  picker.setAttribute('aria-controls',bar.id);
+  // Returning to a category restores its last section without resetting a
+  // draft. Explicit links, history and Quick find select their exact target.
+  const choices=new Map();
+  group.categories=new Map();
+  group.picker=picker;
+  for(const [value,label,members] of categories){
+    picker.add(new Option(label,value));
+    const item={value,last:members[0]};
+    choices.set(value,item);
+    for(const id of members){
+      group.categories.set(id,item);
+      group.buttons.get(id).dataset.category=value;
+    }
+  }
+  picker.onchange=()=>{
+    if(!selectWorkspaceSection(view,choices.get(picker.value).last,{focus:false})){
+      picker.value=group.categories.get(group.selected).value;
+    }
+  };
+  bar.before(wrap);
+  wrap.append(picker,bar);
+}
 function createWorkspaceSections(view,items){
   const bar=$(view+'-tools');bar.classList.add('workspace-subnav');bar.setAttribute('role','tablist');bar.setAttribute('aria-label',view[0].toUpperCase()+view.slice(1)+' sections');
   const group={selected:items[0][0],panels:new Map(),buttons:new Map()};workspaceSections[view]=group;
@@ -87,9 +159,24 @@ function createWorkspaceSections(view,items){
     button.onclick=()=>selectWorkspaceSection(view,id);
     button.onkeydown=event=>{const keys=Array.from(group.buttons.keys());let index=keys.indexOf(id);if(event.key==='ArrowRight')index=(index+1)%keys.length;else if(event.key==='ArrowLeft')index=(index+keys.length-1)%keys.length;else if(event.key==='Home')index=0;else if(event.key==='End')index=keys.length-1;else return;event.preventDefault();if(selectWorkspaceSection(view,keys[index],{focus:false}))group.buttons.get(keys[index]).focus();};
   }
+  addSectionPicker(view,bar,group);
   syncWorkspaceSections(view);return group.panels;
 }
-function syncWorkspaceSections(view){const group=workspaceSections[view];for(const [id,panel] of group.panels){panel.hidden=id!==group.selected;const button=group.buttons.get(id);button.setAttribute('aria-selected',String(id===group.selected));button.tabIndex=id===group.selected?0:-1;}}
+function syncWorkspaceSections(view){
+  const group=workspaceSections[view];
+  const category=group.categories?.get(group.selected);
+  if(category){
+    category.last=group.selected;
+    group.picker.value=category.value;
+  }
+  for(const [id,panel] of group.panels){
+    panel.hidden=id!==group.selected;
+    const button=group.buttons.get(id);
+    button.hidden=!!category&&group.categories.get(id)!==category;
+    button.setAttribute('aria-selected',String(id===group.selected));
+    button.tabIndex=id===group.selected?0:-1;
+  }
+}
 function refreshWorkspaceSection(view){
   const section=workspaceSections[view]?.selected;
   if(view==='library'){
@@ -133,7 +220,7 @@ function selectLibrarySection(id,options){return selectWorkspaceSection('library
 function selectMemorySection(id,options){return selectWorkspaceSection('memory',id,options);}
 function selectActivitySection(id,options){return selectWorkspaceSection('activity',id,options);}
 const librarySections=createWorkspaceSections('library',[['search','Search',openContinuity],['imports','Imports'],['organizer','Inbox organizer'],['people','People & timeline'],['instagram','Instagram people'],['images','Images / PDFs',$('open-ocr')],['notes','Notes']]);
-librarySections.get('search').append(node('h3','Search your shared evidence'),node('p','Find indexed excerpts with attribution, or browse current records below. Filters apply to the form they belong to.','muted'),searchKnowledge,activeKnowledgeFilters,knowledgeResults,$('record-browser'));
+librarySections.get('search').append(node('h3','Find a message or document'),node('p','Search the text in your files or browse the records below. Choose Inbox and files to add more.','muted'),searchKnowledge,activeKnowledgeFilters,knowledgeResults,$('record-browser'));
 $('record-browser').open=true;
 librarySections.get('imports').append($('imports'));
 librarySections.get('organizer').append(inboxOrganizer.panel);
@@ -245,9 +332,14 @@ function syncWorkspace(){
   sourceButton.setAttribute('aria-expanded',String(sourcesVisible));
   if(shown)renderTurnSources();
 }
-function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
+function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true,emergency=false}={}){
   if(!workspaceViews.includes(view))return false;
-  if(state.busy&&view!==workspaceView){notice('Finish or stop the current turn before changing views.');$('notice').scrollIntoView({block:'nearest'});return false;}
+  // An explicit emergency check may run beside a chat. All other destinations
+  // remain locked until that turn ends. Never cover a pending tool approval.
+  const check=emergency&&view==='security'&&workspaceView==='chat'&&!state.approval&&$('approval').hidden;
+  const returning=workspaceView==='security'&&view==='chat';
+  if(state.busy&&view!==workspaceView&&!check&&!returning){notice('Finish or stop the current turn before changing views.');$('notice').scrollIntoView({block:'nearest'});return false;}
+  if(secondaryNav.contains(workspaceButtons.get(view)))showMoreTools(true);
   const changed=workspaceView!==view;if(changed){$('workspace-view').scrollTop=0;$('workspace-notice').textContent='';continuityNotice.textContent='';}workspaceView=view;syncWorkspace();setWorkspaceMenu(false);
   if(workspaceReady&&historyEntry&&(changed||!history.state?.jarvisView))history.pushState({jarvisView:view,section:workspaceSections[view]?.selected},'','/');
   if(!workspaceReady){if(focus)$('view-label').focus({preventScroll:true});return true;}
@@ -264,6 +356,7 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true}={}){
       conversations().catch(error=>notice(error.message));
   }
   if(refresh&&workspaceSections[view])Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
+  if(view==='security'||changed)window.jarvisDefense?.activate(view==='security');
   if(refresh&&view==='agents')void refreshAgents();
   if(view==='compute'||changed){
     if(typeof computeView!=='undefined')computeView.activate(view==='compute');
@@ -280,9 +373,34 @@ function workspaceBusyChanged(busy){
   $('help-button').hidden=busy;
   if(busy&&$('getting-started').open)$('getting-started').close();
   $('active-turn').hidden=!busy;
-  $('active-turn').textContent=state.approval?'Approval needed · return to chat':'Return to active chat';
+  $('active-turn').setAttribute('aria-label',state.approval?'Approval needed · return to chat':'Return to active chat');
+  $('active-turn').replaceChildren(node('span',state.approval?'Approval needed · return to ':'Return to active '),document.createTextNode('chat'));
 }
 $('active-turn').onclick=()=>{selectWorkspace('chat',{focus:false});(state.approval?$('deny'):$('stop')).focus();};
+const emergencyCheck=workspaceAction('',()=>{
+  if(state.approval||!$('approval').hidden){
+    notice('A tool is waiting for permission. Deny the request or stop the chat before starting the emergency check.');
+    $('deny').focus();
+    return;
+  }
+  if(!selectWorkspace('security',{emergency:true}))return;
+  $('workspace-view').scrollTop=0;
+  if(!window.jarvisDefense)return notice('Security could not load. Refresh this window and try again.');
+  return window.jarvisDefense.start();
+});
+emergencyCheck.id='security-emergency';
+emergencyCheck.title='Start an emergency security check on this computer';
+emergencyCheck.setAttribute('aria-label','Emergency check');
+emergencyCheck.setAttribute('aria-controls','security-view');
+emergencyCheck.append(uiIcon('emergency',18),node('span','Emergency'),node('span',' check'));
+$('theme-toggle').before(emergencyCheck);
+// If a new tool requests approval during a check, return safely to its controls.
+new MutationObserver(()=>{
+  if(workspaceView==='security'&&state.approval&&!$('approval').hidden){
+    selectWorkspace('chat',{focus:false,historyEntry:false});
+    $('deny').focus();
+  }
+}).observe($('approval'),{attributes:true,attributeFilter:['hidden']});
 window.addEventListener('popstate',()=>{
   const view=history.state?.jarvisView;
   const section=history.state?.section;
@@ -343,6 +461,7 @@ function installQuickFind(){
   dialog.append(field,options,status);
   document.body.append(dialog);
   const aliases={
+    modelchat:'ask talk chat with compare all three 3 multiple models at once together one shared large big single model pcs computers answers responses replies simultaneous',
     home:'start dashboard guide first setup', search:'find files chats archive lookup sources',
     projects:'work decision next steps', approved:'save a fact edit delete forget remember profile',
     jobs:'index progress pause resume background work',tools:'permissions functions access allow',
@@ -353,9 +472,17 @@ function installQuickFind(){
     recovery:'backups restore',learning:'training adapters examples feedback',
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
+    security:"emergency check hacked hacking i think i'm i’m im being been attack compromised suspicious alert intrusion protect defense defence defend network app incident response security",
     compute:'hub monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
+    builds:'find my saved builds apps programs software source code compile python rust godot workspace files recheck run syntax open folder',
+    notebook:'restore saved tasks task history saved answers draft notebook bookmarks',
+    aiapps:'create ai app local model qwen integrate text tools form app builder',
+    builder:'new build here create app script write file coding local qwen',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
+    promptstudio:'prompt studio reimagine rewrite image photo video remix animation frame studio anime flux klein anima wan',
+    customize:'customise change look and feel of jarvis accent colors colours spacing font text size density layout interface theme light dark mode',
+    quality:'html website checks accessibility page quality',
     guide:'guide tips troubleshoot',modelsetup:'connect external AI models gguf setup download ollama import llama providers codex chatgpt claude API',
   };
   const all=[];
@@ -365,6 +492,29 @@ function installQuickFind(){
     if(view==='home'){
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
     }
+    if(view==='chat'){
+      all.push({view:'chat',id:'modelchat',title:'Chat with models',group:'Chat',run:hsafe(launchModelChat)});
+    }
+    if(view==='agents'){
+      // Jump to a review surface or an empty editor. Never grant or run an action.
+      for(const [id,label,target] of [['builds','My builds','agent-my-builds'],['notebook','Saved tasks','agent-saved-tasks'],['builder','Build here','agent-prompt'],['aiapps','Build AI app','agent-build-app']]){
+        all.push({view,id,title:label,group:'Agents',run:()=>{
+          if(!selectWorkspace('agents',{focus:false}))return;
+          const control=$(target);
+          if(!control||control.disabled){notice('Finish the current task first.');return;}
+          control.focus();
+          if(id!=='builder')control.click();
+        }});
+      }
+    }
+    if(view==='agents')all.push({view:'spark',id:'promptstudio',title:'Prompt Studio',group:'Images and video',run:()=>$('prompt-studio-open')?.click()});
+    if(view==='settings')all.push({view:'spark',id:'customize',title:'Appearance',group:'Customize JARVIS',
+      run:()=>$('customize-sidebar')?.click()});
+    if(view==='security')for(const [key,label] of [['network','Network and router safeguards'],['devices','Devices and paired PCs'],['alerts','Alerts and SSH sign-ins'],['drills','Security drills · compare local AI decisions']]){
+      all.push({view,id:'protection-'+key,title:label,group:title,run:()=>{if(selectWorkspace('security'))$('sec-'+key).click();}});
+    }
+    if(view==='security')all.push({view,id:'quality',title:'Website checks',group:title,
+      run:()=>{if(selectWorkspace('security'))$('sec-site')?.click();}});
     if(view==='settings')all.push({view:'pages',id:'modelsetup',title:'Set up external AI models',group:'Help',run:()=>openModelGuide()});
     for(const [id,tab] of workspaceSections[view]?.buttons||[]){
       all.push({view,id,title:tab.textContent,group:title,run:()=>selectWorkspaceSection(view,id)});
@@ -386,13 +536,27 @@ function installQuickFind(){
     dialog.close();
     item.run();
   }
+  // Only offer a near match for the name of an existing page. A suggestion
+  // never sends a message, approves an action or searches private records.
+  function closeSpelling(word,title){
+    if(word.length<5||word.length>32||Math.abs(word.length-title.length)>1)return false;
+    if(word.length>title.length)[word,title]=[title,word];
+    let i=0;
+    while(i<word.length&&word[i]===title[i])i++;
+    if(word.length!==title.length)return word.slice(i)===title.slice(i+1);
+    if(word.slice(i+1)===title.slice(i+1))return true;
+    return word[i]===title[i+1]&&word[i+1]===title[i]&&word.slice(i+2)===title.slice(i+2);
+  }
   function filter(){
-    const query=input.value.trim().toLowerCase();
+    const query=input.value.trim().toLowerCase().replace(/[?!.,]+$/,'');
     const words=query.split(/\s+/).filter(word=>!['how','do','i','a','my','the','to','can','where','is'].includes(word));
     matches=all.filter(item=>{
       const label=[item.title,item.group,aliases[item.id||item.view]].join(' ').toLowerCase();
       return words.every(word=>label.includes(word));
     });
+    if(!matches.length&&words.length===1){
+      matches=all.filter(item=>closeSpelling(words[0],item.title.toLowerCase()));
+    }
     // Exact destination names win. An unambiguous first-run intent such as
     // Inbox opens Imports, while “sort files” still leads to the organizer.
     if(query){
@@ -504,7 +668,7 @@ function installGettingStarted(){
   }
 
   const example='What do you remember about me? Show the sources for each fact.';
-  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen loads on send. Use Load to prepare it early or Unload to release memory. It can stay ready for up to 30 idle minutes.');
+  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen loads on send. Use Load to prepare it early or Unload to release memory. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
   const sample=node('span','“'+example+'”','guide-example');
   chat.append(sample);
   const start=workspaceAction('',()=>{
@@ -518,9 +682,11 @@ function installGettingStarted(){
     prompt.focus();
   });
   start.className='primary';
-  const first=topic('chat','Start a chat',chat,start);
+  const compare=workspaceAction('Chat with models',()=>{dialog.close();return launchModelChat();});
+  chat.append(node('span','To compare answers, choose Chat with models. Send your message to one model or ask three at once. Shared model uses three PCs for one answer. Export a temporary chat before closing it.','guide-example'));
+  const first=topic('chat','Start a chat',chat,start,compare);
   topic('settings','Choose a model and token limits',
-    'Set your default in Models. In Tokens, choose Qwen 4 or the shared default. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
+    'In Settings, choose Models and tools. Open Models to change the default. In Tokens, choose Qwen 4 or the shared default. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
     link('Model settings','settings','models'),link('Adjust tokens','settings','tokens'));
   const connect=node('div',undefined,'model-guide');
   const routes=[
@@ -587,12 +753,16 @@ function installGettingStarted(){
     'Ask for an action in Chat. When an approval appears, check the tool, file path and arguments. Select Allow this action only if they match your request. Otherwise select Deny. Activity shows the outcome.',
     link('Available tools','settings','tools'),link('View tool audit','activity','audit'));
   topic('memory','Save memories and train a model',
-    'Confirm your sender names in Accounts. Review suggested facts before keeping them across chats. The Review queue offers optional local Qwen checks on new messages. Try Check my writing style under Learning → Writing samples before training. Importing files alone does not train a model.',
+    'Open More tools → Memory → Accounts to confirm your sender names. Review suggested facts before keeping them across chats. The Review queue offers optional local Qwen checks on new messages. Try Check my writing style under Learning → Writing samples before training. Importing files alone does not train a model.',
     link('Check accounts','memory','accounts'),link('Review facts','memory','review'),link('Open Learning','learning'));
   const agentsLink=workspaceAction('Choose a device',()=>{dialog.close();$('open-agents').click();});
   topic('agents','Use agents for coding or a second opinion',
     'Choose Laptop leads for local coordination. Choose Use subscription for Codex with ChatGPT sign-in, or copy a task and drafts to Claude or another app. OpenAI API is billed separately. Review the task and devices before sending. Save team remembers your selection in this browser.',
     agentsLink,link('Manage computers','settings','computers'));
+  topic('pages','Build and check files',
+    'Type your own request in Agents. Run task asks for an answer. Build AI app creates a reusable text tool with your own model. Try the app, review its file and save it. Reopen from My builds → Open app. For general software, Build here opens a local Qwen preview. Approve each edit or command separately. Open My builds to read a file, check Python syntax or compile standalone Rust. Save task keeps a private copy of your request and an optional answer. Restoring a task never starts it.',
+    workspaceAction('My builds',()=>{dialog.close();$('open-agents').click();$('agent-my-builds').click();}),
+    workspaceAction('Saved tasks',()=>{dialog.close();$('open-agents').click();$('agent-saved-tasks').click();}));
   topic('projects','Continue a project',
     'Open a project to check its linked files, decisions and next steps. Start a project chat to keep your question scoped to that work.',
     link('Open projects','projects'));
@@ -602,8 +772,14 @@ function installGettingStarted(){
   topic('search','Read scans and check conversations',
     'In Images / PDFs, preview selected pages and correct recognition errors before publishing text. People & timeline groups named senders across conversations. Confirm your own identity separately in Memory → Accounts. Use Notes to revisit summaries.',
     link('Images / PDFs','library','images'),link('People & timeline','library','people'),link('Instagram people','library','instagram'),link('Notes','library','notes'));
+  topic('security','Get help with unexpected activity',
+    'Emergency check shows immediate steps and asks local Qwen about counts from this PC. Security → Alerts groups SSH activity by source and saves evidence. Start monitoring to keep local alerts. Network shows router checks. Devices lets you check enrolled PCs and compare router lists. Only you can pause remote AI tasks or switch off managed networking. Website checks reads a saved HTML file offline.',
+    link('Open Security','security'));
+  topic('settings','Customize JARVIS',
+    'In Settings, use Customize JARVIS to choose colors, text size and spacing. Ask Qwen to suggest a look or set it manually. Preview changes, then Apply or Undo in this browser.',
+    link('Open settings','settings'));
   topic('compute','Test a spare computer',
-    'Compute runs separate jobs on PCs you enroll. Follow Add a worker PC, then try an offline compression test. Stop Compute blocks new jobs on all devices. Mining needs its own setup and manual approval.',
+    'Open Document checks to check a text or JSONL file on the laptop or a trusted PC. Stop Compute blocks remote checks, benchmarks and mining. Laptop document checks remain available.',
     link('Open Compute','compute'));
   topic('activity','Check jobs, ratings and saved changes',
     'Inspect queued work in Activity. Open Tool audit to check completed and blocked requests. Rate a finished reply in Chat. A rating does not approve a training example. Check Memory history before correcting a saved fact.',

@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -31,13 +32,6 @@ class Provider:
     def chat_stream(self, model, messages, tools=None, cancel=None):
         self.calls.append(messages)
         yield {"message": {"content": "Synthetic response."}, "done": True}
-
-
-def workspace(page, name):
-    button = page.locator(f'#workspace-nav [data-view="{name}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def section(page, name):
@@ -156,7 +150,7 @@ def main():
                 page.on("pageerror", lambda error: report["javascript_errors"].append(str(error)))
                 page.goto(server.origin + "/#token=" + app.token)
                 page.locator("#shell").wait_for(state="visible")
-                workspace(page, "projects")
+                open_workspace(page, "projects")
                 select_project(page, cedar)
                 expect(page.locator("#project-detail h2")).to_contain_text("Cedar <img")
                 expect(page.locator("#project-section-overview")).to_contain_text(
@@ -177,8 +171,8 @@ def main():
                 page.locator("#project-edit-description").fill("Unsaved settings draft")
                 section(page, "items")
                 page.locator("#project-item-note").fill("Independent unsaved next step")
-                workspace(page, "home")
-                workspace(page, "projects")
+                open_workspace(page, "home")
+                open_workspace(page, "projects")
                 expect(page.locator("#project-item-note")).to_have_value(
                     "Independent unsaved next step"
                 )

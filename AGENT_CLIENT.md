@@ -1,5 +1,7 @@
 # Ask JARVIS from Codex
 
+[Build AI apps or connect a standalone program](AI_APPS.md) with the one-shot `jarvis-ask` client. It reads a task on standard input and returns a JSON answer.
+
 Use this client on the computer running JARVIS for a second opinion on a
 code snippet or test case. Follow the [setup guide](GETTING_STARTED.md)
 and open **JARVIS Local** first. The client uses Python's standard library
@@ -54,13 +56,20 @@ task. Check that a model's claims are supported before acting on them.
 
 ## Choose a time limit
 
-`run --deadline` gives JARVIS **10–1800 seconds** for the whole job, including
+`run --deadline` gives JARVIS **10–14,400 seconds** for the whole job, including
 review and synthesis. The default is **900 seconds**. The example above allows
 120 seconds of work. The JSON API accepts the same integer as `deadline_s`.
 Running jobs report `remaining_s`. At the limit JARVIS requests cancellation
 and reports `cancelled` with stage `Time limit reached`. A remote model may
 still be finishing. Check its state before resubmitting. A longer deadline
 does not extend a device's own limits or authorization.
+
+For a long review, submit with `run --deadline 14400` and poll with
+`wait JOB_ID --timeout 14520`. The extra two minutes allow for cleanup.
+The deadline covers all stages together. Each SSH generation still has
+its own watchdog (up to 30 minutes per call), and sessions can expire.
+**Build here** starts a separate local chat with its own generation and
+approval limits. Extra time never grants permission or adds extra rounds.
 
 `wait --timeout` controls only how long this client polls. For example, the
 300-second wait above lets the client see a shorter task finish or clean up.
@@ -89,8 +98,8 @@ worker if its registration or authorization changes after dispatch begins.
 
 ## Choose who sees the task
 
-The [subscription](SUBSCRIPTIONS.md) and
-[OpenAI API](SUBSCRIPTIONS.md) leads are restricted
+The [subscription](SUBSCRIPTIONS.md#codex-with-chatgpt-sign-in) and
+[OpenAI API](SUBSCRIPTIONS.md#optional-paid-openai-api) leads are restricted
 to the authenticated web interface. Agent-client credentials cannot enable
 either, reuse sessions, inspect their tasks or trigger paid calls. The modes
 below keep the existing local dispatch rules even when a key is connected.
@@ -118,35 +127,64 @@ For lead, parallel and review tasks, repeat `--agent ID` to select up to four di
 peers. A phone must first be explicitly authorized in **Home → Connect iPhone**.
 A working phone chat or USB cable alone does not enroll the phone.
 
-In **lead** mode you choose the workers. The laptop gives each worker a
-focus from a fixed list supported by that device. The laptop has no way
-to enroll another device through a prompt. Invalid role selections use
-a deterministic capability match. Each worker receives the same submitted
-task and a short, fixed instruction. No other worker's reply is sent.
-The laptop evaluates the suggestions as untrusted text. If all workers
-fail after dispatch, the laptop answers directly and reports the fallback.
-An offline device at submission is rejected. No submission is replayed.
+Choose a style with `--mode lead --lead-style auto`, `fast`, `thorough` or `recheck`.
+The `recheck` style (Double-check) requires a selected PC and at least 120 seconds.
+It explicitly permits one additional call per eligible PC with that PC's own complete
+answer and original assignment. The phone answers once. A failed initial call is
+never retried. Progress lists active IDs under `rechecking`. A completed worker row
+can report `recheck` as `confirmed`, `revised`, `skipped` or `failed`. Time and optional
+usage fields for the extra pass start with `recheck_`. The original answer is used
+when the extra check is skipped or fails. `lead_checks` reports how many answers
+the laptop could use and whether an explicitly checked format passed.
+The separate `/api/agents/build` endpoint is browser-only. This client cannot
+start builds, approve writes or request command execution.
+The JSON field `lead_style` is optional and valid only in lead mode. Omitting
+it preserves the original plan → worker → review sequence for older clients.
+The app defaults to **Auto**. A result can include `assignment_source: "local_rules"`
+and `laptop_check` with `running`, `ready` (waiting for peers), `skipped` or
+`used`. Optional `laptop_check_reason`, `laptop_check_s`,
+`laptop_check_generated_tokens` and `laptop_check_token_limit` explain
+the draft stage. Worker prompts never include the independent draft.
+See [review styles](#choose-a-review-style).
 
-Read `assignments` and `assignment_source` for the actual roles. In the results,
-`local` with `planning: true` means a short role assignment, `synthesis` is the
-laptop's final answer, and each other row identifies a selected worker.
-The client cannot enable workspace actions. Browser jobs that explicitly
-allow workspace proposals retain a separate 1,024-token SSH limit. A partial
-draft can never become a tool request or a final answer.
+For an explicit structured answer, `lead_checks` may include
+`matched_laptop` and `disagreed` (counts of usable peers), then
+`final_matches_laptop` (boolean) and `final_matches_workers` (count).
+`agreement: true` means Auto used the laptop’s completed value after every
+selected worker independently matched it. The synthesis row in that case
+measures the local comparison and has no generation rate. Auto keeps the usual worker
+deadline so a slow peer cannot borrow time from the final review.
 
-Only `run` reads standard input. Send 1–12,000 characters including newlines.
-Keep phone tasks short, especially in review mode where the draft adds context.
-Nothing is automatically taken from your chat, inbox or working directory.
-Use a pipe or heredoc with only the material you intend to share. Keep credentials
-and private records out of prompts. A hosted coding client can see any command
-output returned to it, including model answers.
+### Choose a review style
 
-A reusable request for Codex is
+| Style | What the laptop does |
+| --- | --- |
+| Auto | Uses local role rules for one worker or an explicit structured answer. Otherwise Qwen plans multiple roles. |
+| Fast | Chooses roles locally and goes directly from worker results to the final answer. |
+| Thorough | Uses Qwen to choose roles even for one worker, then checks the returned suggestions. |
+| Double-check | Adds one self-review of each eligible PC’s complete answer before laptop review. |
 
-> Check JARVIS agent status with scripts/jarvis_agents.py. Ask only the worker to
-> review the pasted example for edge cases. Submit the snippet via standard input.
-> Wait for the result, check it independently and report any failures. Keep file
-> edits, commands and tool approvals outside this delegated task.
+### Compare local modes
+
+Preview the seven synthetic cases without contacting any device.
+
+```sh
+.venv/bin/python scripts/benchmark_agent_comparison.py
+```
+
+To run a short comparison, replace `worker1` with a registered PC ID.
+Add a second `--agent` only if the other PC should also receive the prompts.
+
+```sh
+.venv/bin/python scripts/benchmark_agent_comparison.py --run --agent worker1 --case reserve --case queue --deadline 220
+```
+
+Use `--run --mode solo` without an agent to test only the laptop. The script
+reports JSON lines, with worker grades in selection order. `degraded` means
+at least one worker did not supply a usable reply. `lost_correct_worker`
+marks a correct suggestion followed by a failing final answer. These
+fixtures never request workspace actions. They sample specific behaviors
+and cannot measure general intelligence.
 
 ## Results and recovery
 
@@ -171,7 +209,7 @@ The two byte counts measure JSON payloads and exclude SSH framing.
 `wait` uses a bounded, authenticated wait. The server wakes the client when the task
 finishes, or returns a snapshot after one second. A single waiting connection per
 scope can sleep. Other readers get an immediate snapshot. The default polling
-timeout is 900 seconds. Choose 1–3600 seconds with `--timeout`. Each HTTP
+timeout is 900 seconds. Choose 1–14,520 seconds with `--timeout`. Each HTTP
 call times out after 15 seconds or the remaining wait budget, whichever is
 shorter. No submission is retried.
 
@@ -186,6 +224,47 @@ JARVIS tracks one current task across the interface and command line. All users 
 the same scoped key share one latest client job. The next accepted client job
 replaces that result. A service restart clears in-memory jobs. Browser and
 command-line job IDs are separate.
+
+## Move a registered PC to Wi-Fi
+
+Keep the existing registration, keys and role. Check the new private IPv4
+address on the same PC with `ip -br -4 addr`. Reserve that address for its
+wireless adapter on your router if possible. A DHCP lease can change.
+
+1. Finish current jobs. From the laptop, verify the new address against the
+   PC's original SSH key. In this example the old address is `192.168.10.4`
+   and the new one is `192.168.10.21`. Use your own registered account and
+   addresses. Stop if verification fails.
+
+   ```sh
+   ssh -F /dev/null -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
+       -o HostKeyAlias=192.168.10.4 pilot@192.168.10.21 hostname
+   ```
+
+2. In the laptop's JARVIS data directory (normally `~/.local/share/jarvis`),
+   create or edit `ssh-routes.json` as your login user with permissions
+   `0600`. Keep existing entries. Each key is the original account and IP,
+   and each value is the new private IP. This example shows one entry.
+
+   ```json
+   {"pilot@192.168.10.4": "192.168.10.21"}
+   ```
+
+3. Open **Agents** and check the PC. If a paired AI worker stopped during
+   a reboot, use **Compute → PC → Retry AI → Confirm AI**. Recheck the PC
+   with the cable disconnected. A route alone never starts a job or a model.
+
+The next SSH connection uses the new address and checks the original host
+key. The same rule applies to Compute, document checks and Compute setup
+commands. Use up to 32 account entries. If the same PC uses separate AI
+and document accounts, add each original account explicitly with the same
+old and new IP pair. Both keep their own registered keys and permissions.
+Conflicting destinations, chains, public addresses and unlisted accounts
+on either end of a route are rejected.
+An invalid file can block all worker connections until you correct it.
+To undo a move, remove that entry once the old address is reachable.
+Do not register the wireless address as a second worker. Keep this file
+local and out of source control.
 
 ## Loopback API and permissions
 
@@ -248,8 +327,8 @@ Choose a draft starter or type a task. Check the selected devices and
 workspace permission before pressing **Ctrl+Enter** or **Run task**.
 Selecting a starter only fills in the draft.
 
-Under **Time limit → Stop waiting after**, choose 1, 2, 5, 15 or 30 minutes
-before submission. The 15-minute default and cancellation behavior also
+Under **Time limit → Stop waiting after**, choose 1, 2, 5, 15 or 30 minutes,
+or 1, 2 or 4 hours before submission. The 15-minute default and cancellation behavior also
 apply in Auto mode.
 
 For a second opinion, explicitly choose **Parallel answers** or **Review a draft**.

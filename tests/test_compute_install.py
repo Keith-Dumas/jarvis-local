@@ -50,11 +50,12 @@ class SetupTests(unittest.TestCase):
             randomx_binary=None,
         )
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(
-            patch.object(
-                cli, "remote", side_effect=lambda target, config: enroll.apply(self.home, config)
-            )
-        )
+
+        def remote(home, target, config):
+            self.assertEqual((home, target), (self.reg.root.parent, self.args.target))
+            enroll.apply(self.home, config)
+
+        self.enterContext(patch.object(cli, "remote", side_effect=remote))
 
         def key(args, **kwargs):
             self.assertEqual(args[0], "/usr/bin/ssh-keygen")
@@ -67,6 +68,17 @@ class SetupTests(unittest.TestCase):
             patch.object(cli.nodes, "exchange", return_value=({"telemetry": {}}, 1, 2))
         )
         self.enterContext(patch.object(cli.compute_metrics, "normalize", return_value={}))
+
+    def test_reject_reserved_address_before_creating_keys_or_contacting_worker(self):
+        home = self.reg.root.parent
+        home.mkdir(mode=0o700)
+        (home / "ssh-routes.json").write_text(json.dumps({self.args.target: "192.168.0.9"}))
+        for target in (self.args.target, "me@192.168.0.9", "other@192.168.0.9"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                cli.add(self.reg, SimpleNamespace(**(vars(self.args) | dict(target=target))))
+        cli.subprocess.run.assert_not_called()
+        cli.remote.assert_not_called()
+        self.assertFalse(self.reg.root.exists())
 
     def test_enroll_pause_and_revoke_preserve_other_keys(self):
         cli.add(self.reg, self.args)

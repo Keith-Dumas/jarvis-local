@@ -63,13 +63,6 @@ class Provider:
         yield {"message": {"content": content}, "done": True}
 
 
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
-
-
 def new_chat(page):
     button = page.locator("#new-chat")
     if not button.is_visible():

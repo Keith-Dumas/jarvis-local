@@ -60,6 +60,18 @@ class AssetTests(test_release.Fixture):
             self.assertEqual((status, gzip.decompress(raw)), (200, b"other"))
             self.assertNotEqual(tag, result["ETag"])
 
+    def test_one_complete_launch_stays_hot_during_revalidation(self):
+        web._packed_asset.cache_clear()
+        self.addCleanup(web._packed_asset.cache_clear)
+        paths = ["/"] + ["/" + name for name in sorted(web._ASSETS)]
+        for _ in range(2):
+            for path in paths:
+                status, _, _ = self.request(path, headers={"Accept-Encoding": "gzip"})
+                self.assertEqual(status, 200)
+        info = web._packed_asset.cache_info()
+        self.assertEqual(info.misses, len(paths))
+        self.assertEqual(info.hits, len(paths))
+
     def test_root_and_private_data_never_revalidate(self):
         for path in ("/", "/api/tools", "/api/conversations", "/api/status"):
             status, _, headers = self.request(

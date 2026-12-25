@@ -75,11 +75,11 @@ def inspect(page, server, width, save):
     page.evaluate("selectWorkspaceSection('settings','tools')")
     tools = page.locator("#tool-catalog")
     cards = tools.locator(".tool-reference details:visible")
-    expect(cards).to_have_count(18)
+    expect(cards).to_have_count(30)
     tools.locator("select").select_option("project")
-    expect(cards).to_have_count(7)
+    expect(cards).to_have_count(12)
     tools.locator("select").select_option("ask")
-    expect(cards).to_have_count(7)
+    expect(cards).to_have_count(8)
     tools.locator("input").fill("inbox_move")
     expect(cards).to_have_count(1)
     cards.locator("summary").click()
@@ -118,6 +118,7 @@ def main():
                 agent.retriever,
                 inbox=InboxOrganizer(app.imports),
             )
+            agent.tools.bind_security(app.protection.tool_read)
             with LocalServer(("127.0.0.1", 0), app) as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
@@ -132,7 +133,7 @@ def main():
                     server.shutdown()
                     thread.join(2)
             assert not agent.ollama.received
-    print("Verified 7 model routes, a refreshed picker, 18 tools, policy filters and no writes.")
+    print("Verified 7 model routes, a refreshed picker, 30 tools, policy filters and no writes.")
 
 
 if __name__ == "__main__":

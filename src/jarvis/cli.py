@@ -10,14 +10,15 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, qwen4
 from .agent import JarvisAgent
 from .config import Settings
 from .database import Database
 from .ingestion import Ingester
+from .model_controls import read_policy, read_token_budget
 from .ollama import OllamaClient, OllamaError
 from .retrieval import Retriever
-from .routing import MODELS, available_memory_gib, installed_name
+from .routing import MODELS, QWEN_POLICIES, ModelRouter, available_memory_gib, installed_name
 from .sandbox import CommandSandbox
 from .streaming import StreamError
 from .warm_runner import release_idle
@@ -67,30 +68,67 @@ def command_init(settings: Settings, _args: argparse.Namespace) -> int:
 
 def command_doctor(settings: Settings, _args: argparse.Namespace) -> int:
     settings.initialize()
-    Database(settings.database)
+    database = Database(settings.database)
+    policy = read_policy(database)
+    pinned = QWEN_POLICIES.get(policy) if settings.auto_route else settings.chat_model
+    native = qwen4.canonical_model(pinned)
+    budget = read_token_budget(
+        database, settings.context_tokens, settings.response_tokens, native=bool(native)
+    )
     print(f"JARVIS {__version__}")
     print(f"Workspace: {settings.workspace} [ok]")
     print(f"Database:  {settings.database} [ok]")
     client = OllamaClient(settings.ollama_url, timeout=10)
     try:
         models = client.models()
-    except OllamaError as exc:
-        print(f"Ollama:    unavailable ({exc})")
-        return 1
-    print(f"Ollama:    {settings.ollama_url} [ok]")
-    missing = False
-    for model in dict.fromkeys([*MODELS, settings.chat_model, settings.embed_model]):
+    except OllamaError:
+        print("Ollama:    unavailable")
+        if not native:
+            return 1
+        # Native chat is independent of the Ollama service used by embeddings.
+        models = qwen4.installed_models()
+        print(f"Model: {settings.embed_model} [unknown, Ollama unavailable]")
+        offline = True
+    else:
+        print(f"Ollama:    {settings.ollama_url} [ok]")
+        offline = False
+
+    memory = available_memory_gib()
+    missing = offline
+    if pinned:
+        required = [native or pinned]
+    elif policy == "classic":
+        required = [*MODELS, settings.chat_model]
+    else:
+        # Adaptive and fixed tiers can use their base or a smaller installed model.
+        try:
+            route = ModelRouter().choose(
+                "", models, settings.chat_model, policy=policy, memory_gib=memory
+            )
+            required = [route.model]
+        except ValueError as exc:
+            print(f"Chat unavailable: {exc}")
+            required = []
+            missing = True
+    if not offline:
+        required.append(settings.embed_model)
+    for model in dict.fromkeys(required):
         installed = installed_name(model, models) is not None
         print(f"Model: {model} [{'ok' if installed else 'missing'}]")
         if not installed:
             missing = True
-            print(f"  Install with: ollama pull {model}")
+            if qwen4.canonical_model(model):
+                print("  Check the local Qwen 4 GGUF checkpoint and llama.cpp runner in Models.")
+            else:
+                print(f"  Install with: ollama pull {model}")
     available, detail = CommandSandbox(Workspace(settings.workspace)).doctor()
     print(
         f"Command sandbox: {'ok' if available else 'unavailable — commands disabled'} ({detail.strip()})"
     )
+    print(f"Available RAM: {memory:.1f} GiB")
     print(
-        f"Available RAM: {available_memory_gib():.1f} GiB; context: {settings.context_tokens} tokens"
+        f"Configured context: {budget['context_tokens']} tokens, "
+        f"maximum reply: {budget['response_tokens']} tokens"
     )
     print(f"Tool policy: {settings.tool_policy}; automatic routing: {settings.auto_route}")
     return 1 if missing else 0
@@ -188,7 +226,9 @@ def stream_notice(event):
     elif event["type"] == "waiting" and event.get("phase") == "model_readiness":
         print(f"[resources] {event['reason']}", flush=True)
     elif event["type"] == "route":
-        if event.get("response_mode") == "approved_memory":
+        if event.get("response_mode") == "tool_guide":
+            print(f"[tools] {event['reason']}")
+        elif event.get("response_mode") == "approved_memory":
             print(f"[memory] Approved memory — {event['reason']}")
         elif event.get("response_mode") == "reviewed_project":
             print(f"[project] Reviewed project state — {event['reason']}")
@@ -376,7 +416,7 @@ def command_guide(_settings: Settings, args: argparse.Namespace) -> int:
 
 
 def command_learn(settings, args):
-    from . import qwen4, qwen4_dataset
+    from . import qwen4_dataset
     from .personal_learning import PersonalLearning
     from .streaming import Cancelled
 
@@ -414,7 +454,6 @@ def command_learn(settings, args):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from . import qwen4
     from .training_models import DEFAULT_TRAINING_MODEL, TRAINING_MODELS
 
     parser = argparse.ArgumentParser(prog="jarvis", description="Local-first personal AI assistant")
@@ -424,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init", help="Create the data directories").set_defaults(
         handler=command_init
     )
-    subparsers.add_parser("doctor", help="Check Ollama and model availability").set_defaults(
+    subparsers.add_parser("doctor", help="Check configured models and token limits").set_defaults(
         handler=command_doctor
     )
     guide = subparsers.add_parser("guide", help="Suggest a JARVIS command or screen")

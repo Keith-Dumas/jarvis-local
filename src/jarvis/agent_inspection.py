@@ -13,13 +13,15 @@ def _seconds(value):
 
 
 def _job_lines(job):
+    from .agents import MAX_TASK_SECONDS
+
     if type(job) is not dict:
         return ["No task history available in this session."]
     status = job.get("status")
     if status not in ("running", "done", "cancelled", "error"):
         return ["Latest task state unavailable."]
     limit = job.get("deadline_s")
-    deadline = f"{limit} s" if type(limit) is int and 10 <= limit <= 1800 else "unknown"
+    deadline = f"{limit} s" if type(limit) is int and 10 <= limit <= MAX_TASK_SECONDS else "unknown"
     lines = [
         f"Latest task {status}. Overall deadline {deadline}. "
         f"Recorded elapsed time {_seconds(job.get('elapsed_s'))}."

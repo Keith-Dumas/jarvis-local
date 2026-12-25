@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import compute_dedicated, compute_gpu, compute_metrics, compute_nodes
+from . import compute_dedicated, compute_gpu, compute_metrics, compute_nodes, compute_roles
 from .compute_market import Market
 from .compute_pool import Pool
 from .compute_records import Records
@@ -42,6 +42,8 @@ def _probe(root, item, cancel):
 
 class Monitor:
     def __init__(self, app):
+        self.team = getattr(app, "team", None)
+        self.switching = None
         self.registry = compute_nodes.Registry(app.agent.settings)
         self.home = self.registry.root
         self.market = Market(self.home)
@@ -56,6 +58,7 @@ class Monitor:
         self.probe_lock = threading.Lock()
         self.closed = threading.Event()
         self.cache = {}
+        self.stop_generation = 0
         self.latched = False
 
     def close(self):
@@ -87,6 +90,7 @@ class Monitor:
             if self.closed.is_set():
                 raise ValueError("Compute is closing")
             if action == "stop":
+                self.stop_generation += 1
                 self.latched = True
                 self.spare.stop()
                 self.pool.stop()
@@ -266,6 +270,7 @@ class Monitor:
             pool = self.pool.snapshot(devices)
             rates = self.records.rates(self.trials._history())
             compute_dedicated.annotate(self.home, devices, trial, pool, rates)
+            compute_roles.annotate(self, devices)
             host = next((d["telemetry"] for d in devices if d["kind"] == "host"), None) or {}
             return dict(
                 pool=pool,
@@ -284,11 +289,25 @@ class Monitor:
 
 
 def route(handler, method, path):
-    if path not in ("/api/compute", "/api/compute/market", "/api/compute/pool"):
+    if path not in (
+        "/api/compute",
+        "/api/compute/market",
+        "/api/compute/pool",
+        "/api/compute/role",
+    ):
         return False
     if "?" in handler.path:
         raise ValueError("Compute does not take URL parameters")
     monitor = handler.server.app.compute
+    if path == "/api/compute/role":
+        if method != "POST" or getattr(handler, "agent_client", False):
+            raise PermissionError("Only the local operator can switch this PC.")
+        body = handler._body(maximum=320)
+        fields = {"device", "role", "revision", "confirmed"}
+        handler._keys(body, fields, fields)
+        compute_roles.switch(monitor, **body)
+        handler._json(monitor.snapshot(refresh=False))
+        return True
     if path == "/api/compute/pool":
         if method != "POST":
             raise ValueError("Use Compute to review a session first.")

@@ -60,3 +60,26 @@ compute-hub/
 xmrig
 wildrig-ng
 *wallet*.txt
+
+# Browser output, additional training artifacts and 3.1 demo images
+.coverage.*
+test-results/
+playwright-report/
+*.pth
+*.onnx
+*.7z
+*.heic
+*.mkv
+*.avi
+*.wav
+*.m4a
+*.pdf
+*.tsv
+/data/
+/backup*/
+/adapters/
+/workspace/
+/.jarvis/
+!docs/home-31.png
+!docs/parallel-31.png
+!docs/build-brief-31.png

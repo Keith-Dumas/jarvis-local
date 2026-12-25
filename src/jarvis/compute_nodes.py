@@ -65,6 +65,74 @@ def private(path, folder=False):
     return s.st_dev, s.st_ino, s.st_ctime_ns, s.st_size
 
 
+def _routes(home):
+    """Optional local transport overrides. Registrations and SSH trust stay on the old IP."""
+    path = Path(home) / "ssh-routes.json"
+    try:
+        before = private(path)
+    except FileNotFoundError:
+        return {}
+    with open(
+        path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    ) as f:
+        raw = f.read(8193)
+    if len(raw) > 8192 or private(path) != before:
+        raise ValueError("SSH routes changed while reading")
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("Duplicate SSH route")
+        return dict(pairs)
+
+    try:
+        routes = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid private SSH routes") from None
+    if type(routes) is not dict or len(routes) > 32:
+        raise ValueError("Invalid private SSH routes")
+    # One PC can have separate, explicitly registered AI and document accounts.
+    # Only an identical old → new pair may repeat. Neither end can be reused
+    # to redirect a different PC or to build a chain.
+    moves = {}
+    destinations = set()
+    for source, address in routes.items():
+        user, old = check_target(source).split("@")
+        if type(address) is not str:
+            raise ValueError("Use a private IPv4 address for the SSH route")
+        check_target(f"{user}@{address}")
+        if moves.get(old) == address:
+            continue
+        if (
+            old == address
+            or old in moves
+            or old in destinations
+            or address in moves
+            or address in destinations
+        ):
+            raise ValueError("Overlapping SSH routes")
+        moves[old] = address
+        destinations.add(address)
+    return routes
+
+
+def ssh_target(home, target):
+    """Route exactly one SSH connection. Never replay operations or accept a new host key."""
+    check_target(target)
+    routes = _routes(home)
+    old = target.split("@")[1]
+    if target in routes:
+        return [f"-oHostName={routes[target]}", f"-oHostKeyAlias={old}", target]
+    if old in routes.values() or any(key.split("@")[1] == old for key in routes):
+        raise ValueError("Use the original registered account for this routed PC")
+    return [target]
+
+
+def check_new_target(home, target):
+    if ssh_target(home, target) != [target]:
+        raise ValueError("PC already has a private SSH route. Use its existing registration.")
+    return target
+
+
 def _stamp(root, name):
     if not valid_name(name):
         raise ValueError("Invalid Compute name")
@@ -74,7 +142,34 @@ def _stamp(root, name):
     return private(base, True), private(base / "device.json"), private(base / "key")
 
 
+def role_held(root, name):
+    """An unconfirmed handover prevents scheduling even after a hub restart."""
+    if not valid_name(name):
+        raise ValueError("Invalid Compute name")
+    try:
+        (root / "roles" / (name + ".state")).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def _load(root, name):
+    return read_registration(
+        root,
+        name,
+        (
+            ["compression"],
+            ["compression", "randomx"],
+            ["compression", "gpu-copy"],
+            ["compression", "randomx", "gpu-copy"],
+        ),
+    )
+
+
+def read_registration(root, name, allowed_profiles):
+    """Share the private-file checks, never the profile or key grants."""
     stamp = _stamp(root, name)
     base = root / "devices" / name
     doc = json.loads((base / "device.json").read_bytes())
@@ -84,13 +179,7 @@ def _load(root, name):
         or doc["id"] != name
         or type(doc["expires"]) is not int
         or not 0 < doc["expires"] < 4102444800
-        or doc["profiles"]
-        not in (
-            ["compression"],
-            ["compression", "randomx"],
-            ["compression", "gpu-copy"],
-            ["compression", "randomx", "gpu-copy"],
-        )
+        or doc["profiles"] not in allowed_profiles
         or not isinstance(doc["label"], str)
         or not doc["label"].isprintable()
         or not 1 <= len(doc["label"]) <= 64
@@ -104,7 +193,7 @@ def _load(root, name):
         private(base / "paused")
         doc["enabled"] = False
     except FileNotFoundError:
-        doc["enabled"] = True
+        doc["enabled"] = not role_held(root, name)
     if _stamp(root, name) != stamp:
         raise ValueError("Registration changed")
     return doc, stamp, token
@@ -165,6 +254,8 @@ class Registry:
             item = self._read(name)
             if type(enabled) is not bool or enabled and item["expires"] <= time.time():
                 raise ValueError("Check Compute permission and expiry")
+            if role_held(self.root, name):
+                raise ValueError("Return the PC to Compute before changing its pause setting.")
             if enabled == item["enabled"]:
                 return
             path = self.root / "devices" / name / "paused"
@@ -179,10 +270,29 @@ class Registry:
 
 def exchange(root, item, request, cancel, timeout):
     """Use only the device's restricted key. Bound both the response size and elapsed time."""
-    if not item["enabled"] or item["expires"] <= time.time():
+    switch = request.get("type") == "role_switch"
+    if switch:
+        # Authenticated role control has its own grant. It can restore a paused
+        # worker, but cannot send a trial, telemetry or any arbitrary command.
+        if (
+            set(request) != {"type", "role", "token", "issued", "nonce"}
+            or request["role"] not in ("ai", "compute")
+            or type(request["issued"]) is not int
+            or not isinstance(request["nonce"], str)
+            or not re.fullmatch("[0-9a-f]{32}", request["nonce"])
+            or not isinstance(request["token"], str)
+            or not re.fullmatch("[0-9a-f]{64}", request["token"])
+            or not role_held(root, item["id"])
+            or _load(root, item["id"])[0] != item
+        ):
+            raise ValueError("Invalid role request")
+    if (not switch and not item["enabled"]) or item["expires"] <= time.time():
         raise ValueError("Device expired or paused")
     _stamp(root, item["id"])
-    if request != {"type": "telemetry"} and request.get("type") != "offline_trial":
+    if request != {"type": "telemetry"} and request.get("type") not in (
+        "offline_trial",
+        "role_switch",
+    ):
         raise ValueError("Unsupported Compute operation")
     if cancel.is_set():
         raise Cancelled("Compute stopped")
@@ -195,7 +305,7 @@ def exchange(root, item, request, cancel, timeout):
         "-oIdentityAgent=none",
         "-i",
         str(root / "devices" / item["id"] / "key"),
-        check_target(item["target"]),
+        *ssh_target(root.parent, item["target"]),
     ]
     end = time.monotonic() + timeout
     response = bytearray()

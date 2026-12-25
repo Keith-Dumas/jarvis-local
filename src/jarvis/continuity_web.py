@@ -35,7 +35,13 @@ def route(handler, method, path):
         handler._json(OwnerIdentityService(app.agent.database).snapshot())
     elif method == "POST":
         body = handler._body()
-        if action == "search":
+        if action == "inbox-lookup":
+            from .inbox_lookup import lookup, preview
+
+            handler._keys(body, {"query", "platform", "owner_only", "page"}, {"query"})
+            agent = app.agent
+            handler._json(preview(lookup(agent.database, agent.settings.inbox, **body)))
+        elif action == "search":
             handler._keys(body, {"query", "filters", "semantic"}, {"query"})
             if type(body.get("semantic", False)) is not bool:
                 raise ValueError("semantic must be boolean")

@@ -7,9 +7,11 @@ import os
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Event
 
@@ -17,9 +19,76 @@ from .streaming import Cancelled
 from .workspace import Workspace
 
 
+def _python_command(argv):
+    """Load build-check modules from the interpreter before exposing the project."""
+    python = "/usr/bin/python3"
+    if argv[1:3] == ["-m", "py_compile"]:
+        # A project-local py_compile.py (or a module it imports) must not run
+        # instead of the compiler or report success on a broken file.
+        return [python, "-I", "-S", *argv[1:]]
+    if len(argv) >= 3 and argv[1] == "-m" and argv[2] in {"unittest", "pytest"}:
+        # Isolated mode alone would break imports of tests and local modules.
+        # Pin the requested runner first, then restore normal project imports.
+        runner = (
+            "import importlib,os,runpy,sys; "
+            "name=sys.argv.pop(1); importlib.import_module(name); "
+            "sys.path.insert(0,os.getcwd()); "
+            "runpy.run_module(name,run_name='__main__',alter_sys=True)"
+        )
+        return [python, "-I", "-B", "-c", runner, *argv[2:]]
+    return [python, *argv[1:]]
+
+
 class CommandSandbox:
     def __init__(self, workspace: Workspace):
         self.workspace = workspace
+
+    @staticmethod
+    def validate_rust(argv: list[str]) -> None:
+        """The only Rust operation is compiling a workspace entry point."""
+        if len(argv) != 2 or argv[0] != "rustc" or not isinstance(argv[1], str):
+            raise ValueError("Use rustc with one relative .rs file and no flags")
+        path = Path(argv[1])
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or str(path).startswith(("-", "@"))
+            or path.suffix != ".rs"
+            or not argv[1].isprintable()
+        ):
+            raise ValueError("Use rustc with one relative .rs file and no flags")
+
+    @staticmethod
+    @contextmanager
+    def _rust_mount():
+        """Pin only the private compiler directory, never the login home or PATH."""
+        if not os.access("/usr/bin/gcc", os.X_OK):
+            raise PermissionError("Rust checks require a system gcc linker")
+        if os.access("/usr/bin/rustc", os.X_OK):
+            yield None  # Already available in the read-only /usr mount.
+            return
+        home = Workspace(Path.home())
+        with home.opened(".local/share/jarvis-rust", os.O_RDONLY | os.O_DIRECTORY) as fd:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError("The Rust compiler directory must be private")
+            root = Path(f"/proc/self/fd/{fd}")
+            for name in ("bin", "lib", "bin/rustc"):
+                item = (root / name).lstat()
+                expected = stat.S_ISREG if name == "bin/rustc" else stat.S_ISDIR
+                if not expected(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o022:
+                    raise PermissionError("Invalid private Rust compiler")
+            if not os.access(root / "bin/rustc", os.X_OK):
+                raise PermissionError("Rust compiler unavailable")
+            yield fd
+
+    @classmethod
+    def rust_available(cls) -> bool:
+        try:
+            with cls._rust_mount():
+                return True
+        except OSError:
+            return False
 
     @staticmethod
     def base() -> list[str]:
@@ -111,22 +180,57 @@ class CommandSandbox:
         cancel: Event | None = None,
         timeout: float = 30,
         output_limit: int = 20000,
+        *,
+        expected_files: dict[str, str] | None = None,
     ) -> dict:
         cancel = cancel or Event()
         relative = self.workspace.relative(cwd)
         with self.workspace.opened(relative, os.O_RDONLY | os.O_DIRECTORY):
             pass
         base = self.base()
-        with tempfile.TemporaryDirectory(prefix="jarvis-command-") as temporary:
+        with (
+            tempfile.TemporaryDirectory(prefix="jarvis-command-") as temporary,
+            ExitStack() as mounts,
+        ):
+            pass_fds = ()
+            if argv[0] == "rustc":
+                self.validate_rust(argv)
+                fd = mounts.enter_context(self._rust_mount())
+                if fd is None:
+                    command = ["/usr/bin/rustc"]
+                else:
+                    pass_fds = (fd,)
+                    base += [
+                        "--ro-bind-fd",
+                        str(fd),
+                        "/rust",
+                        "--setenv",
+                        "LD_LIBRARY_PATH",
+                        "/rust/lib",
+                    ]
+                    command = ["/rust/bin/rustc", "--sysroot", "/rust"]
+                # Keep the same memory and file caps as every other command.
+                base += ["--setenv", "MALLOC_ARENA_MAX", "1", "--setenv", "RAYON_NUM_THREADS", "1"]
+                command += [
+                    "--edition=2021",
+                    "--crate-name=jarvis_check",
+                    "--crate-type=bin",
+                    "-Ccodegen-units=1",
+                    "-Cstrip=symbols",
+                    "-Clinker=/usr/bin/gcc",
+                    "-o",
+                    "/tmp/checked",
+                    "./" + argv[1],
+                ]
+            elif argv[0] in {"python", "python3"}:
+                command = _python_command(argv)
+            else:
+                command = ["/usr/bin/" + argv[0], *argv[1:]]
             snapshot = Path(temporary) / "workspace"
             snapshot.mkdir()
-            self.workspace.snapshot(snapshot)
+            self.workspace.snapshot(snapshot, expected_files=expected_files)
             if cancel.is_set():
                 raise Cancelled("Command cancelled")
-            command = [
-                "/usr/bin/python3" if argv[0] == "python" else "/usr/bin/" + argv[0],
-                *argv[1:],
-            ]
             bootstrap = (
                 "import os,shutil,sys,json; "
                 "shutil.copytree('/input','/workspace',dirs_exist_ok=True); "
@@ -144,6 +248,7 @@ class CommandSandbox:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                pass_fds=pass_fds,
                 start_new_session=True,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
             )
@@ -188,6 +293,11 @@ class CommandSandbox:
             if cancel.is_set():
                 raise Cancelled("Command cancelled")
             return {
+                **(
+                    {"operation": "Rust compile check only, program never run"}
+                    if argv[0] == "rustc"
+                    else {}
+                ),
                 "returncode": process.returncode,
                 "output": output.decode(errors="replace"),
                 "stopped": reason,

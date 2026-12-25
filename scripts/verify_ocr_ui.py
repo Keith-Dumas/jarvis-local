@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -22,13 +23,6 @@ from jarvis.web import LocalServer, WebApp
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_ocr import FIXTURES  # noqa: E402
 from verify_projects_ui import Provider  # noqa: E402
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def new_chat(page):
@@ -92,7 +86,7 @@ def main():
                     == 403
                 )
                 open_workspace(page, "library")
-                page.locator("#open-ocr").click()
+                open_section(page, "library", "images")
                 expect(page.locator("#ocr-status")).to_contain_text("Local OCR ready")
                 page.locator("#ocr-query").fill("scan.pdf")
                 page.get_by_role("button", name="Find files", exact=True).click()
@@ -174,7 +168,7 @@ def main():
                 page.reload()
                 page.locator("#shell").wait_for(state="visible")
                 open_workspace(page, "library")
-                page.locator("#open-ocr").click()
+                open_section(page, "library", "images")
                 page.locator("#ocr-review-filter").select_option("indexed")
                 expect(page.locator("#ocr-pages")).to_contain_text("page 1")
                 browser.close()

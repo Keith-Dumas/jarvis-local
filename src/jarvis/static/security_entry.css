@@ -1,0 +1,44 @@
+/* The emergency action stays in the application bar at every screen size. */
+#security-emergency {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:44px;
+  padding:6px 11px;
+  border-radius:9px;
+  font-size:13px;
+  font-weight:600;
+  white-space:pre;
+  color:var(--error);
+  background:color-mix(in srgb,var(--error) 8%,var(--panel));
+  border-color:color-mix(in srgb,var(--error) 38%,var(--panel));
+}
+#security-emergency:hover { background:color-mix(in srgb,var(--error) 16%,var(--panel)); }
+#security-emergency svg { margin-right:7px; }
+#security-emergency.guard-unread::after { margin-left:5px; }
+#active-turn:not([hidden]) ~ #quick-find { display:none; }
+@media (min-width:761px) and (max-width:960px) {
+  #quick-find span,#quick-find kbd,#help-button span:last-child { display:none; }
+  #quick-find,#help-button { min-width:38px; padding:0; justify-content:center; }
+}
+@media (max-width:760px) {
+  #security-emergency { min-height:44px; }
+}
+@media (max-width:520px) {
+  #active-turn span { display:none; }
+  #active-turn { text-transform:capitalize; }
+}
+@media (max-width:460px) {
+  .app-chrome,.app-chrome .chrome-actions { gap:4px; }
+  #security-emergency { padding:5px 8px; }
+  #security-emergency svg { margin-right:4px; }
+  #security-emergency span:last-child { display:none; }
+}
+@media (max-width:380px) {
+  .app-chrome { padding-inline:6px; }
+  .app-chrome .chrome-actions { gap:2px; }
+}
+@media (max-width:355px) {
+  #security-emergency { padding:5px 6px; }
+  #security-emergency svg { display:none; }
+}

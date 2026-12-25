@@ -14,6 +14,12 @@ from jarvis.web import LocalServer
 
 
 class InspectionTests(unittest.TestCase):
+    def test_report_recognizes_long_task_but_rejects_invalid_deadline(self):
+        job = dict(status="running", deadline_s=14400)
+        self.assertIn("14400 s", agent_inspection._job_lines(job)[0])
+        job["deadline_s"] += 1
+        self.assertIn("unknown", agent_inspection._job_lines(job)[0])
+
     def setUp(self):
         self.secret = "fixture-marker/credentials/do-not-share"
         fail = Mock(side_effect=AssertionError("unexpected I/O or mutation"))

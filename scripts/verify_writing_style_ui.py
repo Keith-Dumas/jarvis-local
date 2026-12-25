@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from verify_instagram_learning_ui import OWNER, add_thread
+from verify_projects_ui import open_workspace
 
 from jarvis import model_controls, qwen4_lengths, qwen4_trial
 from jarvis.agent import JarvisAgent
@@ -38,7 +39,7 @@ def exercise(page, server, app):
 
     page.route("**/*", local_only)
     page.goto(server.origin + "/#token=" + app.token)
-    page.get_by_role("button", name="Learning", exact=True).click()
+    open_workspace(page, "learning")
     ui = page.locator("#learning-view")
     ui.get_by_role("button", name="Check my writing style").click()
     profile = ui.locator(".writing-summary")

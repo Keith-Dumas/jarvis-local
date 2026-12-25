@@ -5,14 +5,17 @@ import json
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
-def action_digest(name, arguments):
+def action_digest(name, arguments, *, write_review=None, version=None):
+    # Existing two-argument digests are also used for remote create-only requests.
+    action = [name, arguments]
+    if write_review is not None:
+        action.append([write_review, version])
     return hashlib.sha256(
-        json.dumps(
-            [name, arguments], sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        ).encode()
+        json.dumps(action, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     ).hexdigest()
 
 
@@ -25,14 +28,31 @@ class PendingApproval:
     decision: bool = False
 
 
+@dataclass(frozen=True)
+class BoundApproval:
+    """An individual browser job. Other callbacks keep their two-argument interface."""
+
+    broker: "ApprovalBroker"
+    emit: Callable[[dict], None]
+    cancel: threading.Event
+
+    def __call__(self, name, arguments, *, write_review=None, version=None):
+        return self.broker.request(
+            name, arguments, self.emit, self.cancel, write_review=write_review, version=version
+        )
+
+
 class ApprovalBroker:
     def __init__(self, timeout=120):
         self.timeout = timeout
         self.pending = {}
         self.lock = threading.Lock()
 
-    def request(self, name, arguments, emit, cancel):
-        digest = action_digest(name, arguments)
+    def bind(self, emit, cancel):
+        return BoundApproval(self, emit, cancel)
+
+    def request(self, name, arguments, emit, cancel, *, write_review=None, version=None):
+        digest = action_digest(name, arguments, write_review=write_review, version=version)
         pending = PendingApproval(
             secrets.token_urlsafe(24), digest, time.monotonic() + self.timeout
         )
@@ -46,6 +66,7 @@ class ApprovalBroker:
                     "digest": digest,
                     "name": name,
                     "arguments": arguments,
+                    **({"write_review": write_review} if write_review is not None else {}),
                     "expires_in": self.timeout,
                 }
             )

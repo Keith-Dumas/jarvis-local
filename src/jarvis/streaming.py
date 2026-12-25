@@ -166,6 +166,14 @@ class MessageAccumulator:
                     raise StreamError("Incomplete or ambiguous tool arguments") from exc
             if not function["name"] or not isinstance(arguments, dict):
                 raise StreamError("Incomplete tool call")
+            # Python's JSON parser accepts unpaired UTF-16 surrogates. They
+            # cannot be persisted as UTF-8 or safely sent to the next provider.
+            try:
+                json.dumps(
+                    [function["name"], arguments], ensure_ascii=False, allow_nan=False
+                ).encode()
+            except (ValueError, RecursionError, TypeError) as exc:
+                raise StreamError("Invalid tool argument encoding") from exc
             calls.append({"function": {"name": function["name"], "arguments": arguments}})
         if calls:
             message["tool_calls"] = calls

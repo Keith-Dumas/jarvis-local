@@ -35,11 +35,15 @@ def source(name):
     return raw
 
 
-def remote(target, config):
+def remote(home, target, config):
     # Operator SSH is used only for this fixed installer. No token is in argv.
     code = source("dedicated_install.py").decode()
     result = subprocess.run(
-        [*nodes.SSH, nodes.check_target(target), "/usr/bin/python3 -I -c " + shlex.quote(code)],
+        [
+            *nodes.SSH,
+            *nodes.ssh_target(home, target),
+            "/usr/bin/python3 -I -c " + shlex.quote(code),
+        ],
         input=json.dumps(config).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -106,6 +110,16 @@ def run(registry, action, name):
     fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not enable and (
+            nodes.role_held(registry.root, name)
+            or any(
+                os.path.lexists(registry.root / "roles" / f)
+                for f in (name + ".json", "." + name + ".pending")
+            )
+        ):
+            raise ValueError(
+                f"Return to Compute, then run scripts/compute_role_setup.py disable {name}"
+            )
         # GPU setup holds this same directory lock until it has published or
         # revoked its permission. Check both records inside the critical section.
         if not enable and any(
@@ -120,19 +134,27 @@ def run(registry, action, name):
             enable and item["expires"] <= time.time()
         ):
             raise ValueError("Registration changed.")
+        pending = folder / (name + ".releasing")
         exists = os.path.lexists(marker)
+        if os.path.lexists(pending):
+            matches(pending, expected)
+            if enable or exists:
+                raise ValueError("Retry disable to confirm the previous removal first.")
         if exists:
             matches(marker, expected)
             if not enable:
-                marker.unlink()
+                marker.rename(pending)
         try:
-            remote(item["target"], payload)
+            remote(registry.root.parent, item["target"], payload)
         except (ValueError, OSError, subprocess.SubprocessError):
             if not enable:
                 raise ValueError(
                     "Disabled locally. Retry disable when the worker is idle to confirm removal."
                 ) from None
             raise
+        if not enable and os.path.lexists(pending):
+            matches(pending, expected)
+            pending.unlink()
         if enable:
             if not registry._current(item, stamp):
                 raise ValueError("Registration changed. Check the remote role before retrying.")

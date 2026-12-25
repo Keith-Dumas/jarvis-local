@@ -106,7 +106,7 @@ def stream(root, item, packet, allowed, progress):
         "-oIdentityAgent=none",
         "-i",
         str(root / "devices" / name / "key"),
-        nodes.check_target(item["target"]),
+        *nodes.ssh_target(root.parent, item["target"]),
     ]
     with subprocess.Popen(
         args,

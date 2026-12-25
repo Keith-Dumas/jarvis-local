@@ -4,6 +4,7 @@
 import argparse
 import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -85,12 +86,23 @@ def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
         for name in (
             "pyproject.toml",
             "README.md",
+            "LICENSE",
             "src/jarvis/__init__.py",
+            "src/jarvis/cli.py",
+            "src/jarvis/web.py",
             "src/jarvis/static/index.html",
             *("deploy/compute/" + name for name in COMPUTE_HELPERS),
         )
     ):
         raise InstallError("Extract the complete JARVIS source release before installing.")
+    assets = root / "src/jarvis/static"
+    html = (assets / "index.html").read_text(encoding="utf-8")
+    references = re.findall(r"""\b(?:src|href)=["']/([a-zA-Z0-9_.-]+\.(?:css|js))["']""", html)
+    if not all(
+        (assets / name).is_file() and (assets / name).resolve() == assets / name
+        for name in references
+    ):
+        raise InstallError("The web interface is incomplete. Extract the complete source release.")
     project = tomllib.loads(manifest.read_text(encoding="utf-8")).get("project", {})
     if project.get("name") != "jarvis-local" or not project.get("version"):
         raise InstallError("Unexpected project. Use a verified JARVIS Local release.")
@@ -146,11 +158,13 @@ def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
                     "-I",
                     "-c",
                     "import jarvis, PIL.Image, ijson, pypdf, sys; "
-                    "sys.exit(jarvis.__version__ != sys.argv[1])",
+                    "from jarvis import cli, web; "
+                    "sys.exit(jarvis.__version__ != sys.argv[1] or not all("
+                    "(web._STATIC / name).is_file() for name in web._ASSETS))",
                     project["version"],
                 ],
                 scratch,
-                "Application version or dependency import check failed.",
+                "Application version, dependencies or web interface check failed.",
             )
             _run(
                 [

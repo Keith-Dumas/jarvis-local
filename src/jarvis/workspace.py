@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
 import os
 import stat
 import uuid
@@ -37,7 +38,10 @@ class Workspace:
         fd = -1
         try:
             # openat2: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV.
-            how = OpenHow(flags | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0, 0x0D)
+            # openat2 rejects O_NONBLOCK on metadata-only O_PATH handles.
+            if not flags & os.O_PATH:
+                flags |= os.O_NONBLOCK
+            how = OpenHow(flags | os.O_CLOEXEC | os.O_NOFOLLOW, 0, 0x0D)
             libc = ctypes.CDLL(None, use_errno=True)
             fd = libc.syscall(437, root, relative.encode(), ctypes.byref(how), ctypes.sizeof(how))
             if fd < 0:
@@ -58,12 +62,30 @@ class Workspace:
                 os.close(fd)
             os.close(root)
 
-    def read(self, path: str, max_chars: int = 20000) -> dict:
+    def read(self, path: str, max_chars: int = 20000, *, versions: dict | None = None) -> dict:
         with self.opened(path) as fd:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Path is not a regular file")
-            with os.fdopen(os.dup(fd), "r", encoding="utf-8", errors="replace") as stream:
+            # A continuation may replace exactly what was opened here. Keep the
+            # descriptor identity on the host and avoid lossy text conversion.
+            pinned = versions is not None
+            with os.fdopen(
+                os.dup(fd),
+                "r",
+                encoding="utf-8",
+                errors="strict" if pinned else "replace",
+                newline="" if pinned else None,
+            ) as stream:
                 content = stream.read(max_chars + 1)
+            if pinned:
+                if "\x00" in content:
+                    raise ValueError("Only UTF-8 text files can be continued.")
+                version = self._version(info)
+                if self._version(os.fstat(fd)) != version:
+                    raise PermissionError("The selected file changed while reading it.")
+                if len(content) <= max_chars:
+                    versions[self.relative(path)] = version
         return {
             "path": self.relative(path),
             "content": content[:max_chars],
@@ -99,24 +121,58 @@ class Workspace:
                         break
         return sorted(result, key=lambda item: item["path"])
 
-    def write(self, path: str, content: str, overwrite: bool = False) -> dict:
+    @staticmethod
+    def _version(info):
+        if info is None:
+            return None
+        return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+
+    def write_target(self, path, overwrite, *, preview_bytes=0):
+        """Record the exact target before asking. Read text only for a local UI review."""
+        if self.relative(path) == ".":
+            raise ValueError("A file path is required")
+        try:
+            with self.opened(path, os.O_RDONLY if preview_bytes and overwrite else os.O_PATH) as fd:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise PermissionError("Overwrite requires a regular, non-hardlinked file")
+                if not overwrite:
+                    raise FileExistsError("File exists. Set overwrite=true to replace it.")
+                version = self._version(info)
+                data = None
+                if preview_bytes and info.st_size <= preview_bytes:
+                    with os.fdopen(os.dup(fd), "rb") as stream:
+                        data = stream.read(preview_bytes + 1)
+                    if len(data) != info.st_size or self._version(os.fstat(fd)) != version:
+                        raise PermissionError("The destination changed. Review the current file.")
+                return version, data
+        except FileNotFoundError:
+            return None, None
+
+    def write(self, path: str, content: str, overwrite: bool = False, *, expected=None) -> dict:
         relative = Path(self.relative(path))
         if relative == Path("."):
             raise ValueError("A file path is required")
-        # Reopen each ancestor beneath the workspace after creation.
-        parent = Path(".")
-        for part in relative.parent.parts:
-            with self.opened(str(parent), os.O_RDONLY | os.O_DIRECTORY) as fd:
-                try:
-                    os.mkdir(part, mode=0o700, dir_fd=fd)
-                except FileExistsError:
-                    pass
-            parent /= part
+        if expected is None:
+            # Only a new file may require creating ancestors. A stale overwrite
+            # must never re-create a directory removed while awaiting approval.
+            parent = Path(".")
+            for part in relative.parent.parts:
+                with self.opened(str(parent), os.O_RDONLY | os.O_DIRECTORY) as fd:
+                    try:
+                        os.mkdir(part, mode=0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                parent /= part
         with self.opened(str(relative.parent), os.O_RDONLY | os.O_DIRECTORY) as fd:
             try:
                 info = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 info = None
+            if expected is not None and self._version(info) != expected:
+                raise PermissionError(
+                    "The destination changed after preview. Review the current file."
+                )
             if info is not None:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise PermissionError("Overwrite requires a regular, non-hardlinked file")
@@ -135,6 +191,13 @@ class Workspace:
                     if os.fstat(current).st_ino != os.fstat(fd).st_ino:
                         raise PermissionError("Destination directory changed during write")
                 if overwrite:
+                    if expected is not None:
+                        try:
+                            last = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            last = None
+                        if self._version(last) != expected:
+                            raise PermissionError("The destination changed during the write.")
                     os.replace(temporary, relative.name, src_dir_fd=fd, dst_dir_fd=fd)
                 else:
                     os.link(
@@ -157,7 +220,9 @@ class Workspace:
         except FileNotFoundError:
             return False
 
-    def snapshot(self, destination: Path) -> None:
+    def snapshot(self, destination: Path, *, expected_files: dict[str, str] | None = None) -> None:
+        """Check the exact bytes copied for a build, including edits during approval."""
+        pending = dict(expected_files or {})
         entries = self.entries(recursive=True, max_entries=2001)
         if len(entries) > 2000:
             raise ValueError(
@@ -177,5 +242,12 @@ class Workspace:
                     total += len(data)
                     if len(data) > 5 * 1024**2 or total > 25 * 1024**2:
                         raise ValueError("Command snapshot exceeds 25 MiB")
+                    expected = pending.pop(entry["path"], None)
+                    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+                        raise ValueError(
+                            "A saved file changed before the check. Review the new version."
+                        )
                     target.write_bytes(data)
             # Symlinks are deliberately absent from command snapshots.
+        if pending:
+            raise ValueError("A saved file is missing from the snapshot. Review the workspace.")

@@ -1,0 +1,6 @@
+#build-shelf .shelf-checks:not(:empty) {border-block:1px solid var(--line);padding:12px 0;margin:12px 0;overflow-wrap:anywhere}
+#build-shelf .shelf-checks > small {display:inline-block;padding:6px 10px}
+#build-shelf .build-check-status {font-weight:600;font-size:14px}
+#build-shelf .build-check-status:empty {display:none}
+#build-shelf .build-check-details p {font-size:14px;line-height:1.45}
+#build-shelf .build-check-details code,#build-shelf .build-check-details pre {display:block;background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:25dvh;overflow:auto;unicode-bidi:plaintext;font-size:13px}

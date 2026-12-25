@@ -14,7 +14,8 @@ class GuideAccessTests(test_release.Fixture):
             tools = ToolExecutor(self.workspace, self.db, self.retriever, policy, inbox=object())
             access = tools.catalog_access()
             self.assertEqual(set(access), {s["function"]["name"] for s in tools.schemas})
-            self.assertEqual(len(access), 11 if policy == "read-only" else 18)
+            self.assertEqual(len(access), 18 if policy == "read-only" else 26)
+            self.assertEqual("read_page" in access, policy == "ask")
             for name, entry in access.items():
                 self.assertEqual(entry["personal_only"], name.startswith(PERSONAL_TOOL_PREFIXES))
                 self.assertEqual(entry["approval"], tools._definitions[name].requires_approval)

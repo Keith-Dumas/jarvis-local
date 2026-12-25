@@ -1,6 +1,8 @@
 'use strict';
 // The fixed vector vocabulary is shared by navigation, Home and the chat starter.
 const uiPaths={
+  emergency:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M12 7v5 M12 16v.1',
+  security:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8.5 12l2.5 2.5 5-5',
   compute:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   agents:'M8 7h8M5 10v5m14-5v5M2 4h6v6H2zM16 4h6v6h-6zM2 15h6v5H2zM16 15h6v5h-6zM8 17h8',
   phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2',
@@ -18,6 +20,7 @@ const uiPaths={
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6',
   sun:'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
   moon:'M21 13a9 9 0 0 1-10-10A9 9 0 1 0 21 13Z',
+  more:'M4 12h.55m7.45 0h.55m7.45 0h.55',
   plus:'M12 4v16M4 12h16',right:'M5 12h14m-6-6 6 6-6 6',out:'M5 19 18 6M7 6h11v11',
   next:'M9 6l6 6-6 6',menu:'M3 6h18M3 12h18M3 18h18',close:'M6 6l12 12M6 18 18 6',
   refresh:'M20 10a8 8 0 1 0-1 6M20 4v6h-6',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
@@ -37,48 +40,26 @@ function uiIcon(name,size=18){
   svg.append(vector('path',{d:uiPaths[name]}));
   return svg;
 }
-// A local, static constellation. Gradients and paths render once per page.
-function homeConstellation(){
-  const svg=vector('svg',{class:'home-orbit',viewBox:'0 0 500 250','aria-hidden':true});
-  const defs=vector('defs',{});
-  const ring=vector('linearGradient',{id:'home-arc',x1:'0%',y1:'100%',x2:'100%',y2:'0%'});
-  const glow=vector('radialGradient',{id:'home-halo'});
-  const core=vector('radialGradient',{id:'home-core',cx:'.35',cy:'.25',r:'.7'});
-  for(const [gradient,stops] of [
-    [ring,[['#607aff',.2],['#7692ff',.75],['#8bead6',.93]]],
-    [glow,[['#6395ff',.7],['#537eff',.25],['#3865ee',0]]],
-    [core,[['#6694ff',1],['#365ce3',1],['#122569',1]]]
-  ]){
-    stops.forEach(([color,opacity],i)=>gradient.append(vector('stop',{
-      offset:i/2,'stop-color':color,'stop-opacity':opacity
-    })));
-    defs.append(gradient);
+// Decorative only. Device availability is checked in the chat window.
+function homeNetwork(){
+  const svg=vector('svg',{class:'home-network',viewBox:'0 0 194 148','aria-hidden':true});
+  const paths=vector('g',{fill:'none',stroke:'currentColor'});
+  paths.append(vector('ellipse',{cx:97,cy:78,rx:86,ry:55,opacity:.20,'stroke-dasharray':'2 5'}),
+    vector('ellipse',{cx:97,cy:78,rx:65,ry:41,opacity:.18}),
+    vector('path',{d:'M97 32V76L36 111M97 76l61 35',opacity:.65,'stroke-width':1.6}));
+  for(const [x,y] of [[97,48],[61,97],[133,97]]){
+    paths.append(vector('circle',{cx:x,cy:y,r:2.5,fill:'var(--mint)',stroke:'none'}));
   }
-  svg.append(defs);
-  const system=vector('g',{transform:'translate(282 125)'});
-  system.append(vector('circle',{r:148,fill:'url(#home-halo)'}));
-  const paths=vector('g',{fill:'none',stroke:'url(#home-arc)'});
-  for(const [radius,dash] of [[158,'1 6'],[121,'3 6'],[95,'1 4'],[69,'1 0']]){
-    paths.append(vector('circle',{r:radius,'stroke-dasharray':dash,opacity:.55}));
+  svg.append(paths);
+  for(const [x,y,icon,scale] of [[36,111,'computers',1],[158,111,'computers',1],[97,24,'computers',1],[97,76,'logo',1.16]]){
+    const group=vector('g',{transform:'translate('+x+' '+y+') scale('+scale+')'});
+    const hub=icon==='logo';
+    group.append(vector('circle',{r:20,fill:'currentColor',opacity:.09}),
+      vector('circle',{r:16,fill:hub?'var(--brand)':'var(--panel)',stroke:'currentColor','stroke-opacity':.45}),
+      vector('path',{d:uiPaths[icon],transform:'translate(-9 -9) scale(.75)',stroke:hub?'white':'currentColor',
+        fill:'none','stroke-width':1.9,'stroke-linecap':'round','stroke-linejoin':'round'}));
+    svg.append(group);
   }
-  for(const [angle,wide,tall] of [[-21,227,69],[28,169,57],[-58,126,57]]){
-    paths.append(vector('ellipse',{rx:wide,ry:tall,transform:'rotate('+angle+')','stroke-width':1.3}));
-  }
-  system.append(paths);
-  for(const [cx,cy,r,fill] of [
-    [-212,81,3,'#959aff'],[-184,-29,2,'#8fb8ff'],[136,72,4,'#8ee4ff'],
-    [173,-95,3,'#76e9d1'],[114,-39,6,'#66ecd1'],[-112,-46,5,'#95adff'],
-    [-77,86,4,'#7cf2de'],[-30,-90,2,'#c4d9ff'],[41,55,3,'#9eb9ff']
-  ]){
-    system.append(vector('circle',{cx,cy,r:r*4,fill:'url(#home-halo)'}),
-      vector('circle',{cx,cy,r:r*2,fill,opacity:.11}),
-      vector('circle',{cx,cy,r,fill}));
-  }
-  system.append(vector('circle',{r:49,fill:'url(#home-core)',stroke:'#779cff','stroke-width':1.3}),
-    vector('circle',{r:44,fill:'none',stroke:'#d1e6ff',opacity:.22}),
-    vector('path',{d:uiPaths.logo,transform:'translate(-29 -29) scale(2.42)',fill:'none',
-      stroke:'#f2f7ff','stroke-width':1.45,'stroke-linecap':'round','stroke-linejoin':'round'}));
-  svg.append(system);
   return svg;
 }
 function hsafe(fn){
@@ -114,21 +95,45 @@ const homeRefresh=iconButton('Refresh overview','refresh',refreshHome);
 const homeHero=node('div',undefined,'home-hero');
 const greeting=node('h2');
 const homeDate=node('div',undefined,'home-date');
-const homeIntro=node('p','','home-intro');
 const homeActions=node('div',undefined,'home-actions');
-const homeClose=hbutton('Open chat',()=>{if(selectWorkspace('chat',{focus:false}))$('prompt').focus();});
-homeClose.append(uiIcon('right',17));
+function homeChoice(id,label,description,icon,open){
+  const button=hbutton('',open);
+  button.id=id;
+  button.className='home-choice';
+  button.setAttribute('aria-label',label);
+  const copy=node('span');
+  const detail=node('small',description);
+  detail.id=id+'-detail';
+  button.setAttribute('aria-describedby',detail.id);
+  copy.append(node('strong',label),detail);
+  button.append(uiIcon(icon,20),copy,uiIcon('right',16));
+  return button;
+}
+function launchModelChat(){
+  if(typeof window.openModelChat==='function')return window.openModelChat();
+  throw new Error('Refresh JARVIS to open model chat.');
+}
+const homeModels=hbutton('',launchModelChat);
+homeModels.id='home-model-chat';
+homeModels.className='home-choice';
+homeModels.setAttribute('aria-label','Chat with models');
+homeModels.setAttribute('aria-haspopup','dialog');
+const modelSummary=node('small');
+modelSummary.id='home-model-summary';
+homeModels.setAttribute('aria-describedby',modelSummary.id);
+const modelTarget=node('span','Open window','model-target');
+modelTarget.append(uiIcon('out',15));
+homeModels.append(node('strong','Chat with models'),modelSummary,modelTarget,homeNetwork());
+const homeClose=homeChoice('home-open-chat','Open chat','Use saved chats, files and tools.','chat',()=>{
+  if(selectWorkspace('chat',{focus:false}))$('prompt').focus();
+});
 function openHomeSearch(){
   if(selectLibrarySection('search'))$('knowledge-query')?.focus();
 }
-const homeSearch=hbutton('Search library',openHomeSearch);
-homeSearch.prepend(uiIcon('search',16));
-const homeSample=hbutton('Try a sample note',()=>stageLibrarySample());
-homeSample.id='home-sample';
-homeSample.className='primary';
-homeSample.prepend(uiIcon('pages',17));
-homeActions.append(homeSample,homeClose,homeSearch);
-homeHero.append(homeConstellation(),homeDate,greeting,homeIntro,homeActions);
+const homeSearch=homeChoice('home-open-library','Search library','Find a message or document.','search',openHomeSearch);
+const homeSample=homeChoice('home-sample','Try a sample note','Search a fictional file without a model.','pages',()=>stageLibrarySample());
+homeActions.append(homeModels,homeClose,homeSample,homeSearch);
+homeHero.append(homeDate,greeting,homeActions);
 const overviewHead=node('div',undefined,'overview-head');
 const homeHeading=node('h3','Your workspace');
 overviewHead.append(homeHeading,homeNotice,homeRefresh);
@@ -140,11 +145,11 @@ function updateGreeting(firstRun){
   greeting.append(node('span','.'));
   homeDate.textContent=firstRun?'Getting started':date.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
   homeHeading.textContent=firstRun?'Explore your workspace':'Your workspace';
-  homeIntro.hidden=!firstRun;
-  homeIntro.textContent=firstRun?'Try a fictional note before adding your own files. Search works without a chat model.':'';
   homeSample.hidden=!firstRun;
   homeSearch.hidden=firstRun;
-  homeClose.className=firstRun?'quiet':'primary';
+  modelSummary.textContent=firstRun&&!state.hasChatModel?
+    'Set up a local model to chat here. You can also connect other PCs.':
+    'Ask one model, compare three replies or run one model across your PCs.';
 }
 updateGreeting(false);
 // Navigation stays available while dashboard counts are loading or offline.
@@ -234,10 +239,10 @@ function homeSetup(){
     ['library','Find an answer','Try the sample note, choose Upload to inbox, then search for “Fernlight” once it’s indexed.',
       'Search library',openHomeSearch],
     ['chat',hasModel?'Start a conversation':'Set up local chat',hasModel
-      ?'Choose a model in Chat or leave it on Auto. Ask a question and check the sources in the reply.'
-      :'Install a chat model in Ollama and reload JARVIS. Check Models for available options.',
+      ?'Open chat and type a question. Leave the model on Auto if you’re unsure.'
+      :'Open Models for setup instructions. Once a model is installed, reload JARVIS.',
       hasModel?'Choose a model':'Check models',()=>selectWorkspaceSection('settings','models')],
-    ['memory','Personal memory','Review what JARVIS knows about you. You can add a fact, correct it or delete it later.',
+    ['memory','Personal memory','See what JARVIS remembers about you. Edit or delete a fact at any time.',
       'Inspect memory',()=>selectMemorySection('approved')]
   ]){
     const card=node('article',undefined,'home-guide '+icon);
@@ -476,6 +481,36 @@ function answerSourceKind(source){
  if(source.context_kind==='project_item'||source.project_item_id||source.source_id.startsWith('P'))return 'Project note';
  return 'Imported evidence';
 }
+function answerImportCoverage(turn,sources){
+ // Count saved source IDs for this answer only. Repeated tool snapshots
+ // share an ID, but a later copy may carry an additional coverage warning.
+ const ids=new Set(),inbox=turn.route?.task==='inbox';
+ let nearby=0,shortened=false,limited=false,partial=false;
+ for(const source of turn.sources||[]){
+  const id=source?.source_id;
+  if(!sources.has(id)||source.available_via==='saved_summary'||typeof source.text!=='string'||!source.text)continue;
+  if(source.context_kind==='personal_memory'||source.context_kind==='project_item'||source.project_item_id)continue;
+  const neighbor=id.startsWith('R')||source.context_kind==='nearby_message';
+  // K also labels ordinary workspace files. Only include known imports.
+  if(!id.startsWith('R')&&!id.startsWith('K'))continue;
+  if(!neighbor&&!inbox&&!source.record_id&&!String(source.path||'').startsWith('import://'))continue;
+  if(!ids.has(id)&&neighbor)nearby++;
+  ids.add(id);
+  shortened ||= source.excerpt_truncated===true||source.text_truncated===true;
+  limited ||= source.search_limited===true||source.ranking_limited===true||source.has_more===true;
+  partial ||= source.partial_match===true;
+ }
+ if(!ids.size)return '';
+ const direct=ids.size-nearby;
+ const neighbors=nearby+' nearby message'+(nearby===1?'':'s');
+ const detail=direct&&nearby?ids.size+' excerpts ('+direct+' direct, '+neighbors+')':
+   nearby?neighbors:direct+' direct excerpt'+(direct===1?'':'s');
+ let text='The local '+(inbox?'Inbox':'library')+' index supplied '+detail+' for this reply.';
+ if(shortened)text+=' Some text was shortened.';
+ if(limited)text+=' Search coverage was limited.';
+ if(partial)text+=' Some excerpts matched only part of the query.';
+ return text;
+}
 function sourceSnapshotDetail(card,label,value){
  if(value!==undefined&&value!==null&&value!=='')card.append(node('p',label+': '+value,'evidence-snapshot-detail'));
 }
@@ -537,6 +572,8 @@ function attachAnswerEvidence(element,turn,answer){
   const directMemory=turn.route?.response_mode==='approved_memory';const directProject=turn.route?.response_mode==='reviewed_project';const clarification=turn.route?.response_mode==='continuation_clarification';
   const introduction=clarification?'JARVIS asked you to name a topic because no usable completed topic was available. No model, source search or tool was used for this clarification.':directProject?'This answer reads exact reviewed project notes without calling a model. The snapshots retain the saved wording, status and revision. A reviewed note or supporting quote does not prove work was performed.':directMemory?(sources.size?'This answer was read directly from your approved memory without calling a model. The snapshots below show the saved values at the time of this turn.':'JARVIS checked your approved memory without calling a model. No matching approved fact was available for this turn.'):'These are the sources and personal memories made available for this turn. A citation shows what the answer refers to; it does not prove the claim or reveal the model’s reasoning.';
   evidenceDialog.replaceChildren();const close=node('button','Close','quiet');close.onclick=()=>evidenceDialog.close();const title=node('h2','Evidence for this answer');title.id='answer-evidence-title';evidenceDialog.setAttribute('aria-labelledby',title.id);evidenceDialog.append(close,title,node('p',introduction,'muted'),node('small',turn.created_at+' · '+turn.status+' · '+routeLabel(turn.route)));
+  const imported=directMemory||directProject||clarification?'':answerImportCoverage(turn,sources);
+  if(imported)evidenceDialog.append(node('p',imported,'answer-import-coverage'));
   const retrieval=(directMemory||directProject||clarification)?null:turn.route?.retrieval;
   if(retrieval?.mode==='follow_up'){
     const context=section('Continued topic');context.append(node('p','Searched current evidence again for this topic; earlier sources and conversation history can be historical.','muted'),node('pre',typeof retrieval.query==='string'?retrieval.query:''));

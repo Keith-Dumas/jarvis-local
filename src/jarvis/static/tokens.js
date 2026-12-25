@@ -23,11 +23,14 @@ tokenForm.append(tokenScopeLabel,contextLabel,responseLabel,tokenRoom,tokenActio
 const qwenWindow=node('button','Use Qwen 4 estimate','quiet');
 qwenWindow.type='button';qwenWindow.disabled=true;
 qwenWindow.onclick=()=>{
- if(tokenScope.value!=='qwen4'&&tokenForm.dataset.dirty==='true'&&!window.confirm('Discard your unsaved shared allocation and switch to Qwen 4?'))return;
- tokenScope.value='qwen4';
+ if(tokenScope.value!=='qwen4'){
+   if(tokenForm.dataset.dirty==='true'&&!window.confirm('Discard your unsaved shared allocation and switch to Qwen 4?'))return;
+   tokenScope.value='qwen4';
+   responseInput.value=String(tokenSettingsData.qwen4_budget.response_tokens);
+ }
  contextInput.max=String(tokenSettingsData.qwen4_limit);
  contextInput.value=String(tokenSettingsData.qwen4_context_max);
- if(!Number.isSafeInteger(responseInput.valueAsNumber)||responseInput.valueAsNumber<128||responseInput.valueAsNumber>=tokenSettingsData.qwen4_context_max)responseInput.value='2048';
+ if(!responseInput.validity.valid||responseInput.valueAsNumber>=tokenSettingsData.qwen4_context_max)responseInput.value='2048';
  setTokenBudgetDirty();contextInput.focus();
 };
 tokenForm.insertBefore(qwenWindow,contextLabel);
@@ -81,11 +84,12 @@ tokenSettings.append(
  node('p','These presets apply to the selected allocation. Larger windows can slow generation.','muted'),
  hardwareNotice,tokenRecommendations
 );
-let tokenSettingsData=null,tokenSettingsRequest=0,tokenSettingsSaving=false;
+let tokenSettingsData=null,tokenSettingsRequest=0,tokenSettingsSaving=false,tokenLoadFailed=false;
 function tokenSettingsBusyChanged(){
  const locked=!tokenSettingsData||tokenSettingsSaving||state.busy;
  maximumQwen.disabled=locked;fasterQwen.disabled=locked;tokenScope.disabled=locked;contextInput.disabled=locked;responseInput.disabled=locked;tokenSave.disabled=locked;qwenWindow.disabled=locked;
- tokenReload.disabled=!tokenSettingsData||tokenSettingsSaving;
+ tokenReload.disabled=tokenSettingsSaving||(!tokenSettingsData&&!tokenLoadFailed);
+ tokenReload.textContent=tokenSettingsData?'Discard edits':'Retry';
  for(const button of tokenRecommendations.querySelectorAll('button'))button.disabled=state.busy||tokenSettingsSaving;
 }
 function setTokenBudgetDirty(){
@@ -93,9 +97,15 @@ function setTokenBudgetDirty(){
 }
 contextInput.oninput=setTokenBudgetDirty;responseInput.oninput=setTokenBudgetDirty;
 async function refreshTokenSettings(force=false){
+ if(tokenSettingsSaving&&!force)return;
  const request=++tokenSettingsRequest;tokenNotice.textContent='Checking token settings and hardware…';let data;
- try{data=await api('model-settings');}catch(error){if(request!==tokenSettingsRequest)return;tokenNotice.textContent='Token settings could not be loaded. '+error.message;throw error;}
+ try{data=await api('model-settings');}catch(error){
+   if(request!==tokenSettingsRequest)return;
+   tokenLoadFailed=true;tokenSettingsBusyChanged();
+   tokenNotice.textContent='Token settings could not be loaded. '+error.message;throw error;
+ }
  if(request!==tokenSettingsRequest)return;
+ tokenLoadFailed=false;
  tokenSettingsData=data;
  capacityModels(data);
  state.promptLimits=data.prompt_limits;
@@ -130,20 +140,29 @@ async function refreshTokenSettings(force=false){
  tokenSettingsBusyChanged();
 }
 tokenForm.onsubmit=async event=>{
- event.preventDefault();if(!tokenSettingsData)return;
- tokenResult.textContent='';tokenSettingsSaving=true;tokenSettingsBusyChanged();
+ event.preventDefault();if(!tokenSettingsData||tokenSettingsSaving)return;
+ ++tokenSettingsRequest;
+ tokenNotice.textContent='';tokenResult.textContent='';tokenSettingsSaving=true;tokenSettingsBusyChanged();
  const contextTokens=contextInput.valueAsNumber,responseTokens=responseInput.valueAsNumber;
+ let saved=false;
  try{
   if(state.busy)throw new Error('Finish or stop the current turn before changing token allocation.');
   if(!Number.isSafeInteger(contextTokens)||!Number.isSafeInteger(responseTokens))throw new Error('Enter whole-number token limits.');
+  if(responseTokens>=contextTokens)throw new Error('Choose a response limit below the context window.');
   await api('model-settings',{context_tokens:contextTokens,response_tokens:responseTokens,scope:tokenScope.value});
-  tokenForm.dataset.dirty='false';tokenResult.textContent='Saved. The new allocation will be used for future turns.';
+  saved=true;tokenForm.dataset.dirty='false';tokenResult.textContent='Saved. The new allocation will be used for future turns.';
   await refreshTokenSettings(true);await refreshModelPower();
- }catch(error){tokenResult.textContent=error.message;}finally{tokenSettingsSaving=false;tokenSettingsBusyChanged();}
+ }catch(error){
+   tokenResult.textContent=saved?'Saved. Reopen Tokens to refresh the displayed limits.':error.message;
+ }finally{tokenSettingsSaving=false;tokenSettingsBusyChanged();}
 };
 tokenReload.onclick=async()=>{
- tokenForm.dataset.dirty='false';tokenResult.textContent='';
- try{await refreshTokenSettings(true);}catch(error){tokenNotice.textContent='Token settings could not be reloaded. '+error.message;}
+ if(tokenSettingsSaving)return;
+ // Keep an uncommitted edit recoverable if the settings request fails.
+ tokenSettingsSaving=true;tokenSettingsBusyChanged();
+ try{await refreshTokenSettings(true);tokenResult.textContent='';}
+ catch(error){tokenNotice.textContent='Token settings could not be reloaded. '+error.message;}
+ finally{tokenSettingsSaving=false;tokenSettingsBusyChanged();}
 };
 
 // Open the saved limits for this selection. An unfinished edit in Settings
@@ -167,10 +186,12 @@ const capacityTitle=node('h3','How much context can I use?');
 capacityTitle.prepend(uiIcon('computers',20));
 const capacityPick=node('select');
 capacityPick.id='capacity-model';
+capacityPick.disabled=true;
 capacityPick.setAttribute('aria-label','Model to check');
 const capacityCheck=node('button','Check hardware','primary');
 capacityCheck.id='check-capacity';
 capacityCheck.type='button';
+capacityCheck.disabled=true;
 const capacityMessage=node('p','','muted');
 capacityMessage.setAttribute('role','status');
 const capacityView=node('div');
@@ -260,3 +281,4 @@ capacityCheck.onclick=async()=>{
    if(id===capacityRequest)capacityCheck.disabled=false;
  }
 };
+tokenSettingsBusyChanged();

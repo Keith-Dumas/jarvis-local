@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_library_paging import LibraryFixture
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.import_service import ImportService
 from jarvis.web import LocalServer, WebApp
@@ -114,15 +115,8 @@ def main():
             expect(page.locator("#shell")).to_be_visible()
 
             def navigate(view, subsection):
-                button = page.locator(f'#workspace-nav [data-view="{view}"]')
-                if not button.is_visible():
-                    page.locator("#menu").click()
-                button.click()
-                page.locator(
-                    "#open-knowledge"
-                    if view == "library" and subsection == "search"
-                    else f"#{view}-tab-{subsection}"
-                ).click()
+                open_workspace(page, view)
+                open_section(page, view, subsection)
 
             def scoped_search(thread_id, platform="instagram"):
                 page.locator("#knowledge-query").fill("AttributionToken")
@@ -146,11 +140,16 @@ def main():
             stage = "record_deep_link_requires_normal_authentication"
             linked_page = browser.new_page()
             linked_reads = []
-            linked_page.on("pageerror", lambda error: report["javascript_errors"].append(str(error)))
+            linked_page.on(
+                "pageerror", lambda error: report["javascript_errors"].append(str(error))
+            )
             linked_page.on(
                 "request",
-                lambda request: linked_reads.append(request.url)
-                if "/api/import-record/" in request.url else None,
+                lambda request: (
+                    linked_reads.append(request.url)
+                    if "/api/import-record/" in request.url
+                    else None
+                ),
             )
             linked_page.goto(server.origin + "/#record=" + first["id"])
             expect(linked_page.locator("#login")).to_be_visible()

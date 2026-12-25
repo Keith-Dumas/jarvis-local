@@ -89,6 +89,8 @@ def _target(body):
 
 
 def identity(body, app):
+    if getattr(app, "team", None) is not None:
+        app.team.remote_access()
     if set(body) != {"address", "port", "transport"}:
         raise ValueError("Check the phone address, connection and port only.")
     _target(body)
@@ -189,11 +191,18 @@ def _call(config, request=None, *, guard=None, check_auth=False):
         connection.close()
 
 
-def _models(body, **options):
+def _models(body, transport, paired):
+    # A standalone model-list check must not become a paired agent request.
+    # Check the lease before each probe, including the credentialed follow-up.
+    options = {"guard": transport} if paired else {}
+    if transport:
+        transport.check()
     provider = body.get("provider", "ondevice")
     if provider == "pocketpal":
         # PocketPal accepts unauthenticated clients unless the user sets a key.
         _call(body, check_auth=True, **options)
+        if transport:
+            transport.check()
     entries = _call(body, **options).get("data")
     models = []
     for item in entries[:32] if isinstance(entries, list) else []:
@@ -214,7 +223,31 @@ def _models(body, **options):
     return models
 
 
+class _ConnectionGuard:
+    """Keep an in-flight phone request stopped even if access is resumed."""
+
+    def __init__(self, gate, agent):
+        self.gate = gate
+        self.agent = agent
+
+    def pin(self, device, serial):
+        self.check()
+        if self.agent:
+            self.agent.pin(device, serial)
+
+    def cancelled(self):
+        return self.gate.is_set() or bool(self.agent and self.agent.cancelled())
+
+    def check(self):
+        if self.gate.is_set():
+            raise PermissionError("Remote AI tasks paused. Resume access and try again.")
+        if self.agent:
+            self.agent.check()
+
+
 def run(body, chat, app, *, guard=None):
+    team = getattr(app, "team", None)
+    transport = _ConnectionGuard(team.remote_access(), guard) if team else guard
     _validate(body, chat, app)
     # Verify the selected local model before sending any user text. A changed
     # model must be reselected. Never expose the phone to JARVIS tools.
@@ -232,8 +265,9 @@ def run(body, chat, app, *, guard=None):
     if not app.phone_lock.acquire(blocking=False):
         raise ValueError("Another iPhone request is running.")
     try:
-        options = {"guard": guard} if guard else {}
-        models = _models(body, **options)
+        models = _models(body, transport, paired=guard is not None)
+        if transport:
+            transport.check()
         if not chat:
             return {"models": models}
         if body["model"] not in models:
@@ -255,7 +289,7 @@ def run(body, chat, app, *, guard=None):
                     {"role": "user", "content": body["text"]},
                 ],
             },
-            **options,
+            guard=transport,
         )
         try:
             choice = data["choices"][0]

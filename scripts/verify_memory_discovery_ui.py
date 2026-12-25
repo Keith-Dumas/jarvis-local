@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis import qwen4
 from jarvis.agent import JarvisAgent
@@ -33,13 +34,6 @@ class Provider:
             "quote": row["text"],
         }
         yield {"message": {"content": json.dumps({"proposals": [proposal]})}, "done": True}
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def new_chat(page):
@@ -124,7 +118,7 @@ def main():
                         "button", name="Open chat", exact=True
                     ).click()
                     open_workspace(page, "library")
-                    page.locator("#open-knowledge").click()
+                    open_section(page, "library", "search")
                     page.locator("#library-options > summary").click()
                     page.locator("#knowledge-platform").fill("chatgpt")
                     open_workspace(page, "activity")

@@ -109,6 +109,24 @@ class AgentBudgetTests(test_release.Fixture):
         fn(*args)
         return self.team.get(key)
 
+    def test_four_hour_job_retains_final_review_after_old_cutoff(self):
+        def draft_and_review():
+            if self.local.call_count == 1:
+                self.now = 4000
+                return "Draft"
+            self.now = 14399
+            return "Final"
+
+        self.local.side_effect = draft_and_review
+        result = self.run_job(self.submit("parallel", peers=("cedar",), deadline=14400))
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["answer"], "Final")
+        self.assertEqual(result["deadline_s"], 14400)
+        self.assertEqual(self.calls[-1][2], 10400)
+        self.assertEqual(self.calls[-1][1], 32768)
+        self.assertEqual(self.turn.timeout, 1800)
+        self.assertFalse(self.team.cancel.is_set())
+
     def test_short_parallel_budget_adjusts_to_remaining_seconds_and_restores_runner(self):
         # Simulate the end of the longest individual reply, 32.1 seconds.
         self.phone.side_effect = lambda *a, **kw: self.phone_reply_at(32.1)

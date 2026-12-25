@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_compute_ui import snapshot as compute_snapshot
 from verify_operations_ui import Provider
 
 from jarvis.agent import JarvisAgent
@@ -57,6 +58,21 @@ def exercise(page, app, server):
                 expires_at=pc["expires_at"],
                 capabilities=["review", "coding"] if enabled else [],
             )
+            if pc.get("dedicated"):
+                worker.update(
+                    dedicated=True,
+                    saved_enabled=pc["saved_enabled"],
+                    compute_id=pc.get("compute_id"),
+                    revision=pc["revision"],
+                    reason="Mining only. Disable dedicated Compute mode first.",
+                )
+            elif pc.get("offline"):
+                worker.update(
+                    online=False,
+                    reason="Waiting for the registered worker.",
+                    compute_id="worker",
+                    switch_expires=3988353600,
+                )
             route.fulfill(json=dict(agents=[local, worker], job=None))
             return
         assert path == "/api/agents/inventory"
@@ -83,7 +99,9 @@ def exercise(page, app, server):
             pc.update(state="enabled", revision="b" * 64)
             message = "PC verified and enabled."
         elif action == "disable":
-            pc.update(state="paused", revision="c" * 64)
+            pc.update(saved_enabled=False, revision="c" * 64)
+            if not pc.get("dedicated"):
+                pc.update(state="paused")
             message = "PC paused."
         else:
             message = "PC verified. Still paused."
@@ -99,9 +117,29 @@ def exercise(page, app, server):
             )
         )
 
+    def compute(route):
+        assert route.request.method == "GET"
+        data = compute_snapshot()
+        data["devices"][1].update(dedicated=True, state="disabled")
+        if pc.get("offline"):
+            data["devices"][1].update(
+                dedicated=False,
+                switch_role=dict(
+                    mode="ai",
+                    agent="worker1",
+                    ready=True,
+                    busy=False,
+                    model=pc["model"],
+                    revision="c" * 64,
+                    expires=3988353600,
+                ),
+            )
+        route.fulfill(json=data)
+
     page.set_default_timeout(5000)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/agents**", agents)
+    page.route("**/api/compute", compute)
     page.goto(server.origin + "/#token=" + app.token)
     expect(page.locator("#shell")).to_be_visible()
     panel = page.locator("#settings-section-computers")
@@ -138,10 +176,75 @@ def exercise(page, app, server):
 
     panel.locator("#computers-agents").click()
     expect(pick).to_be_visible()
+    card = page.locator('#agent-roster [data-kind="ssh"]')
+    retry = card.get_by_role("button", name="Open Compute to retry AI")
+    expect(retry).to_have_count(0)
+    pc.update(offline=True)
+    page.locator("#refresh-agents").click()
+    expect(card).to_contain_text("Role switching expires")
+    expect(card).to_contain_text("Confirm AI")
+    expect(retry).to_be_enabled()
+    expect(pick).to_have_count(0)
+    assert card.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    retry.click()
+    device = page.locator('#compute-devices [data-key="pc:worker"]')
+    expect(device).to_be_focused()
+    expect(device.get_by_role("button", name="Retry AI", exact=True)).to_be_enabled()
+    expect(device.get_by_role("button", name="Confirm AI")).to_have_count(0)
+    assert actions == ["check", "enable"]
+    pc.update(offline=False)
+    page.evaluate("selectWorkspace('agents')")
+    expect(pick).to_be_visible()
+    expect(retry).to_have_count(0)
     expect(page.locator("#agent-prompt")).to_have_value("")
+    # A role change must remove a selected worker, even if its AI revision is unchanged.
+    pick.click()
+    page.locator("#agent-prompt").fill("Fictional test task")
+    run = page.locator('#agent-panel button[type="submit"]')
+    expect(run).to_be_enabled()
+    pc.update(state="dedicated", dedicated=True, saved_enabled=True, compute_id="worker")
+    page.locator("#refresh-agents").click()
+    card = page.locator('#agent-roster [data-kind="ssh"]')
+    expect(card).to_contain_text("Reserved for Compute")
+    expect(card.locator("input")).to_have_count(0)
+    expect(card.get_by_role("button", name="Enable", exact=False)).to_have_count(0)
+    expect(pick).to_have_count(0)
+    expect(run).to_be_disabled()
+    expect(page.locator('#agent-panel [data-device="local"]')).to_be_enabled()
+    page.locator("#agent-window-toggle").click()
+    expect(page.locator("#agent-window")).to_be_visible()
+    expect(card.get_by_role("button", name="Pause AI")).to_be_enabled()
+    # The Compute name differs from the AI registration. Navigation must use the
+    # matched Compute ID, close the modal and make no changes on either service.
+    card.get_by_role("button", name="Manage in Compute").click()
+    expect(page.locator("#agent-window")).not_to_be_visible()
+    expect(page.locator("#compute-view")).to_be_visible()
+    expect(page.locator("#compute-devices")).to_contain_text("Studio PC")
+    expect(page.locator('#compute-devices [data-key="pc:worker"]')).to_be_focused()
+    assert actions == ["check", "enable"]
     computers()
-    pause.click()
-    expect(panel).to_contain_text("PC paused.")
+    expect(panel).to_contain_text("Reserved for Compute")
+    expect(panel).to_contain_text("Pausing Compute keeps this PC reserved")
+    expect(check).to_have_count(0)
+    expect(enable).to_have_count(0)
+    expect(pause).to_have_text("Pause AI")
+    if page.viewport_size["width"] == 1360:
+        panel.locator("#computers-agents").click()
+        card.get_by_role("button", name="Pause AI").click()
+        expect(card).to_contain_text("AI access is paused")
+        computers()
+    else:
+        pause.click()
+        expect(panel).to_contain_text("PC paused.")
+    expect(panel).to_contain_text("AI access is paused")
+    expect(pause).to_have_count(0)
+    expect(check).to_have_count(0)
+    expect(enable).to_have_count(0)
+    panel.locator("#manage-compute-worker1").click()
+    expect(page.locator("#compute-view")).to_be_visible()
+    expect(page.locator('#compute-devices [data-key="pc:worker"]')).to_be_focused()
+    pc.update(state="paused", dedicated=False)
+    computers()
     expect(check).to_be_enabled()
     page.evaluate("selectWorkspace('agents')")
     expect(page.locator("#agent-panel")).to_contain_text(pc["label"])
@@ -210,7 +313,9 @@ def main():
                 server.shutdown()
                 thread.join(2)
         assert not provider.calls
-    print("Verified PC setup, expiry guidance, roster updates and privacy at 1360, 390 and 320px.")
+    print(
+        "Verified PC setup, reservations, expiry, roster updates and privacy at 1360, 390 and 320px."
+    )
 
 
 if __name__ == "__main__":

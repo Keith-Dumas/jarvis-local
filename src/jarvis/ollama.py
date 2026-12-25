@@ -181,14 +181,27 @@ class OllamaClient:
         )
 
     def chat_stream(
-        self, model, messages, tools=None, cancel=None, *, native_turn=None, required_tool=None
+        self,
+        model,
+        messages,
+        tools=None,
+        cancel=None,
+        *,
+        native_turn=None,
+        required_tool=None,
+        coding=False,
+        greedy=False,
     ):
         native_model = qwen4.canonical_model(model)
         if native_model:
             if native_turn is not None:
                 if native_turn.model != native_model:
                     raise StreamError("The native runner is using a different model")
-                if required_tool is None:
+                if required_tool is None and coding:
+                    yield from native_turn.chat_stream(messages, tools, greedy=True, reason=True)
+                elif required_tool is None and greedy:
+                    yield from native_turn.chat_stream(messages, tools, greedy=True)
+                elif required_tool is None:
                     yield from native_turn.chat_stream(messages, tools)
                 else:
                     yield from native_turn.chat_stream(messages, tools, required_tool=required_tool)

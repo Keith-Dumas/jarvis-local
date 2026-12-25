@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
-from verify_projects_ui import Provider
+from verify_projects_ui import Provider, open_section, open_workspace
 
 from jarvis import qwen4
 from jarvis.agent import JarvisAgent
@@ -36,13 +36,6 @@ class TierProvider(Provider):
     def chat_stream(self, model, messages, tools=None, cancel=None):
         self.calls.append((model, messages))
         yield {"message": {"content": "Model selected: " + model}, "done": True}
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def new_chat(page):
@@ -150,20 +143,20 @@ def main():
                         expect(page.locator(f"#{view}-view")).to_be_visible()
                     open_workspace(page, "chat")
                     open_workspace(page, "settings")
-                    page.locator("#settings-tab-models").click()
+                    open_section(page, "settings", "models")
                     expect(page.locator("#models-dialog")).to_contain_text("40.0 GiB RAM available")
                     assert not provider.calls
                     page.locator("#model-policy").select_option("adaptive")
                     page.get_by_role("button", name="Save default", exact=True).click()
                     expect(page.locator("#model-preference-result")).to_contain_text("Saved")
                     assert read_policy(db) == "adaptive"
-                    page.locator("#settings-tab-tools").click()
+                    open_section(page, "settings", "tools")
                     catalog = page.locator("#settings-section-tools")
                     expect(catalog).to_contain_text(str(settings.workspace))
                     expect(catalog).to_contain_text(str(settings.inbox))
                     catalog.get_by_text("read_file", exact=True).click()
                     expect(catalog).to_contain_text("path · string · required")
-                    page.locator("#settings-tab-tokens").click()
+                    open_section(page, "settings", "tokens")
                     expect(page.locator("#token-recommendations")).to_contain_text("High-memory")
                     # Sizing is read-only. The preview never calls a model or saves a draft.
                     check = page.locator("#check-capacity")
@@ -219,7 +212,7 @@ def main():
                     page.reload()
                     page.locator("#shell").wait_for(state="visible")
                     open_workspace(page, "settings")
-                    page.locator("#settings-tab-tokens").click()
+                    open_section(page, "settings", "tokens")
                     expect(page.locator("#context-token-budget")).to_have_value("16384")
                     expect(page.locator("#response-token-budget")).to_have_value("4096")
                     page.get_by_role("button", name="Use Qwen 4 estimate").click()
@@ -298,7 +291,7 @@ def main():
                     expect(page.locator("#send")).to_be_enabled()
                     assert provider.calls[-1][0] == TIERS["balanced"]["model"]
                     open_workspace(page, "settings")
-                    page.locator("#settings-tab-models").click()
+                    open_section(page, "settings", "models")
                     expect(
                         page.get_by_role("button", name="Use Heavy for this chat", exact=True)
                     ).to_be_disabled()
@@ -325,7 +318,7 @@ def main():
                     expect(page.locator("#messages .answer-evidence-button")).to_have_count(before)
                     memory["available"] = 24
                     open_workspace(page, "settings")
-                    page.locator("#settings-tab-models").click()
+                    open_section(page, "settings", "models")
                     page.locator("#model-policy").select_option("qwen4_abliterated")
                     page.get_by_role("button", name="Save default", exact=True).click()
                     expect(page.locator("#model-preference-result")).to_contain_text("Saved")

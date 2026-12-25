@@ -1,50 +1,44 @@
-# JARVIS Local · Switch AI models without starting over
+# JARVIS Local
 
-Import your ChatGPT conversations, Instagram messages and documents once.
-JARVIS gives your local AI models a shared, searchable library on your
-computer. You decide which facts they remember across chats.
+**Search your own archives, build software with a local model and ask a second PC to check its work.**
 
-Ask **“Where did we agree to meet?”** and open the message your model
-cites. In the offline demo, you can trace the meeting place and time back
-to the exact message in a fictional Instagram chat. No GPU, model download
-or personal files required.
+JARVIS keeps the library on your computer, so you can switch models without
+losing the evidence behind an answer. Ask *“Where did we agree to meet?”*
+and follow the citation to a message. Turn the plan into a packing app,
+inspect its source and come back to the same build tomorrow.
 
-Have a second PC? Let one model propose a code fix and another review it.
-Compare both drafts with the final answer and see how long each took.
-You choose which devices participate and what to share with outside
-assistants.
+**3.1.0 · Working prototype · Linux · Single user · Personal use license**
 
-**Working prototype · 2.5.0 · Linux · Single user · Source available for personal use**
+[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_1.md) · [Licensing](#licensing-and-acquisition-inquiries)
 
-[Watch the 34-second tour](docs/tour.webm) · [Try the offline demo](#try-the-offline-demo) · [See the test results](AGENT_RESULTS.md) · [Licensing and acquisition inquiries](#licensing-and-acquisition-inquiries)
+![JARVIS Home with a hiking project, a searchable library and a shortcut to model chat](docs/home-31.png)
 
-![Fictional hiking project in the JARVIS Local interface](docs/home.png)
+*The screenshots use a fictional hiking archive, simulated devices and sample model replies. The [earlier video tour](docs/tour.webm) shows an older interface.*
 
-## New in 2.5.0
+## Three ways to try it
 
-- [See the changes and upgrade steps](RELEASE_2_5.md). Find people on a
-  timeline, compare exports and trace a message back to its source.
-- [Review how the app learns](LEARNING_RESEARCH.md). Try a writing profile
-  with no training or compare three drafts without knowing which model
-  wrote each one. See [personal training](TRAINING.md) for prerequisites.
-- [Check local model latency](MODEL_PERFORMANCE.md), including the slower
-  first load and the faster follow-up questions in the benchmark.
-- [Find every screen](USER_GUIDE.md) or open Help in the app.
-- [Set up an external model](MODEL_TOOLS.md) and check what it can access.
-  In JARVIS press **Ctrl K** and type **external models**. **Tools** lists
-  real arguments, example prompts, approval requirements and project scope.
-- [Review the performance tests](PERFORMANCE_CHECKS.md) for chat, imports,
-  project search and reloading the interface.
+| What you want to do | Start here | What you need |
+| --- | --- | --- |
+| Look up a message and its sender | [Import a conversation](EXPORT_GUIDE.md) and open **Chat → Inbox** | Linux and Python. Search works with every model unloaded. |
+| Turn a request into a working file | [Build a small program](AI_APPS.md) in **Agents → Build here**, then reopen it in **My builds** | A compatible local Qwen setup. Checks also require a working sandbox and the matching tools. |
+| Check an answer on other hardware | [Compare three replies](USER_GUIDE.md#chat-with-models) under **Home → Chat with models** | A laptop model and two configured [workers](deploy/agents/README.md). The rest of the app works without workers. |
 
-## What you can evaluate
+## When is an extra computer worth it?
 
-| Try this | What to look for |
-| --- | --- |
-| [Import a conversation](EXPORT_GUIDE.md) | Search messages from multiple exports, check the speaker and open the original source. Reimporting a renamed ZIP should leave one copy in the index. |
-| [Review a memory](docs/memory.png) | Choose which proposed facts to save. The library and approved memories persist when you unload a model. |
-| [Compare two answers](AGENT_RESULTS.md) | Assign different roles to independent models. Inspect the drafts, elapsed time and final review. |
-| [Change who leads](SUBSCRIPTIONS.md) | Keep coordination on the laptop, use an eligible Codex sign-in, or transfer a task and replies by hand to another assistant. |
-| [Test another PC](COMPUTE.md) | Enroll a worker with a time limit, run an offline benchmark and follow its progress in Compute. |
+In one 18-task experiment, independent drafts with a final review solved
+**17/18** tasks. The laptop alone solved **12/18**. The extra work raised
+mean time from 6.5 to 22.6 seconds per task. In a separate experiment,
+splitting one 35B model across three computers made it slower and cost it
+one correct answer. The laptop remains the default.
+
+[Compare the four agent routes](AGENT_RESULTS.md) · [Read the hardware and model study](PROJECT.md#one-model-across-three-pcs)
+
+![Three replies to the same hike-planning question, followed by the laptop’s summary](docs/parallel-31.png)
+
+**Independent** keeps the three responses separate. **Parallel** adds a
+laptop summary. This temporary window sends typed text to the selected
+models without giving them Inbox or tool access. **Shared model** depends
+on a separate, machine-specific launcher that is excluded from this release.
 
 ## Try the offline demo
 
@@ -71,69 +65,34 @@ To try the interface, run `.venv/bin/jarvis serve --open` and choose
 [Check the inbox and storage settings](GETTING_STARTED.md) before starting
 it on a machine that already has JARVIS data.
 
-## Optional Compute workspace
+## Explore the project
 
-**Compute** is a separate workspace for PCs you manage. Start with an offline
-compression test. Choose a worker and thread count, monitor temperatures
-and stop one job or the whole queue. A worker can also run GPU memory tests.
-The laptop stays usable on its own.
-
-| What you want to do | Where to start |
+| Topic | Guide |
 | --- | --- |
-| Connect or remove a Linux PC | [Enroll a PC](COMPUTE.md#enroll-a-pc) |
-| Compare CPU and GPU results | [Run an offline test](COMPUTE.md#run-an-offline-test) and [check GPU readiness](COMPUTE.md#gpu-readiness) |
-| Schedule a bounded series | [Schedule tests](COMPUTE.md#schedule-tests-on-one-or-more-pcs) |
-| See projected earnings and costs | [Estimate hourly earnings](COMPUTE.md#estimate-hourly-earnings) |
-| Use an idle laptop | [Spare laptop compute](COMPUTE.md#spare-laptop-compute) |
+| Find a feature, control memory or change models | [Field guide](USER_GUIDE.md) · [Model and tool sheet](MODEL_TOOLS.md) · [Security Center](SECURITY_CENTER.md) |
+| Import and organize records | [Export formats](EXPORT_GUIDE.md) · [Optional text recognition](OCR.md) |
+| Create forms, build software or check a saved file | [AI Apps and Build Brief](AI_APPS.md) · [Rust checks](deploy/RUST_CHECK.md) |
+| Use another PC, phone or outside assistant | [PC workers](deploy/agents/README.md) · [Phone](PHONE_AGENT.md) · [Agent client](AGENT_CLIENT.md) · [Subscriptions](SUBSCRIPTIONS.md) |
+| Run a bounded utility job or monitor compute | [Utilities](deploy/utilities/README.md) · [Compute](COMPUTE.md) |
+| Review examples and evaluate personal writing | [Learning research](LEARNING_RESEARCH.md) · [Training](TRAINING.md) |
+| Inspect earlier experiments | [Two PCs](BENCHMARKS.md) · [Model latency](MODEL_PERFORMANCE.md) · [Performance checks](PERFORMANCE_CHECKS.md) · [2.5 notes](RELEASE_2_5.md) |
 
-**Mining is optional and off by default.** The installer includes no mining
-binaries and starts no jobs. An AI agent cannot enroll a Compute worker or
-approve a mining session. [Pool trials](COMPUTE.md#pool-mining) require
-separate third-party software, compatible hardware, acceptance of the
-provider's terms and manual review. Estimates are projections. A benchmark
-earns nothing and a reported share does not establish payment.
+## What ships
 
-## Choose who reviews the work
+The source, installer, demo and tests target one Linux user. You supply
+the model weights and optional runtimes. Local chat supports a separate
+server such as Ollama. Native coding and laptop review features need the
+supported Qwen setup. Frame Studio, mobile apps and a working shared-model
+cluster are separate installations. See the [setup limits](GETTING_STARTED.md).
 
-![A simulated Codex review of a laptop and second PC solving a pagination problem](docs/subscription.png)
-
-*Fictional task and simulated timings. The [live Codex test](AGENT_RESULTS.md#one-codex-led-coding-task)
-used a different problem.*
-
-- **Agents → Use subscription** offers a Codex plan and final review through
-  the signed-in CLI. ChatGPT, Claude and other assistants also have a manual
-  copy-and-paste workflow. **OpenAI API** is a separate, metered option.
-- PC workers adapt their reply limits to context space, time remaining and
-  measured speed. JARVIS labels unfinished drafts and shows individual replies.
-- **Review on laptop** lets you reuse available work after a timeout.
-  Review the new draft before submitting it.
-
-Outside review shares the submitted task and excerpts of worker replies.
-JARVIS leaves your library out of agent tasks unless you supply material
-yourself. [Check prerequisites, recipients and costs](SUBSCRIPTIONS.md).
-
-## Does adding a second computer help?
-
-In one comparison on 18 synthetic tasks, **Parallel answers** passed
-**17/18** and the laptop alone passed **12/18**. The parallel route took
-**22.6 seconds** per task on average versus **6.5 seconds** on the laptop.
-It also made more model calls. The experiment cannot isolate the effect of
-the extra computer. [See the methods, limitations and all four routes](AGENT_RESULTS.md).
-
-## Prototype scope
-
-Text search and the demo work without a GPU. Local chat needs a separate
-model server such as Ollama. Laptop-led and subscription tasks currently
-require the specific native Qwen 4 SC117 setup. A trusted remote worker can
-handle a separate task independently. Model weights, training runtimes and
-remote hosts are separate installations.
-
-This proof of concept targets one Linux user. Keep the interface on
-loopback. A production deployment would need independent security review,
-broader hardware testing and validation on new tasks. Check source citations
-and test proposed code before relying on an answer.
-
-[Explore the architecture](docs/architecture.svg) · [View the library](docs/library.png) · [See a local chat](docs/chat.png) · [Compare local agents](docs/agents.png)
+- An external review can send the task and worker excerpts outside the PC.
+  Check the selected recipients and costs before submitting it.
+- Security views help inspect local signals. They cannot establish a
+  person's identity or guarantee that a system is safe.
+- Compute jobs are separate from agent requests. Mining is optional and
+  off by default. The installer contains no mining binaries.
+- This is an AI-assisted independent project. [Read the case study](PROJECT.md)
+  for the design, the developer's role, benchmark methods and known failures.
 
 ## Licensing and acquisition inquiries
 
@@ -151,31 +110,6 @@ owner for written permission before commercial use, hosting for others or
 redistribution. GitHub's built-in rights, including forking on GitHub, remain
 intact. This is source-available software with limits on reuse. The license
 does not cover third-party models or your personal data.
-
-## Find your way around
-
-| To do this | Open |
-| --- | --- |
-| Ask your local model a question | **Chat** |
-| Search a ZIP and see who said what | **Library → Search** |
-| Confirm your identity and review proposed facts | **Memory → Accounts** and **Review queue** |
-| Inspect training examples before approving a dataset | **Learning** |
-| Send a separate task to one or more devices | **Agents** |
-| Monitor hardware and run offline tests | **Compute** |
-| Verify, enable or pause a registered PC | **Settings → Computers** |
-| Authorize a phone for one hour | **Settings → iPhone** |
-
-## Optional features
-
-- [Extract text from selected PDF pages](OCR.md).
-- [Prepare a reviewed dataset and check an adapter](TRAINING.md).
-- [Connect an iPhone](PHONE_AGENT.md) with a verified public-key pin and a
-  time-limited grant. Keep your phone API key private.
-- [Prepare a temporary PC](deploy/agents/README.md) for independent tasks.
-  Use one restricted key per machine and set an expiration.
-- [Delegate a selected snippet](AGENT_CLIENT.md) through the local client.
-  Agents can give incorrect answers. Review the suggested change and test
-  it before applying it.
 
 ## Protect your data
 

@@ -209,16 +209,39 @@ def verify(tmp, provider):
             "/style.css",
             "/app.js",
             "/operations.js",
+            "/build_shelf.js",
+            "/build_shelf.css",
+            "/build_verify.js",
+            "/build_verify.css",
+            "/task_notebook.js",
+            "/task_notebook.css",
+            "/write_review.js",
+            "/write_review.css",
             "/computers.js",
             "/compute.js",
             "/compute_pool.js",
             "/compute_spare.js",
+            "/protection.js",
+            "/protection.css",
+            "/protection_devices.js",
+            "/protection_devices.css",
+            "/defense.js",
+            "/defense.css",
+            "/security_drills.js",
+            "/security_drills.css",
+            "/customize.js",
+            "/customize.css",
+            "/security_entry.css",
         ):
             check(get(path, False), "Missing web asset")
         check(
             get("/api/agents/inventory") == {"limit": 8, "pcs": [], "issues": []},
             "Unexpected PC registrations on new installation",
         )
+        check(get("/api/task-notebook")["items"] == [], "Unexpected saved tasks")
+        check(get("/api/builds")["builds"] == [], "Unexpected workspace builds")
+        get("/api/defense", False)
+        check(get("/api/defense/archive") == {"reports": []}, "Unexpected archived reports")
         get("/api/compute", False)
         hub = get("/api/compute")
         check(

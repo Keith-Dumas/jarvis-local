@@ -30,7 +30,7 @@ from jarvis import compute_dedicated, compute_pool  # noqa: E402
 from jarvis import compute_nodes as nodes  # noqa: E402
 
 
-def remote(target, body, binary=None):
+def remote(home, target, body, binary=None):
     code = source("dual_install.py").decode()
     # Private unlinked temporary input lets ssh stream the payload with bounded
     # memory. The archive, its configuration and credentials never enter argv.
@@ -42,7 +42,11 @@ def remote(target, body, binary=None):
                 shutil.copyfileobj(file, stream, 1 << 20)
         stream.seek(0)
         result = subprocess.run(
-            [*nodes.SSH, nodes.check_target(target), "/usr/bin/python3 -I -c " + shlex.quote(code)],
+            [
+                *nodes.SSH,
+                *nodes.ssh_target(home, target),
+                "/usr/bin/python3 -I -c " + shlex.quote(code),
+            ],
             stdin=stream,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -111,7 +115,7 @@ def change(registry, name, archive, folder):
         if active:
             marker.rename(pending)
         try:
-            remote(item["target"], body)
+            remote(root.parent, item["target"], body)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ValueError("Disabled locally. Retry disable to confirm worker cleanup.") from None
         pending.unlink()
@@ -137,7 +141,7 @@ def change(registry, name, archive, folder):
         if not active and not retry:
             create_pending(pending, doc)
         try:
-            remote(item["target"], body, Path(temp) / "wildrig-ng")
+            remote(root.parent, item["target"], body, Path(temp) / "wildrig-ng")
             current()
             if record(marker if active else pending, expected, previous) != doc:
                 raise ValueError

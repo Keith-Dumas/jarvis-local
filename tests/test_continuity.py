@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import test_release
 
+from jarvis import model_controls, qwen4
 from jarvis.background import BackgroundJobs
 from jarvis.database import Database
 from jarvis.import_service import ImportService, InboxWatcher
@@ -136,6 +137,49 @@ class ContinuityTests(test_release.Fixture):
         with patch.object(self.service, "import_path", side_effect=AssertionError("paused")):
             watcher.poll()
         self.assertTrue(BackgroundJobs(self.agent).imports_paused())
+
+    def test_native_only_summary_is_bounded_and_still_requires_review(self):
+        self.agent.settings = replace(self.settings, chat_model=qwen4.ABLITERATED_MODEL)
+        model_controls.save_token_budget(self.db, 4096, 512, native=True)
+        jobs = BackgroundJobs(self.agent)
+        scope = {"query": "Cedar", "filters": {"platform": "instagram"}}
+        jobs.enqueue("summary", scope)
+        job = jobs.next_job()
+
+        def cited(turn, messages):
+            self.assertEqual(turn.model, qwen4.ABLITERATED_MODEL)
+            self.assertEqual((turn.context, turn.response_tokens), (4096, 512))
+            self.assertIsNone(turn.adapter)
+            label = re.search(r"K[0-9a-f]{16}", messages[-1]["content"])[0]
+            yield {"message": {"content": f"Cedar uses a local database [{label}]."}, "done": True}
+
+        with (
+            patch.object(self.provider, "models", side_effect=OSError("offline")) as inventory,
+            patch.object(self.provider, "chat_stream") as external,
+            patch.object(qwen4.ModelTurn, "chat_stream", cited),
+            patch("jarvis.background.release_idle") as release,
+        ):
+            jobs.step(job)
+        release.assert_called_once_with(self.db.path)
+        inventory.assert_not_called()
+        external.assert_not_called()
+        self.assertEqual(jobs.list()[0]["status"], "complete")
+        self.assertFalse(jobs.summaries.recall("Cedar"))
+        self.assertEqual(jobs.summaries.list("draft")[0]["model"], qwen4.ABLITERATED_MODEL)
+
+    def test_unavailable_selected_native_model_never_forwards_summary(self):
+        self.agent.settings = replace(self.settings, auto_route=True)
+        model_controls.save_policy(self.db, "qwen4_abliterated")
+        jobs = BackgroundJobs(self.agent)
+        jobs.enqueue("summary", {"query": "Cedar", "filters": {"platform": "instagram"}})
+        with (
+            patch.object(qwen4, "assets", return_value=None),
+            patch.object(self.provider, "chat_stream") as external,
+        ):
+            jobs.step(jobs.next_job())
+        external.assert_not_called()
+        self.assertEqual(jobs.list()[0]["status"], "error")
+        self.assertFalse(jobs.summaries.list())
 
     def test_summary_citations_explicit_save_recall_archive_and_cancel(self):
         service = SummaryService(self.db, self.retriever, self.provider, self.settings)

@@ -156,6 +156,20 @@ def native_default(agent, policy):
     return bool(qwen4.canonical_model(agent.settings.chat_model))
 
 
+def validate_think(think, agent, policy, model, budget):
+    if type(think) is not bool:
+        raise ValueError("Think must be true or false.")
+    if not think:
+        return
+    native = qwen4.canonical_model(model) if model else native_default(agent, policy)
+    if not native:
+        raise ValueError("Select a local Qwen 4 model to use Think.")
+    if budget["response_tokens"] < qwen4.MIN_REASONING_REPLY:
+        raise ValueError(
+            f"Set the Qwen reply limit to at least {qwen4.MIN_REASONING_REPLY} tokens to use Think."
+        )
+
+
 def token_profiles(agent, policy):
     # Both profiles must reflect the same saved state even if another tab
     # changes the shared default during a status refresh.
@@ -294,6 +308,19 @@ def snapshot(agent, *, gpu=None, inventory=None, refresh=False):
         )
     policy = read_policy(agent.database)
     budgets = token_profiles(agent, policy)
+    context_estimate = qwen4.context_capacity(memory, gpu)
+    # The parked runner already owns some of the GPU memory counted as used.
+    # Credit only its actual window, never an unused part of the saved ceiling.
+    # This display estimate does not change admission checks for a new load.
+    idle = agent.warm.snapshot() if agent.warm else None
+    if (
+        idle
+        and idle["idle_seconds_left"] > 0
+        and idle["name"] in installed
+        and qwen4.canonical_model(idle["name"])
+    ):
+        resident = min(idle["context_tokens"], budgets["qwen4_budget"]["context_tokens"])
+        context_estimate = max(context_estimate, resident)
     return {
         "policy": policy,
         **budgets,
@@ -309,7 +336,7 @@ def snapshot(agent, *, gpu=None, inventory=None, refresh=False):
             "gpus": devices,
             "gpu_state": gpu["state"],
         },
-        "qwen4_context_max": qwen4.context_capacity(memory, gpu),
+        "qwen4_context_max": context_estimate,
         "qwen4_limit": qwen4.MAX_CONTEXT,
         "qwen4_windows": qwen4.LONG_WINDOWS,
         "token_limits": {

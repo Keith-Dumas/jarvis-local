@@ -1,10 +1,11 @@
-# Start using JARVIS Local 2.5
+# Start using JARVIS Local 3.1
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
 computer, phone and GPU are optional for this first run.
 
 [Find every screen](USER_GUIDE.md) · [Connect a model and check tool permissions](MODEL_TOOLS.md)
+· [Build apps and find saved files](AI_APPS.md)
 
 ## 1. Install on Linux
 
@@ -33,7 +34,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `2.5.0`. The installer creates a private `.venv` and checks the
+Expect `3.1.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package
@@ -100,7 +101,7 @@ in screenshots or paste it into an issue. The server listens on this computer
 at `127.0.0.1`, normally on port `8765`. Do not forward the port.
 
 Open **Home**. An unavailable model is expected if you have not set one up.
-Check the folder shown in **Library → Imports** before you scan anything.
+Check the folder shown in **Library → Inbox and files → Imports** before you scan anything.
 Use **Ctrl+C** in the terminal to stop the server, including before restarting
 it with different settings. Closing the browser leaves the server running.
 
@@ -119,17 +120,18 @@ existing data.
 
 On a new installation choose **Home → Try a sample note**. Review the
 fictional note and choose **Upload to inbox**. After indexing, search
-for `Fernlight` in **Library**. If automatic scanning is paused, use
-**Scan inbox now** in an empty test inbox. The sidebar also links directly
-to **Inbox**, **Models**, **Tokens** and **Tools**. Use **Ctrl+K** to find a feature.
+for `Fernlight` in **Library → Browse → Search**. If automatic scanning is
+paused, use **Scan inbox now** in an otherwise empty test inbox. Open **More
+tools** in the sidebar for **Inbox**, **Models**, **Tokens** and **Tools**.
+Press **Ctrl+K** to find a feature by name.
 
 To test with a file of your own instead, try the following steps.
 
 1. Save a plain text file containing “The garden contains silvermaple flowers”
    in the inbox. For this test use an empty inbox with only the sample file.
-2. In **Library → Imports**, choose **Scan inbox now**. A manual scan checks
+2. In **Library → Inbox and files → Imports**, choose **Scan inbox now**. A manual scan checks
    the whole inbox, including when automatic watching is off.
-3. In **Library → Search**, search for `silvermaple`. Open the hit and verify
+3. In **Library → Browse → Search**, search for `silvermaple`. Open the hit and verify
    the sentence and source filename. You can also search from a second
    terminal without loading an embedding model.
 
@@ -160,9 +162,11 @@ need one chat model to begin.
 .venv/bin/jarvis ask "Give me a one-sentence greeting." --model qwen3.5:4b --no-stream
 ```
 
-In **Models**, choose **Refresh availability**. In **Chat**, select the same installed model and start a new conversation.
-Ask “What flowers does the garden contain in my imported file?” Check
-the source behind the answer. Model quality and tool support vary.
+Open **Settings → Models and tools → Models** and choose **Refresh availability**.
+Start a new **Chat** and select the same model below the message box. Use
+**Inbox** to search for `Fernlight` or `silvermaple`, choose **Ask about
+this** and ask for a one-sentence summary. Check the source behind the answer.
+Model quality and tool support vary.
 
 - **A larger model** such as `qwen3.5:9b` is an option if your machine can
   run it. The automatic router can choose different installed models. For a
@@ -174,7 +178,9 @@ the source behind the answer. Model quality and tool support vary.
 - **Native Qwen 4** uses a separately installed llama.cpp runner, specific
   GGUF shards and verification metadata. The Python package does not
   provide them. The agent panel's laptop coordinator requires its native
-  Qwen 4 profile. Regular Ollama chat works independently of that feature.
+  Qwen 4 profile. **Build here** and the laptop option in **Chat with models**
+  use the native setup too. Start in ordinary **Chat** if you installed
+  only Ollama.
 
 ```bash
 JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
@@ -182,7 +188,8 @@ JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
 
 ### How many tokens can this computer use?
 
-Open **Tokens**, pick an installed model and choose **Check hardware**.
+Open **Settings → Models and tools → Tokens**, pick an installed model and
+choose **Check hardware**.
 This reads local hardware and model metadata without loading the model,
 sending a prompt or changing your settings. **Loaded window** shows the
 runner's current allocation when available. **Estimated fresh load** uses
@@ -194,7 +201,13 @@ form. Check the scope before choosing **Save allocation**. The native
 setting covers both Qwen 4 profiles. The shared setting applies to all
 models using that default. The reply budget is part of the total window.
 
-## 5. Choose an agent
+## 5. Try agents and builds when ready
+
+For temporary conversations use **Chat → Chat with models**. **One model**
+uses native Qwen on the host. **All three** uses that model and two enrolled
+PCs. **Shared model** is experimental and requires a separate private
+launcher that the public release does not include. Pairing PCs alone will
+not enable it. See [what each mode shares](USER_GUIDE.md#chat-with-models).
 
 Select **Agents** in the sidebar. **Devices** shows the model, availability
 and capabilities of each registered device. **Refresh** updates the roster.
@@ -219,19 +232,21 @@ of completed replies. Edit it and select **Run task** when ready. Reconnecting
 to the service never submits the task a second time. Restarting the service
 clears in-memory task results. Save any answers you need first.
 
-Open **Time limit → Stop waiting after** to choose 1, 2, 5, 15 or 30 minutes.
+Use the clock selector beside the task mode to choose 1, 2, 5, 15 or
+30 minutes, or 1, 2 or 4 hours. The limit includes the final review.
+**Build here** and individual approvals have their own timers.
 The default is 15 minutes for the whole task. At the limit JARVIS requests
 cancellation. Check the device before retrying because it may still be finishing.
 
 - **Laptop only** and multi-agent synthesis need the native Qwen 4 SC117
   profile. If you only installed Ollama, start in **Chat** instead.
-- **Manage PCs** opens **Settings → Computers**. First use the
+- **Manage PCs** opens **Settings → Devices → Computers**. First use the
   [Linux worker kit](deploy/agents/README.md) on a trusted PC. JARVIS discovers
   up to eight registrations locally. It does not scan the network.
   Choose **Check** to verify the worker without sending a task. **Enable**
   verifies it again before making it available. **Pause** blocks new tasks.
   To retire a PC, follow the removal guide in the kit.
-- **iPhone setup** opens **Settings → iPhone**. Follow the
+- **iPhone setup** opens **Settings → Devices → iPhone**. Follow the
   [phone guide](PHONE_AGENT.md) to load a compatible text model and start
   its local server manually in OnDevice. Keep the app open and the phone
   unlocked. Test a sample before authorizing the model. Authorization lasts
@@ -242,6 +257,12 @@ cancellation. Check the device before retrying because it may still be finishing
 
 **Save team** remembers the selection in this browser. Check the recipients
 again each time you send.
+
+For a first program, open **Agents → Build here** with a specific filename
+and test in your request. Check every proposed write. **My builds** in
+Chat or Agents shows the saved files. For a form that runs inside JARVIS,
+choose **Build AI app** instead. The [app guide](AI_APPS.md) explains which
+actions need a model and how to reopen a design.
 
 ### Optional outside review
 

@@ -43,9 +43,21 @@ class Provider:
 
 def open_workspace(page, view):
     button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
+    if not page.locator("#sidebar").is_visible():
         page.locator("#menu").click()
+    if not button.is_visible():
+        page.locator("#workspace-more").click()
     button.click()
+
+
+def open_section(page, view, section):
+    tab = page.locator(f'#{view}-tools [aria-controls="{view}-section-{section}"]')
+    if not tab.is_visible():
+        page.locator(f"#{view}-category").select_option(tab.get_attribute("data-category"))
+        if tab.get_attribute("aria-selected") == "true":
+            expect(tab).to_be_visible()
+            return
+    tab.click()
 
 
 def new_chat(page):

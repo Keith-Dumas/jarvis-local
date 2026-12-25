@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from verify_instagram_learning_ui import OWNER, add_thread
+from verify_projects_ui import open_workspace
 from verify_quick_find_ui import fixture
 
 from jarvis import qwen4_trial
@@ -33,7 +34,7 @@ def exercise(page, server):
 
     page.route("**/*", local)
     page.goto(server.origin + "/#token=" + server.app.token)
-    page.get_by_role("button", name="Learning", exact=True).click()
+    open_workspace(page, "learning")
     ui = page.locator("#learning-view")
     ui.get_by_role("button", name="New Instagram conversations", exact=True).click()
     checks = ui.get_by_role("checkbox", name="Include this reply")

@@ -16,20 +16,84 @@ const summaryButton=node('button','Draft a continuity note','quiet');summaryButt
 continuity.append(searchKnowledge);
 const activeKnowledgeFilters=node('p','','active-filters');activeKnowledgeFilters.id='knowledge-active-filters';continuity.append(activeKnowledgeFilters);
 const knowledgeResults=node('div');knowledgeResults.id='knowledge-results';continuity.append(knowledgeResults);
-function knowledgeScope(){const filters={};for(const [key,input] of Object.entries(filterFields)){if(key!=='query'&&input.value.trim())filters[key]=input.value.trim();}return {query:filterFields.query.value.trim(),filters};}
+function knowledgeScope(){
+  const filters={};
+  for(const [key,input] of Object.entries(filterFields)){
+    const value=input.value.trim();
+    if(key==='query'||!value)continue;
+    // The platform examples are capitalized, but the index uses exact lowercase
+    // platform IDs. Never change the case of sender names or other exact filters.
+    filters[key]=key==='platform'&&/^(instagram|chatgpt|github)$/i.test(value)?value.toLowerCase():value;
+  }
+  return {query:filterFields.query.value.trim(),filters};
+}
 function recordButton(recordId,label='Open original record'){const button=node('button',label,'quiet');button.onclick=csafe(()=>openRecord(recordId));return button;}
 function contextCard(item){const card=node('div',undefined,'card');card.append(node('strong',(item.author||'Unknown speaker')+' · '+(item.role||'')+' · '+(item.occurred_at||'Unknown date')),node('pre',item.content));card.append(recordButton(item.id));return card;}
-let knowledgeRequest=0,continuityRequest=0;
-function updateKnowledgeFilters(){const scope=knowledgeScope();const labels={platform:'Platform',author:'Speaker',from_date:'From',to_date:'Through',thread_id:'Thread',repository:'Repository',project_id:'Project'};activeKnowledgeFilters.textContent=Object.entries(scope.filters).map(([key,value])=>(labels[key]||key)+': '+(key==='project_id'?filterFields[key].selectedOptions[0]?.textContent||value:value)).join(' · ')||'Scope: whole library';if(typeof updateProcessingScope==='function')updateProcessingScope();}
-searchKnowledge.addEventListener('input',()=>{knowledgeRequest++;findKnowledge.disabled=false;updateKnowledgeFilters();});
-searchKnowledge.addEventListener('change',()=>{knowledgeRequest++;findKnowledge.disabled=false;updateKnowledgeFilters();});
-searchKnowledge.onsubmit=async event=>{event.preventDefault();const request=++knowledgeRequest;findKnowledge.disabled=true;continuityNotice.textContent='';updateKnowledgeFilters();try{
-  const results=await api('continuity/search',{...knowledgeScope(),semantic:semanticToggle.checked});if(request!==knowledgeRequest)return;knowledgeResults.replaceChildren(node('p',results.length+(results.length===1?' matching excerpt':' matching excerpts')+' (up to 10).','muted'));
-  for(const item of results){const card=node('article',undefined,'card');card.append(node('h3',item.title||item.path),node('small',item.source_id+' · '+item.match+' · '+(item.occurred_at||'Unknown date')),node('pre',item.text));if(item.record_id)card.append(recordButton(item.record_id));if(item.conversation)card.append(conversationAttribution(item));
-    if(item.thread_id){const focus=node('button','Focus this conversation','quiet');focus.onclick=()=>{filterFields.thread_id.value=item.thread_id;filterFields.platform.value=item.platform;filterFields.query.value='';knowledgeRequest++;updateKnowledgeFilters();};card.append(focus);}
-    if(item.context?.length){const details=node('details');details.append(node('summary','Nearby messages · chronological export context'));for(const row of item.context)details.append(contextCard(row));card.append(details);}knowledgeResults.append(card);
+let knowledgeRequest=0,continuityRequest=0,knowledgeKey='';
+function updateKnowledgeFilters(){
+  const scope=knowledgeScope();
+  const key=JSON.stringify([scope,semanticToggle.checked]);
+  if(key!==knowledgeKey){
+    knowledgeKey=key;
+    knowledgeRequest++;
+    findKnowledge.disabled=false;
+    knowledgeResults.replaceChildren();
   }
-}catch(error){if(request===knowledgeRequest)continuityNotice.textContent=error.message;}finally{if(request===knowledgeRequest)findKnowledge.disabled=false;}};
+  const labels={platform:'Platform',author:'Speaker',from_date:'From',to_date:'Through',thread_id:'Thread',repository:'Repository',project_id:'Project'};
+  activeKnowledgeFilters.textContent=Object.entries(scope.filters).map(([key,value])=>(labels[key]||key)+': '+(key==='project_id'?filterFields[key].selectedOptions[0]?.textContent||value:value)).join(' · ')||'Scope: whole library';
+  if(typeof updateProcessingScope==='function')updateProcessingScope();
+}
+searchKnowledge.addEventListener('input',updateKnowledgeFilters);
+searchKnowledge.addEventListener('change',updateKnowledgeFilters);
+searchKnowledge.onsubmit=async event=>{
+  event.preventDefault();
+  updateKnowledgeFilters();
+  const request=++knowledgeRequest;
+  const current=()=>request===knowledgeRequest&&knowledgeKey===JSON.stringify([knowledgeScope(),semanticToggle.checked]);
+  findKnowledge.disabled=true;
+  continuityNotice.textContent='';
+  knowledgeResults.replaceChildren();
+  try{
+    const results=await api('continuity/search',{...knowledgeScope(),semantic:semanticToggle.checked});
+    if(!current())return;
+    const limited=results.some(item=>item.search_limited);
+    const fallback=results.some(item=>item.match==='project_context');
+    const count=results.length+(results.length===1?' excerpt':' excerpts')+' (up to 10).';
+    knowledgeResults.append(node('p',count+
+      (fallback?' Project context may include excerpts without your search words.':'')+
+      (limited?' Partial search. Try a more specific phrase.':''),'muted'));
+    for(const item of results){
+      const card=node('article',undefined,'card');
+      const match=item.partial_match?'Matches some search terms':item.match;
+      card.append(node('h3',item.title||item.path),
+        node('small',item.source_id+' · '+match+' · '+(item.occurred_at||'Unknown date')),node('pre',item.text));
+      if(item.record_id)card.append(recordButton(item.record_id));
+      if(item.conversation)card.append(conversationAttribution(item));
+      if(item.thread_id){
+        const focus=node('button','Focus this conversation','quiet');
+        focus.onclick=()=>{
+          filterFields.thread_id.value=item.thread_id;
+          filterFields.platform.value=item.platform;
+          filterFields.query.value='';
+          updateKnowledgeFilters();
+          findKnowledge.focus();
+        };
+        card.append(focus);
+      }
+      if(item.context?.length){
+        const details=node('details');
+        details.append(node('summary','Nearby messages · chronological export context'));
+        for(const row of item.context)details.append(contextCard(row));
+        card.append(details);
+      }
+      knowledgeResults.append(card);
+    }
+  }catch(error){
+    if(current())continuityNotice.textContent=error.message;
+  }finally{
+    if(request===knowledgeRequest)findKnowledge.disabled=false;
+  }
+};
 summaryButton.onclick=csafe(async()=>{await api('continuity/enqueue',{kind:'summary',scope:knowledgeScope()});continuityNotice.textContent='Summary queued. Review it in Library → Notes when it finishes.';await refreshContinuity();});
 const jobSection=node('details');jobSection.open=true;jobSection.append(node('summary','Background processing'));
 jobSection.append(node('p','Jobs use local models. Pause them before gaming. Indexing yields between batches; requests already running may take up to 30 seconds to finish.','muted'));

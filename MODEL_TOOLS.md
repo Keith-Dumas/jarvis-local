@@ -1,5 +1,7 @@
 # Model setup and tool reference
 
+[Build AI apps or connect a standalone program](AI_APPS.md) with the one-shot `jarvis-ask` client. It reads a task on standard input and returns a JSON answer.
+
 In JARVIS press **Ctrl K**, type **external models** and press Enter. Use
 the selector to see setup steps for each route. **Models → Set up external
 AI models** opens the same guide. Opening a guide never sends a prompt.
@@ -148,24 +150,143 @@ the loaded model, and run a sample. A successful test allows a separate
 one-hour authorization in Agents. See the [phone guide](PHONE_AGENT.md)
 for USB, disconnection, pin changes and manual tests.
 
+## Ask for an action
+
+- Type `/tools` in Chat for the available tools, exact workspace and approval
+  requirements. Project and read-only policies change this list.
+- For a small program, ask “Create a Python script called total.py that
+  prints the sum of 1 through 5. Run it and verify the output.” A follow-up
+  such as “Change it to sum through 6 and test it” can use the last build.
+- To request a workspace build explicitly, start with `/build`. A focused
+  coding turn can use `list_files`, `read_file`, `write_file` and
+  `run_command`. Include a documentation link in your own request to make
+  `read_page` available. Personal archive retrieval is skipped. JARVIS can ask for
+  a missing step, fold repeated reads and use failed checks to guide repairs
+  within the turn limit. A new write invalidates earlier checks.
+- Try “Build a small original Rust terminal game with adjacent block mining,
+  placement and movement using the standard library.” With the
+  [optional compiler](deploy/RUST_CHECK.md), approve the source write, then
+  the check such as `rustc game/main.rs`. The Rust-only path compiles and
+  links in isolation. Cargo, downloaded packages, playing the game and keeping
+  the binary are outside this check. A successful compile cannot verify gameplay.
+- Use **Agents → Build here** or [Build from review](AI_APPS.md#build-a-first-program)
+  to build with the laptop model inside Agents. A worker's text or proposal
+  cannot execute an action. Writes and sandbox checks need separate approvals.
+- Find the saved source under **Agents → My builds** or type `/builds` in
+  Chat. **Find saved files** on a completed reply brings matching files to
+  the top. Search for `AI app` to reopen a saved form. For a preview you
+  closed before saving, try [Restore design](AI_APPS.md#save-or-recover-a-design)
+  in the same tab.
+- Check the badge for **Script**, **Test runner** or **Compile check**.
+  It applies only to the matching file contents. Read the output to verify
+  which tests ran and whether the program produced the expected result.
+- To change JARVIS itself visually, use the **Appearance** shortcut or type
+  `/appearance` in Chat and choose **Open appearance**. Preview a theme,
+  accent, spacing or text size. **Apply changes** saves in this browser.
+  **Undo** restores the previous look. Creating a workspace prototype does
+  not patch the installed application.
+
+## Use a Web or LAN page
+
+Each approval covers one read from the laptop. Read-only mode disables
+page reads. Choose the route based on who should see the text.
+
+**To let your chat model read a page**, choose **Chat → Web / LAN**, paste
+the URL and choose **Add to message**. This edits the draft. Send it, then
+check the exact address when JARVIS asks. Choose **Allow this action** or
+**Deny**. You can also type “Use read_page on https://example.org/ and
+summarize it.” Up to three distinct eligible links from this message can
+be requested, each with its own approval. The page excerpt goes to the
+selected model for this turn. Your message and the model’s reply stay in
+local history, including any text the model quotes.
+
+**Agents → Build here** can use documentation when you include the URL in
+your own task. Try “Use read_page on https://docs.python.org/3/library/csv.html
+and build a small Python CSV reader. Include a headless self-test and run it.”
+Review the page read, file write and test separately. The test sandbox stays
+offline. A Python syntax check alone cannot establish how the program behaves.
+
+**To choose what the agents see**, use **Agents → Web / LAN**.
+
+1. Paste the URL and choose **Review address**. That check stays local.
+   **Allow once** contacts the server and opens a preview for you.
+2. Highlight a passage and choose **Add selection**, or choose **Add to
+   task** for the whole preview. Both include the URL. Choose **Cancel**
+   to leave the task unchanged.
+3. Check the draft and recipients before **Run task**. It starts on
+   **Laptop only** with workspace actions off. Other workers you select
+   will receive the quoted text and address. For a coding session, clear
+   the editor and type your own **Build here** request with the link.
+
+**If the address is rejected**, copy the final page URL after any redirects.
+Use public HTTPS or a private IPv4 address on your LAN. LAN pages support
+HTTP on port 80 and HTTPS on port 443. HTTP is unencrypted. Remove any
+fragment, sign-in details or tokens. LAN addresses cannot include a query.
+Public pages support a few documentation options such as `?lang=en`.
+
+The server sees the requesting IP and address. JARVIS sends no cookies,
+follows no redirects and runs no page scripts. Use short UTF-8 text, HTML,
+Markdown or JSON pages. The reader accepts up to 1 MiB and returns up to
+5,000 characters of page content. Treat that text as untrusted and check
+it against the source before acting on it.
+
 ## Personal chat tool sheet
+
+**Chat → Inbox** lets you choose a text excerpt before asking a question.
+For a model-directed text search use `inbox_search` with a short `query`,
+optional `platform` (`all`, `chatgpt`, `instagram` or `github`) and
+`owner_only` for attributed messages. It searches indexed Inbox receipts.
+The first page is 0. When a result has `has_more`, keep the topic and
+filters unchanged and increment `page` by one to see eight more excerpts.
+The highest page is 9. Stop when the evidence answers the question.
+Treat `partial_match` as a topic to verify. A limited search cannot prove
+that a message was never sent. Use `inbox_manifest` to locate original
+files and `search_knowledge` for the broader library. Project chats keep
+their own scope.
+
+**My builds → Search code** looks up definitions and imports in supported
+Python, Rust, JavaScript and TypeScript files. The `code_map` tool accepts
+a workspace-relative `path` and optional `query`. It reads up to 96 files
+and 2 MiB in total, with 128 KiB per file, returning up to eight results.
+It can miss symbols, generated files and unusual syntax. Read the current
+file before proposing an edit. Neither new tool is available to remote
+agent proposals.
 
 Open **Tools** to see the live catalog, real input names, paths and examples.
 Search by name or purpose. Filters show reads, actions needing consent and
 tools usable in project chats. Under read-only policy, approval tools are
-absent. A configured inbox enables the full set of 18. Tools follow the
-selected chat's permissions even if a model suggests otherwise.
+absent. The desktop app with an inbox lists 30 tools, or 22 in read-only mode.
+The standalone CLI has 26 with an inbox. The four Security Center reports
+require the running app. Project chats allow up to 12 tools, or eight in read-only mode.
+
+Choose a category and open a card. **Try in chat** inserts an editable example.
+Replace the sample filenames and check the chat before sending it. When you
+know which read you want, starting with **Use** and the exact function name
+can help Qwen select it. For example, try **Use runtime_resources to report
+available RAM and VRAM**.
 
 | Tool | Approval | Project chat | Example request |
 | --- | --- | --- | --- |
 | `current_time` | No | Yes | Use current_time to read the local clock. |
+| `read_page` | Yes | Yes | Use read_page on https://example.org/ and summarize it. |
+| `frame_prompt` | No | Yes | Rewrite my idea as a video prompt for Frame Studio. A sailboat crosses a misty lake at dawn. |
 | `list_files` | No | Yes | List my workspace files. |
+| `code_map` | No | Yes | Find the definition of main in my workspace with file and line numbers. |
 | `read_file` | No | Yes | Read notes.txt and summarize it. |
+| `workspace_checksum` | No | Yes | Use workspace_checksum to check the SHA-256 of sample.txt. |
+| `workspace_compare` | No | Yes | Use workspace_compare to compare sample.txt and second.txt. |
+| `runtime_resources` | No | No | Use runtime_resources to show available RAM and VRAM. |
+| `library_status` | No | No | Use library_status for import and memory counts. |
+| `security_host` | No | No | Use security_host to explain any host health flags. |
+| `security_network` | No | No | Use security_network to show my main link and packet drops. |
+| `security_devices` | No | No | Use security_devices to summarize my saved router list and recent manual checks. |
+| `security_alerts` | No | No | Use security_alerts to summarize recent SSH outcomes and current warnings. |
 | `search_knowledge` | No | Yes | Find Fernlight Bridge and cite its source. |
 | `remember` | Yes | Yes | Remember my preference for metric units. |
 | `write_file` | Yes | Yes | Create outline.txt with the agreed headings. |
 | `run_command` | Yes | Yes | Run pwd inside the disposable workspace. |
 | `inbox_list` | No | No | Show my top-level inbox entries. |
+| `inbox_search` | No | No | Use inbox_search to find my own ChatGPT messages about Fernlight Bridge. |
 | `inbox_manifest` | No | No | Find indexed exports in the manifest. |
 | `inbox_preview` | No | No | Preview example.zip and suggest a location. |
 | `inbox_archive_coverage` | No | No | Check what was indexed from example.zip. |
@@ -191,3 +312,79 @@ selected chat's permissions even if a model suggests otherwise.
   An empty audit can mean the model returned text without invoking a tool.
   A missing control can mean the current policy, project scope or provider
   does not allow it. [Review agent prerequisites](SUBSCRIPTIONS.md).
+
+## Draft a Frame Studio prompt in Chat
+
+Open **Tools → Frame Studio → Draft an image or video prompt → Try in chat**.
+Replace the sample scene with your idea and send when ready. A tool-capable
+model can call `frame_prompt` with up to 1,200 characters of scene description.
+It returns a prompt, a negative prompt where supported and a short guide.
+
+| Goal | Mode | Compatible models |
+| --- | --- | --- |
+| Create a still | `image` | `anima`, `klein`, `lightning`, `zimage`, `qwen21` |
+| Edit a photo | `photo` | `anima`, `klein`, `lightning`, `zimage`, `qwen21` |
+| Describe a new animation | `video` | `wan22`, `wan21`, `wan14`, `wan14fast` |
+| Restyle a clip | `remix` | `wan22`, `wan21`, `wan14`, `wan14fast` |
+
+Use `klein` for targeted photo edits and `zimage` for restyling with a
+strength control. [Qwen Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE)
+is for research or evaluation. `wan22` selects Wan 2.2 5B. `wan14` selects
+the full A14B workflow. `wan14fast` uses LightX2V with a four-step schedule
+and no negative prompt. For a remix, it uses one to four of those steps
+according to strength. A strength of 100% can replace the original scene.
+
+For example, try “Draft a Frame Studio video prompt with wan14fast for a
+paper boat moving across a moonlit pond.” Pick **Prompt Studio** to send a
+reviewable draft to the local editor. The render models are separate from
+the chat model and must be installed in Frame Studio.
+
+The tool composes text locally. It never opens your media, downloads weights,
+saves a file or starts a render. Copy the draft into Frame Studio to review
+it before rendering. Your idea and results can appear in the local chat
+history. The tool audit omits the scene and generated text. As with other
+chat requests, the selected chat provider receives the conversation.
+
+## What the new reports can establish
+
+- **File checks** stream regular workspace files up to 256 MiB each with
+  a four-second shared deadline. Use `expected_sha256` with a digest obtained
+  from a trusted source to verify a download. A match compares bytes, without
+  deciding whether a file is safe. A mismatch is a successful measurement
+  with `matches: false` or `identical: false`. No file contents are returned.
+- **Runtime and library** return measurements and counts. A missing sensor is
+  unknown. The indexed record count includes metadata. The library report
+  reads one database snapshot without walking the inbox or training a model.
+- **Security reports** return bounded observations for local personal chat.
+  The device summary counts saved router entries and eligible PC checks under
+  five minutes old. Start a manual check in **Security → Devices** to update it.
+  The reports omit names, addresses, journal text and sign-in tags. Tool results
+  can appear in your local conversation history. Only the operator can use the
+  separate confirmation controls in [Security Center](SECURITY_CENTER.md).
+- **Tests** use `PYTHONPATH=src:tests .venv/bin/python -m unittest test_tool_catalog_matrix test_report_turns test_workspace_integrity`.
+  On an idle system, `PYTHONPATH=src .venv/bin/python scripts/verify_native_tools.py --run`
+  tests Qwen 4 with synthetic requests. This takes the model slot and releases
+  any idle chat runner. It checks generated calls without running them.
+
+### Local Qwen check on December 19, 2026
+
+The Qwen 4 35B profile generated the expected call and exact arguments for
+**26 of 26** named prompts and **8 of 8** plain-language prompts. Earlier
+tests exposed two different ways an explicit request could go wrong. The
+model could select a different tool or add optional values, such as a larger
+file listing. JARVIS now sends only the requested schema with an instruction
+to omit unspecified options for that round. The next round gets its normal
+permitted tools. Only a permitted read can be pinned by the chat shortcut.
+
+These are single-turn tests with synthetic names and a short system prompt.
+No generated actions ran in this test. Separate integration tests exercised
+the executors in disposable workspaces, including approval and denial paths.
+Real chats can have additional context. Check the proposed arguments before
+approving changes.
+
+The file checker follows the confined-directory and read-only design in the
+[MCP filesystem reference](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem).
+[Wazuh](https://github.com/wazuh/wazuh) and [osquery](https://github.com/osquery/osquery)
+informed the distinction between an integrity reading and an incident, and the use
+of structured system reports. JARVIS uses its own local readers and needs none of
+these projects installed.

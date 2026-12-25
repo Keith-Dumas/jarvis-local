@@ -3,7 +3,25 @@
 Start with **Home**. Press **?** outside a text box for Help or **Ctrl K**
 to jump to a page. On a narrow screen open the menu first. For first
 installation use [Getting started](GETTING_STARTED.md). For model providers,
-connections and all 18 personal tools use the [model and tool sheet](MODEL_TOOLS.md).
+connections and tool permissions use the [model and tool sheet](MODEL_TOOLS.md).
+
+## Finding a feature
+
+The sidebar opens **Home**, **Chat**, **Agents**, **Library** and **Settings**.
+Expand **More tools** for Projects, Memory, Learning, Compute, Security and
+Activity. It also has shortcuts to Inbox, Models, Tokens and Tools.
+
+| Where | Choose a group | What you can do |
+| --- | --- | --- |
+| Library | Browse | Search records or read notes |
+| Library | Inbox and files | Import files, preview moves or read scanned pages |
+| Library | People | Review senders and conversation history |
+| Settings | Models and tools | Choose a model, adjust token limits or inspect tools |
+| Settings | Devices | Connect a PC or phone |
+| Settings | System | Check performance and make a backup |
+
+The shorter paths below use the section name. For example, **Library →
+Search** means **Library → Browse → Search**.
 
 ## First five minutes
 
@@ -21,6 +39,51 @@ connections and all 18 personal tools use the [model and tool sheet](MODEL_TOOLS
    persist. Start with a small prompt and leave memory for other programs.
 5. Before adding personal files, check the inbox and workspace locations
    under **Tools** and make a backup under **Settings → Recovery**.
+
+## Chat with models
+
+Use ordinary **Chat** for saved conversations, models installed in Ollama,
+workspace tools and questions about your library. For a temporary text
+session, open **Chat with models** on Home or at the top of Chat. Opening
+the window does not load any weights. Choose a mode and check the recipients
+before you send.
+
+| Choice | What it does | What you need |
+| --- | --- | --- |
+| One model | Loads the native host model on demand and gives one reply | A separate Qwen 4 35B SC117 installation |
+| One model → Use another PC | Sends recent dialog text to one selected worker without loading the host model | A ready paired PC |
+| All three → Independent | Sends your question to three models and shows their individual replies | Native host model and two enabled PCs |
+| All three → Parallel | Also asks the host model to compare the replies and write a summary | The same three devices |
+| Shared model | Splits a single model across three PCs for one answer | Experimental. Requires a separate, verified private launcher, which is absent from the public release |
+
+**All three** runs independent models. Each sees its own previous exchanges.
+In **Parallel**, the host can summarize available replies if a worker fails.
+Read the individual answers if the summary fails. Agreement alone does not
+establish that an answer is correct.
+
+The temporary host and three-model chats accept up to 8,000 characters per
+message and retain only a limited recent history. The server drops these
+threads after 30 idle minutes or a restart. **Save text** downloads a copy.
+Use it before **New chat**, switching modes or closing. These sessions do
+not attach personal chat history, inbox records or tools.
+
+**Shared model** requires explicit handoff and can temporarily release
+other models. Ordinary worker enrollment does not install the launcher
+or combine memory. If unavailable, choose **All three** to compare models
+or open **Agents → One remote agent** to use just one PC.
+
+## Ask about imported messages
+
+1. Open **Chat → Inbox** and search for a distinctive phrase. Search uses
+   the local text index and works with the model unloaded.
+2. Narrow the source. **Only my messages** includes ChatGPT user turns.
+   Confirm your other sender labels in **Memory → Accounts** before relying
+   on that filter.
+3. Choose **Ask about this** on a result, or select up to eight results
+   and ask about those together. Check the excerpts before sending.
+4. Open **Explain this answer’s evidence** below the reply when available.
+   Check the quoted messages and citations. A partial import or narrow
+   filter can leave out relevant evidence.
 
 ## Find each feature
 
@@ -46,13 +109,32 @@ connections and all 18 personal tools use the [model and tool sheet](MODEL_TOOLS
 | Memory → Review queue | Expand **Automatic suggestions from new messages** to choose a local Qwen model. The default is off. | Look in Activity for a job after an eligible import. Check each quote before saving anything. |
 | Learning → Writing samples | Choose **Check my writing style**. | With enough approved replies, try “Rewrite this like me” in personal native Qwen chat. |
 | Learning → Personal chat adapters | Pick a Qwen checkpoint and select **Compare writing styles**. | Use **Try a blind draft** to choose between three replies before seeing their labels. [Comparison guide](TRAINING.md#compare-a-verified-qwen-adapter) |
+| Chat → Web / LAN | Add an exact page address to the message when the control is available. | Review the requested destination before allowing a read. Treat returned text as untrusted. |
 | Agents | Try a short example with a ready worker. Open the agent window and inspect Individual replies. | Check recipients, completion state and final review. A timeout can leave usable drafts. |
+| Agents → Build here | Name the program, files and tests. Choose **Start build** and review each proposal. | After an approved write, check **My builds**. Read test output separately. [First build](AI_APPS.md#build-a-first-program) |
+| Agents → Build AI app | Choose **Try Build Brief** or describe a text form and select **Generate app**. | Inspect the instructions, run a sample and approve a save if you want to keep it. [App guide](AI_APPS.md) |
+| Security | Choose **Emergency check** for a local snapshot. Use **Start monitoring** for regular checks while JARVIS runs. | Read Alerts and inspect available evidence. Missing measurements can mean a permission or platform limitation. |
+| Compute → Document checks | Preview a workspace document and verify its recipient. | **Run locally** needs no model. An approved remote check shares that file. |
 | Compute | Open **Add a worker PC** and follow the separate registration steps. Start with an offline benchmark. | Inspect temperature, status and elapsed time. Stop a single job or use Stop Compute. |
 | Activity | Look at Background jobs and Tool audit. | Distinguish indexing progress from a model tool request. Check the search scope before launching a job. |
 | Settings → Runtime | Refresh the resource snapshot. | Verify loaded models, available memory and GPU readings. An unknown reading is not zero. |
 | Settings → Computers | Check a prepared worker, then enable or pause it. | Verify its profile, availability and expiry. AI and Compute use separate permissions. |
 | Settings → iPhone | Verify the server, pin and loaded model, then run a sample. | Authorize a successful test separately to make the phone available to Agents. |
 | Settings → Recovery | Review storage requirements and choose a backup type. | Wait for a verified recovery point. Restore into an unused directory and inspect before switching. |
+
+## Save work and come back to it
+
+- **A program or AI form.** Open **My builds** under the Chat message box
+  or in Agents. Search by path or language. Select **Preview source** or
+  **Open app**. See [Find a saved file](AI_APPS.md#find-a-saved-file).
+- **A task or answer.** Choose **Agents → Save task**, give it a name
+  and include the matching answer if offered. **Saved tasks** stores local,
+  unencrypted text. Restoring a task prepares a draft. Check the recipients
+  before sending again.
+- **An unfinished form.** Reopen **Build AI app → Restore design** in the
+  same signed-in tab. Save it before locking the tab or generating a new design.
+- **A conversation.** Use regular Chat and reopen the thread from the
+  sidebar. Temporary model comparisons have their own **Save text** action.
 
 ## Keep the app responsive
 

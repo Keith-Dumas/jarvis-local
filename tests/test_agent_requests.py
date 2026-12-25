@@ -179,11 +179,36 @@ class DelegatedToolTests(test_release.Fixture):
 
     def test_existing_readonly_policy_is_not_bypassed(self):
         self.tools.policy = "read-only"
+        self.assertEqual(self.requests.available("worker1"), {"list_files", "read_file"})
         blocked = self.offer()
         self.assertEqual(blocked["status"], "blocked")
         with self.assertRaises(ValueError):
             self.requests.decide("job", blocked["id"], True)
         self.assertEqual(self.offer(proposal("list_files"), agent="dell")["status"], "pending")
+
+    def test_proposal_guide_only_shows_valid_current_operations(self):
+        self.config.touch(mode=0o600)
+        self.config.write_text(
+            '{"allowed":["write_file","read_file"],"agents":{"dell":["read_file"],"phone":[]}}'
+        )
+        for peer, expected in [
+            ("worker1", ["read_file", "write_file"]),
+            ("dell", ["read_file"]),
+            ("phone", []),
+        ]:
+            guide = agent_requests.proposal_guide(self.requests.available(peer))
+            examples = [s for s in guide.splitlines() if s.startswith("{")]
+            self.assertEqual([agent_requests.parse_proposal(s)[0] for s in examples], expected)
+            if expected:
+                self.assertIn('only key is "request"', guide)
+                for example in examples:
+                    inner = json.loads(example)["request"]
+                    self.assertIsNone(agent_requests.parse_proposal(json.dumps(inner)))
+            self.assertNotIn("list_files", guide)
+            self.assertNotIn(str(self.workspace), guide)
+            if "write_file" not in expected:
+                self.assertNotIn("write_file", guide)
+        self.assertIn("No workspace operations", guide)
 
     def test_policy_intersection_and_revocation_before_approval(self):
         self.config.touch(mode=0o600)
@@ -217,6 +242,7 @@ class DelegatedToolTests(test_release.Fixture):
             )
         ):
             self.config.write_text(value)
+            self.assertEqual(self.requests.available(f"bad_{index}"), set())
             self.assertEqual(self.offer(agent=f"bad_{index}")["status"], "blocked")
         self.config.write_text("{}")
         self.config.chmod(0o644)

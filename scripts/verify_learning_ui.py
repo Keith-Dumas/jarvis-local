@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -78,7 +79,7 @@ def main():
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(server.origin + "/#token=" + app.token)
-                page.get_by_role("button", name="Learning", exact=True).click()
+                open_workspace(page, "learning")
                 ui = page.locator("#learning-view")
                 expect(ui).to_be_visible()
                 ui.get_by_text("Add a question from a source", exact=True).click()

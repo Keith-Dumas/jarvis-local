@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -71,10 +72,7 @@ def main():
                 expect(page.locator("#shell")).to_be_visible()
 
                 def navigate(view):
-                    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-                    if not button.is_visible():
-                        page.locator("#menu").click()
-                    button.click()
+                    open_workspace(page, view)
                     expect(page.locator("#view-label")).to_have_text(view.title())
 
                 def fact(key):
@@ -197,7 +195,7 @@ def main():
 
                 stage = "late_project_choice_refresh_preserves_current_selection"
                 navigate("library")
-                page.locator("#open-knowledge").click()
+                open_section(page, "library", "search")
                 page.locator("#library-options > summary").click()
                 page.locator("#library-narrow > summary").click()
                 page.locator(".record-filters > summary").click()

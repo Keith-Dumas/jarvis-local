@@ -62,10 +62,21 @@ def _discover(registry):
     return records, sorted(issues)
 
 
+def chat_reserved(team, name):
+    """Read without acquiring app.lock. Role changes already hold team.lock."""
+    app = getattr(team, "app", None)
+    chat = getattr(app, "team_chat", None)
+    shared = getattr(app, "shared_chat", None)
+    return bool((chat and name in chat.selected) or (shared and shared.busy()))
+
+
 class Inventory:
-    def __init__(self, team):
+    def __init__(self, team, *, remote_access=None):
         self.team = team
         self.registry = team.registry
+        # The web scheduler supplies its revocable permission. The standalone
+        # registry still applies all its own Compute and registration guards.
+        self.remote_access = remote_access
         self.checking = threading.Lock()
 
     def snapshot(self):
@@ -73,21 +84,26 @@ class Inventory:
             records, issues = _discover(self.registry)
         pcs = []
         for item, revision in records.values():
-            row = self.registry._row(item)
-            pcs.append(
-                dict(
-                    id=row["id"],
-                    label=row["label"],
-                    model=row["model"],
-                    state=row["reason"].lower() or "enabled",
-                    expires_at=row["expires_at"],
-                    revision=revision,
-                )
+            row = self.registry._reservation(item) or self.registry._row(item)
+            pc = dict(
+                id=row["id"],
+                label=row["label"],
+                model=row["model"],
+                state=row["reason"].lower() or "enabled",
+                expires_at=row["expires_at"],
+                revision=revision,
             )
+            if row.get("dedicated"):
+                pc.update(dedicated=True, saved_enabled=row["saved_enabled"])
+                if row["reason"] != "Expired":
+                    pc["state"] = "dedicated"
+                if "compute_id" in row:
+                    pc["compute_id"] = row["compute_id"]
+            pcs.append(pc)
         return dict(limit=agent_nodes.MAX_WORKERS, pcs=pcs, issues=issues)
 
     def _current(self, name, revision):
-        if self.team.closed or self.team.running:
+        if self.team.closed or self.team.running or chat_reserved(self.team, name):
             raise ValueError("Stop the current task before changing PCs.")
         records, _ = _discover(self.registry)
         if name not in records or revision != records[name][1]:
@@ -101,6 +117,8 @@ class Inventory:
         if item["enabled"] != enabled:
             try:
                 agent_nodes.save(self.registry.root, dict(item, enabled=enabled))
+            except agent_nodes.MiningOnly:
+                raise
             except (ValueError, OSError):
                 raise ValueError("Could not save PC settings. Check local permissions.") from None
             self.registry.cache.pop(item["id"], None)
@@ -115,6 +133,8 @@ class Inventory:
             raise ValueError("Choose a valid PC action and revision.")
 
         with self.team.lock, self.registry.lock:
+            if action != "disable" and self.remote_access is not None:
+                access = self.remote_access()
             item = self._current(name, revision)
             if action == "disable":
                 self._save(item, False)
@@ -137,7 +157,12 @@ class Inventory:
             else:
                 row = self.registry._health(dict(item, enabled=True))
             with self.team.lock, self.registry.lock:
+                if self.remote_access is not None:
+                    self.remote_access(access)
                 item = self._current(name, revision)
+                # Checking an already enabled registration does not call save.
+                # Recheck the independent Compute role after the network wait.
+                agent_nodes._require_agent(self.registry.root, item)
                 if not row["online"]:
                     raise ValueError(
                         "PC verification failed. Check its connection, worker, model and expiry."
@@ -153,5 +178,8 @@ class Inventory:
                     capabilities=row["capabilities"],
                     message="PC verified and enabled." if enabled else "PC verified. Still paused.",
                 )
+        except agent_nodes.MiningOnly:
+            self.registry._invalidate_health(name)
+            raise
         finally:
             self.checking.release()

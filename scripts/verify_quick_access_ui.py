@@ -96,6 +96,8 @@ def exercise(page, server, mobile):
             menu.tap()
             expect(menu).to_have_attribute("aria-expanded", "true")
             expect(page.locator("#close-menu")).to_be_focused()
+        if not nav.is_visible():
+            page.locator("#workspace-more").click()
         check_links(nav)
         button = nav.get_by_role("button", name=re.compile(rf"^Open {label} .*{purpose}"))
         expect(button).to_have_text(label)

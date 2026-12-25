@@ -1,0 +1,66 @@
+/* Temporary peer chat shares the workspace theme and has no global controls. */
+#open-remote-chat,#compute-remote-chat {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;color:var(--accent);
+}
+#remote-chat {
+  width:min(700px,96vw);height:min(760px,92dvh);max-height:96dvh;
+  padding:clamp(15px,2.6vw,26px);border-radius:20px;overflow:auto;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--selected) 32%,var(--panel)),var(--panel) 42%);
+}
+#remote-chat[open] {display:flex;flex-direction:column;gap:12px}
+#remote-chat::backdrop {background:var(--scrim);backdrop-filter:blur(4px)}
+#remote-chat .rc-line {display:flex;align-items:center;justify-content:space-between;gap:10px}
+#remote-chat h2,#remote-chat p {margin:0}
+#remote-chat h2 {letter-spacing:-.03em;font-weight:650}
+#remote-chat .rc-info,#remote-chat .rc-status,#remote-chat .rc-health {
+  font-size:13px;line-height:1.5;color:var(--muted);
+}
+#remote-chat .rc-status:empty {display:none}
+#remote-chat .rc-status,#remote-chat .rc-omitted {color:var(--attention)}
+#remote-chat .rc-devices {flex-wrap:wrap}
+#remote-chat select {flex:1 1 210px;min-width:0;height:41px;border-radius:10px}
+#remote-chat select:disabled {color:var(--text);opacity:.8}
+#remote-chat .rc-health {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+#remote-chat .rc-health span {min-width:0;overflow-wrap:anywhere}
+#remote-chat .rc-health span::before {
+  content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:var(--attention);margin:0 9px 1px 2px;
+}
+#remote-chat .rc-ready span::before {background:var(--mint)}
+#remote-chat .rc-log {
+  flex:1 1 auto;min-height:135px;overflow:auto;overscroll-behavior:contain;
+  border:1px solid var(--line);border-radius:15px;background:var(--bg);
+  padding:14px;display:flex;flex-direction:column;gap:13px;scrollbar-gutter:stable;
+}
+#remote-chat .rc-empty {
+  margin:auto;display:grid;justify-items:center;text-align:center;
+  gap:8px;color:var(--muted);font-size:13px;
+}
+#remote-chat .rc-empty strong {font-size:17px;color:var(--text)}
+#remote-chat .rc-empty svg {color:var(--accent);margin-bottom:4px}
+#remote-chat .rc-turn {
+  width:fit-content;max-width:94%;flex:none;
+  padding:12px 15px;background:var(--panel);border:1px solid var(--line);
+  border-radius:4px 15px 15px;align-self:flex-start;
+}
+#remote-chat .rc-turn strong {font-size:13px;color:var(--accent)}
+#remote-chat .rc-turn small {white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--mint)}
+#remote-chat .rc-turn p {font-size:15px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}
+#remote-chat .rc-user {align-self:flex-end;border-radius:15px 4px 15px 15px;background:var(--selected)}
+#remote-chat form {display:grid;gap:10px;min-width:0}
+#remote-chat textarea {display:block;line-height:1.5;min-height:62px;max-height:23dvh;border-radius:12px;margin:0;resize:vertical}
+#remote-chat form small {color:var(--muted);line-height:1.4}
+#remote-chat form button {min-width:88px;flex:none;min-height:40px}
+#remote-stop {color:var(--error)}
+@media(max-width:530px) {
+  #remote-chat {height:96dvh;padding:14px;border-radius:15px}
+  #remote-chat[open] {gap:9px}
+  #remote-chat h2 {font-size:18px}
+  #remote-chat .rc-line {gap:7px}
+  #remote-chat .rc-devices select {flex-basis:100%;width:100%}
+  #remote-chat .rc-devices button {flex:1}
+  #remote-chat .rc-log {padding:10px;scrollbar-gutter:auto}
+  #remote-chat .rc-empty strong {font-size:15px}
+  #remote-chat .rc-turn {padding:10px 12px;max-width:100%}
+  #remote-chat textarea {font-size:16px;height:74px}
+}

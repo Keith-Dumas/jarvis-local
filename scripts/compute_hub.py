@@ -25,10 +25,14 @@ SOURCE = PROJECT / "deploy/compute"
 DIGEST = "d4eeeea12d4c0f2e9e5c1e5421c7993f2627af00521465c9ad942457e519888c"
 
 
-def remote(target, config):
+def remote(home, target, config):
     code = (SOURCE / "enroll.py").read_text()
     result = subprocess.run(
-        [*nodes.SSH, nodes.check_target(target), "/usr/bin/python3 -I -c " + shlex.quote(code)],
+        [
+            *nodes.SSH,
+            *nodes.ssh_target(home, target),
+            "/usr/bin/python3 -I -c " + shlex.quote(code),
+        ],
         input=json.dumps(config).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -48,7 +52,7 @@ def payload(path, action):
 
 
 def add(reg, args):
-    nodes.check_target(args.target)
+    nodes.check_new_target(reg.root.parent, args.target)
     if not 1 <= args.days <= 30 or not nodes.valid_name(args.name):
         raise ValueError("Use a short lower-case name and an expiry of 1–30 days")
     label = args.label or args.name
@@ -116,7 +120,7 @@ def add(reg, args):
         config["files"] = {name: base64.b64encode(data).decode() for name, data in files.items()}
         stage.rename(path)
     try:
-        remote(args.target, config)
+        remote(reg.root.parent, args.target, config)
     except Exception:
         # A lost acknowledgement can mean the key was installed. Keep the
         # private paused record to allow removal with the matching identity.
@@ -141,13 +145,21 @@ def add(reg, args):
 def remove(reg, name):
     if not nodes.valid_name(name):
         raise ValueError("Choose a registered PC")
+    if nodes.role_held(reg.root, name) or any(
+        os.path.lexists(reg.root / "roles" / f) for f in (name + ".json", "." + name + ".pending")
+    ):
+        raise ValueError(
+            f"Return to Compute, then run scripts/compute_role_setup.py disable {name}"
+        )
     if any(
         os.path.lexists(reg.root / "dual" / f) for f in (name + ".json", "." + name + ".pending")
     ):
         raise ValueError(
             f"Revoke the GPU trial first with scripts/compute_dual_setup.py disable {name}"
         )
-    if os.path.lexists(reg.root / "dedicated" / f"{name}.json"):
+    if any(
+        os.path.lexists(reg.root / "dedicated" / f) for f in (name + ".json", name + ".releasing")
+    ):
         raise ValueError(f"First run scripts/compute_dedicated_setup.py disable {name}")
     permissions = reg.root / "pool"
     if os.path.lexists(permissions):
@@ -160,7 +172,7 @@ def remove(reg, name):
     item = reg._read(name)
     path = reg.root / "devices" / name
     nodes.private(path / "key.pub")
-    remote(item["target"], payload(path, "remove"))
+    remote(reg.root.parent, item["target"], payload(path, "remove"))
     for file in ("key", "key.pub", "device.json", "paused"):
         (path / file).unlink()
     path.rmdir()

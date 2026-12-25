@@ -14,6 +14,9 @@ PORT = 8765
 TOKEN_FILE = Path.home() / ".local/share/jarvis/agent-client-token"
 JOB_ID = re.compile("[0-9a-f]{32}")
 MAX_RESPONSE = 2 * 1024 * 1024
+# This scoped client also runs as a standalone file without the JARVIS package.
+MAX_TASK_SECONDS = 4 * 60 * 60
+MAX_WAIT_SECONDS = MAX_TASK_SECONDS + 120
 
 
 class ClientError(Exception):
@@ -33,19 +36,31 @@ def parse_args(argv):
     commands.add_parser(
         "inspect", help="Read a local report about the latest client task without sending it."
     )
-    run = commands.add_parser(
-        "run", allow_abbrev=False, help="Submit one task from standard input."
-    )
-    run.add_argument(
-        "--mode",
-        choices=("solo", "lead", "delegate", "parallel", "review"),
-        default="solo",
-        help="Default solo. Review also sends the laptop draft to selected agents.",
-    )
-    run.add_argument(
-        "--agent", action="append", default=[], help="Explicit remote ID. Repeat for peers."
-    )
-    run.add_argument("--deadline", type=int, help="Cancel task after 10–1800 seconds. Default 900.")
+    for name, help_text in (
+        ("run", "Submit one task from standard input."),
+        ("ask", "Submit once from standard input and wait for the final text answer as JSON."),
+    ):
+        command = commands.add_parser(name, help=help_text, allow_abbrev=False)
+        modes = ("solo", "lead", "delegate")
+        command.add_argument(
+            "--mode",
+            choices=modes if name == "ask" else (*modes, "parallel", "review"),
+            default="solo",
+            help="Default solo. Select peers explicitly for other modes."
+            if name == "ask"
+            else "Default solo. Review also sends the laptop draft to selected agents.",
+        )
+        command.add_argument(
+            "--agent", action="append", default=[], help="Explicit remote ID. Repeat for peers."
+        )
+        command.add_argument(
+            "--lead-style",
+            choices=("auto", "fast", "thorough", "recheck"),
+            help="Optional Laptop leads strategy.",
+        )
+        command.add_argument(
+            "--deadline", type=int, help="Cancel task after 10–14400 seconds. Default 900."
+        )
     for name, help_text in (
         ("job", "Read a single job snapshot."),
         ("wait", "Poll for a terminal result without resubmitting."),
@@ -55,17 +70,24 @@ def parse_args(argv):
         command.add_argument("id", help="Job ID returned by run.")
         if name == "wait":
             command.add_argument(
-                "--timeout", type=int, default=900, help="Seconds, 1–3600. Default 900."
+                "--timeout", type=int, default=900, help="Seconds, 1–14520. Default 900."
             )
     args = parser.parse_args(argv)
     if hasattr(args, "id") and not JOB_ID.fullmatch(args.id):
         raise ValueError("Expected a 32-character lowercase hexadecimal job ID.")
-    if args.action == "wait" and not 1 <= args.timeout <= 3600:
-        raise ValueError("Choose a wait timeout from 1 to 3600 seconds.")
-    if args.action == "run":
-        if args.deadline is not None and not 10 <= args.deadline <= 1800:
-            raise ValueError("Choose a task deadline from 10 to 1800 seconds.")
+    if args.action == "wait" and not 1 <= args.timeout <= MAX_WAIT_SECONDS:
+        raise ValueError(f"Choose a wait timeout from 1 to {MAX_WAIT_SECONDS} seconds.")
+    if args.action in ("run", "ask"):
+        if args.deadline is not None and not 10 <= args.deadline <= MAX_TASK_SECONDS:
+            raise ValueError(f"Choose a task deadline from 10 to {MAX_TASK_SECONDS} seconds.")
+        if args.lead_style and args.mode != "lead":
+            raise ValueError("--lead-style requires --mode lead.")
         peers = args.agent
+        if args.lead_style == "recheck" and (
+            (args.deadline is not None and args.deadline < 120)
+            or not any(peer != "iphone" for peer in peers)
+        ):
+            raise ValueError("Double-check requires a PC and a deadline of at least 120 seconds.")
         if (
             (args.mode == "solo") != (not peers)
             or (args.mode == "delegate" and len(peers) != 1)
@@ -77,6 +99,10 @@ def parse_args(argv):
                 for name in peers
             )
         ):
+            if args.action == "ask":
+                raise ValueError(
+                    "Solo takes no agents. Delegate takes one. Lead takes 1–4 distinct remote IDs."
+                )
             raise ValueError(
                 "Solo takes no agents. Delegate takes one. Lead, parallel and review take 1–4 distinct remote IDs."
             )
@@ -152,7 +178,7 @@ def execute(args):
         if not isinstance(data.get("agents"), list):
             raise ClientError("Invalid agent list.")
         return {"agents": data["agents"], "job": data.get("job")}, 0
-    if args.action == "run":
+    if args.action in ("run", "ask"):
         try:
             prompt = sys.stdin.read(12001)
             prompt.encode()
@@ -161,36 +187,44 @@ def execute(args):
         if not prompt.strip() or len(prompt) > 12000:
             raise ValueError("Send 1–12,000 characters of task text on standard input.")
         payload = dict(prompt=prompt, mode=args.mode, agents=args.agent, allow_tools=False)
+        if args.lead_style:
+            payload["lead_style"] = args.lead_style
         if args.deadline is not None:
             payload["deadline_s"] = args.deadline
         data = request("/run", payload)
         if not isinstance(data.get("id"), str) or not JOB_ID.fullmatch(data["id"]):
             raise ClientError("Invalid job ID in reply. Check status before retrying.")
+        if args.action == "ask":
+            return ask(args, data["id"])
         return {"id": data["id"]}, 0
     if args.action == "cancel":
         if request("/cancel", {"id": args.id}).get("ok") is not True:
             raise ClientError("Cancellation was not confirmed. Check the job.")
         return {"id": args.id, "ok": True}, 0
 
-    deadline = time.monotonic() + getattr(args, "timeout", 15)
+    return poll(args.id, getattr(args, "timeout", 15), wait_for_result=args.action == "wait")
+
+
+def poll(job_id, timeout, *, wait_for_result):
+    deadline = time.monotonic() + timeout
     interval = 0.1
     known = 0
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            return {"id": args.id, "error": "Wait timed out. No cancellation was sent."}, 4
-        wait = args.action == "wait" and left > 1.25
-        path = "/job?id=" + args.id + ("&wait=1" if wait else "")
+            return {"id": job_id, "error": "Wait timed out. No cancellation was sent."}, 4
+        wait = wait_for_result and left > 1.25
+        path = "/job?id=" + job_id + ("&wait=1" if wait else "")
         if wait and known:
             path += "&known=" + str(known)
         job = request(path, timeout=min(15, left))
         if (
-            job.get("id") != args.id
+            job.get("id") != job_id
             or job.get("status") not in ("running", "done", "error", "cancelled")
             or job.get("requests")
         ):
             raise ClientError("Invalid job response.")
-        if args.action == "job" or job["status"] != "running":
+        if not wait_for_result or job["status"] != "running":
             return job, 3 if job["status"] in ("error", "cancelled") else 0
         if job.get("can_skip_results") and isinstance(job.get("results"), list):
             known = len(job["results"])
@@ -199,6 +233,43 @@ def execute(args):
         delay = max(0.05, 1.05 - (left - remaining)) if wait else interval
         time.sleep(min(delay, remaining))
         interval = min(1, interval * 1.4)
+
+
+def ask(args, job_id):
+    """Poll exactly the submitted job. Only a complete final answer can leave this call."""
+    try:
+        job, code = poll(job_id, (args.deadline or 900) + 120, wait_for_result=True)
+    except ClientError:
+        return {
+            "id": job_id,
+            "error": "Cannot read task status. Check this job before retrying.",
+        }, 1
+    except KeyboardInterrupt:
+        return {"id": job_id, "error": "Interrupted. No cancellation was sent."}, 130
+    if code == 4:
+        return job, code
+    if code:
+        message = "Task cancelled." if job["status"] == "cancelled" else "Task failed."
+        return {"id": job_id, "error": message}, code
+    answer = job.get("answer")
+    rows = job.get("results", [])
+    invalid = {"id": job_id, "error": "No complete final answer. Check the job."}
+    if (
+        job.get("partial")
+        or job.get("error")
+        or job.get("results_unchanged")
+        or not isinstance(rows, list)
+        or any(not isinstance(row, dict) or row.get("partial") for row in rows)
+    ):
+        return invalid, 3
+    if args.mode == "delegate" and rows:
+        if len(rows) != 1 or rows[0].get("agent") != args.agent[0] or rows[0].get("error"):
+            return invalid, 3
+        if answer is None or answer == "":
+            answer = rows[0].get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return invalid, 3
+    return {"id": job_id, "status": "done", "answer": answer}, 0
 
 
 def main(argv=None):

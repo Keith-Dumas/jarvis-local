@@ -331,7 +331,8 @@ class StageTests(unittest.TestCase):
             self.assertEqual(stage.main(self.packet()), {"error": "busy"})
             return VALID
 
-        def loopback(target, payload, current):
+        def loopback(home, target, payload, current):
+            self.assertEqual(home, self.root.parent)
             self.assertEqual(target, TARGET)
             self.assertTrue(current())
             return stage.main(io.BytesIO(b"".join(payload)))
@@ -452,7 +453,7 @@ class StageTests(unittest.TestCase):
             patch.object(cli.os, "set_blocking"),
             patch.object(cli.os, "write", side_effect=partial),
         ):
-            result = cli.transmit(TARGET, [TOKEN.encode(), CODE], lambda: True)
+            result = cli.transmit(self.root.parent, TARGET, [TOKEN.encode(), CODE], lambda: True)
         self.assertEqual(result, VALID)
         self.assertEqual(sent, TOKEN.encode() + CODE)
         command = self.launch.call_args.args[0]
@@ -465,19 +466,19 @@ class StageTests(unittest.TestCase):
 
     def test_transmission_cancellation_and_sanitized_errors(self):
         with self.assertRaises(ValueError):
-            cli.transmit("test@203.0.113.5", [], lambda: True)
+            cli.transmit(self.root.parent, "test@203.0.113.5", [], lambda: True)
         self.launch.assert_not_called()
         with patch.object(cli.os, "set_blocking"), patch.object(cli.os, "write") as write:
             child = self.child(b"", None)
             with self.assertRaisesRegex(ValueError, "access changed"):
-                cli.transmit(TARGET, [b"private"], lambda: False)
+                cli.transmit(self.root.parent, TARGET, [b"private"], lambda: False)
             child.kill.assert_called_once()
             write.assert_not_called()
             child.stdin.close.assert_called_once()
             for output in [b'{"error":"nvrtc"}', b"unstructured private data", b"x" * 513]:
                 self.child(output)
                 with self.assertRaises(ValueError) as error:
-                    cli.transmit(TARGET, [], lambda: True)
+                    cli.transmit(self.root.parent, TARGET, [], lambda: True)
                 self.assertNotIn("private", str(error.exception))
 
     def test_probe_checks_before_transfer(self):

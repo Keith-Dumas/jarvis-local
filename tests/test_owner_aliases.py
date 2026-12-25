@@ -315,7 +315,10 @@ class OwnerAliasWebTests(test_release.Fixture):
     def test_authenticated_alias_contract_and_state_snapshot(self):
         status, config = self.request("owner-aliases")
         self.assertEqual(status, 200)
-        body = {"aliases": ["Robin", "summercloud", "Avery"], "review_token": config["review_token"]}
+        body = {
+            "aliases": ["Robin", "summercloud", "Avery"],
+            "review_token": config["review_token"],
+        }
         status, saved = self.request("owner-aliases", body)
         self.assertEqual(status, 200)
         self.assertEqual(saved["aliases"], body["aliases"])

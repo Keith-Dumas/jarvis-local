@@ -8,6 +8,43 @@ permissions. A PC can be registered for either workspace or both. Use
 [dedicated mode](#dedicate-a-desktop-to-randomx) to reserve a desktop for
 Compute and keep JARVIS from assigning it AI work.
 
+## Document checks
+
+Open **Compute → Document checks**. A laptop check runs a short, bounded
+Python process. It works offline with **Stop Compute** active and all
+language models unloaded. The optional [document checker PC](deploy/utilities/README.md)
+requires separate enrollment. A regular Compute or AI registration never
+grants document access.
+
+1. Put a disposable UTF-8 file such as `trial.txt` in the configured
+   workspace, normally `~/JarvisWorkspace`. Try two identical lines and
+   one different line. Use the relative name `trial.txt` in the form.
+2. Keep **Laptop** selected. **Preview check** reads the file locally
+   and shows its size and fingerprint. The preview expires in two minutes.
+   Choose **Run locally** and look for one repeated line.
+3. For a remote check, select a trusted registered PC, preview the file
+   again and check the destination before sending. The selected PC
+   receives the entire file contents. Cancel stops work where possible.
+   Already sent bytes cannot be recalled. There is no automatic retry.
+4. Read the counts and estimated zlib size. The original stays in place.
+   Repeated lines count extra copies of exact nonblank lines. JSONL
+   examples are rows containing a prompt and response or a user message
+   followed by an assistant answer. Malformed rows are counted separately.
+   Nothing enters memory or training, and no example is approved by this check.
+
+Only TXT, Markdown, CSV or JSONL files up to 16 MiB, 100,000 lines and
+256 KiB per line are accepted. Links, hidden paths, binary files, images
+and archives are excluded. One job runs at a time. The last report stays
+in the app process until another run or restart. **Activity → Tool audit**
+keeps job IDs, worker IDs, sizes, types and status without the document
+name, text, fingerprint or credentials. A remote report checks the returned
+format and fingerprint. Only use PCs you trust to compute accurate counts.
+
+**Stop Compute** and the Security remote pause both block new remote checks
+and interrupt active transfers. Changing the registration or file requires
+another preview. Allowing Compute enables remote work without sending a
+document. It does not automatically start a benchmark or mining session.
+
 ## Run an offline test
 
 1. Under **Offline benchmark**, choose a worker PC and a job. A worker can
@@ -446,7 +483,8 @@ before changing a verified source. Never overwrite unknown changes.
   unMineable. Providers can observe public IP addresses. JARVIS does not
   query balances, sign transactions, send funds or manage the wallet.
 - The port-443 RandomX endpoint presents a self-signed certificate.
-  JARVIS ships a SHA-256 fingerprint observed during testing. This is not independent verification by a certification authority.
+  Its SHA-256 fingerprint was observed from both PCs and pinned on first
+  use. This is not independent verification by a certification authority.
   A change must block the connection pending manual verification. The
   developer connection is separate. Landlock restricts outbound TCP to
   port 443. It does not authenticate destinations.
@@ -481,6 +519,10 @@ while retaining ordinary offline tests. The previous worker source is in
 `~/.local/share/jarvis-compute/worker.py.before-pool` on the PC.
 
 ## Enroll a PC
+
+If a registered PC changed its address, follow
+[Move a registered PC to Wi-Fi](AGENT_CLIENT.md#move-a-registered-pc-to-wi-fi).
+Editing a registration by hand can invalidate role and Compute permissions.
 
 Use a computer you own or administer. This version targets Linux with
 Python 3.11+, a working user systemd manager, OpenSSH, CPU temperature
@@ -562,6 +604,48 @@ The role lasts until disabled or the original Compute registration expires.
 While active, this hub reserves the desktop's private IP address across AI
 registrations, even when Compute is paused. Another hub or programs launched
 directly on the desktop remain outside that reservation.
+
+#### Switch a dedicated PC
+
+Open **Compute** and find the desktop. **Switch to AI → Confirm AI**
+pauses Compute on just that PC, starts its installed AI service and waits
+for a matching model health check. **Open Agents** takes you to the team.
+**Switch to Compute → Confirm Compute** stops that service and returns the
+PC to its original Compute settings. No test or mining job starts. Stop
+Compute and the PC's earlier pause setting are both preserved.
+
+**Stop Compute** by itself stops work and leaves the role unchanged. From
+**Agents** or **Settings → Computers**, **Manage in Compute** opens the
+matching card. Finish active tasks before switching. If the network goes
+away during a change, verify the PC is reachable and retry the desired
+role. The hub blocks new work until the PC confirms. If the model is still
+loading or the PC rebooted, use **Retry AI**. On a paired offline worker,
+**Open Compute to retry AI** in Agents opens the matching card. You still
+confirm the change there. Check **Role switching expires** before the
+standalone AI expiry. The earlier permission can end first. Startup at
+login remains off.
+
+An operator prepares this once for an already dedicated, idle desktop.
+The two unexpired registrations must name the same SSH account and PC.
+Pause the AI registration and keep the Compute registration enabled.
+The current switch supports a private standalone disabled
+`jarvis-agent.service` with the standard worker command and no drop-ins.
+Keep existing resource restrictions in place. For example, for Compute
+device `workshop` and AI registration `helper`, run this on the hub.
+
+```sh
+.venv/bin/python scripts/compute_role_setup.py enable workshop helper
+```
+
+This backs up the previous worker when updating it, validates the service
+and creates an expiring switch permission. It reuses the restricted
+Compute key. The browser cannot choose a command, SSH target or service.
+The switch expires with the first registration. Return to Compute before
+expiry, changing keys or retiring the PC. To revoke only the switch, run
+`.venv/bin/python scripts/compute_role_setup.py disable workshop` after
+returning the PC to Compute. The separate GPU permission may remain in
+place when switching roles. Permanent release of the dedicated role
+requires the additional revocation steps below.
 
 #### Return the desktop to shared use
 

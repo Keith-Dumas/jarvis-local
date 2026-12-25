@@ -24,7 +24,7 @@ from jarvis.retrieval import Retriever
 from jarvis.routing import MODELS, ModelRouter
 from jarvis.streaming import Cancelled, MessageAccumulator, StreamError, generation_stats
 from jarvis.tools import ToolExecutor
-from jarvis.web import LocalServer, WebApp
+from jarvis.web import Handler, LocalServer, WebApp
 
 
 class FakeProvider:
@@ -829,6 +829,25 @@ class WebTests(Fixture):
             job.done.wait(2)
         super().tearDown()
 
+    def test_abandoned_agent_poll_still_records_rejection_without_retry(self):
+        handler = object.__new__(Handler)
+        handler.server = self.server
+        handler.path = "/api/agents/job"
+        for error in (BrokenPipeError, ConnectionResetError, TimeoutError):
+            handler.close_connection = False
+            with (
+                self.subTest(error=error),
+                patch.object(
+                    handler, "_guard", side_effect=PermissionError("Authentication required")
+                ),
+                patch.object(self.app.protection, "rejected") as rejected,
+                patch.object(handler, "_json", side_effect=error) as send,
+            ):
+                handler.do_GET()
+                rejected.assert_called_once_with()
+                send.assert_called_once_with({"error": "Authentication required"}, 403)
+                self.assertTrue(handler.close_connection)
+
     def request(self, path, body=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         auth = {"Authorization": "Bearer " + self.app.token, **(headers or {})}
@@ -846,6 +865,21 @@ class WebTests(Fixture):
         head = dict(response.getheaders())
         connection.close()
         return status, raw, head
+
+    def test_think_is_opt_in_validated_before_saving_and_resets_between_jobs(self):
+        base = {"prompt": "Compare these numbers", "model": "jarvis-qwen4:latest"}
+        for invalid in ({"think": "false"}, {"think": 1}, {"think": True, "model": MODELS[0]}):
+            code, _, _ = self.request("/api/chat", {**base, **invalid})
+            self.assertEqual(code, 400)
+        self.assertFalse(self.app.jobs)
+        with patch.object(self.agent, "ask", return_value="Done") as ask:
+            for choice in ({"think": True}, {}):
+                code, data, _ = self.request("/api/chat", {**base, **choice})
+                self.assertEqual(code, 202, data)
+                job = self.app.jobs[json.loads(data)["id"]]
+                job.attached.set()
+                self.assertTrue(job.done.wait(3))
+                self.assertEqual(ask.call_args.kwargs.get("think", False), bool(choice))
 
     def test_auth_host_origin_fetch_site_and_static_headers(self):
         for headers in (

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
-from verify_projects_ui import open_workspace
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -142,15 +142,35 @@ def main():
                 page.route("**/api/runtime", lambda route: route.fulfill(json=runtime))
                 page.goto(server.origin + "/#token=" + app.token)
                 expect(page.locator("#shell")).to_be_visible()
+                large = dict(
+                    name="jarvis-qwen4-abliterated:latest",
+                    context_tokens=262144,
+                    idle_seconds_left=176,
+                    same_chat_only=True,
+                )
+                page.route(
+                    "**/api/model-state",
+                    lambda route: route.fulfill(json=dict(idle=large, default_model=large["name"])),
+                )
+                runtime["idle_qwen4"] = large
                 open_workspace(page, "chat")
                 page.locator("#prompt").fill("Unsent synthetic chat draft")
+                expect(page.locator("#model-power-status")).to_contain_text("same chat only")
+                expect(page.locator("#model-power-status")).to_contain_text("176 s left")
+                expect(page.locator("#model-power")).to_have_text("Unload")
+                page.unroute("**/api/model-state")
                 open_workspace(page, "settings")
                 expect(page.locator("#runtime-content")).to_contain_text("31.2 GiB")
                 expect(page.locator("#runtime-content")).to_contain_text("32 GB RAM")
                 expect(page.locator("#runtime-content")).to_contain_text("Connected · 10 Gbps")
-                expect(page.locator("#runtime-content")).to_contain_text("Run a model in Settings → iPhone")
+                expect(page.locator("#runtime-content")).to_contain_text(
+                    "Run a model in Settings → iPhone"
+                )
                 expect(page.locator("#runtime-content")).to_contain_text("6 GB NVIDIA VRAM")
                 expect(page.locator("#runtime-runners")).to_contain_text(UNSAFE)
+                expect(page.locator("#runtime-runners")).to_contain_text("same chat only")
+                runtime.pop("idle_qwen4")
+                report["checks"]["large_chat_lease_visible"] = True
                 assert page.locator("#runtime-content img").count() == 0
                 assert page.locator("dialog#models-dialog").count() == 0
                 assert not provider.calls
@@ -211,7 +231,7 @@ def main():
                 )
                 report["checks"]["runtime_stale_responses_unknown_and_offline"] = True
 
-                page.locator("#settings-tab-models").click()
+                open_section(page, "settings", "models")
                 expect(page.locator("#model-policy")).to_have_value("classic")
                 page.locator("#model-policy").select_option("balanced")
                 page.locator("#refresh-model-controls").click()
@@ -299,7 +319,7 @@ def main():
                 ] = True
 
                 open_workspace(page, "settings")
-                page.locator("#settings-tab-recovery").click()
+                open_section(page, "settings", "recovery")
                 expect(page.locator("#backup-plan")).to_contain_text("Database checkpoint")
                 expect(page.locator("#backup-plan")).to_contain_text("Original import files")
                 page.locator("#backup-mode").select_option("library")
@@ -493,7 +513,7 @@ def main():
                     for width, height in [(1440, 1000), (900, 1000), (390, 844), (320, 740)]:
                         page.set_viewport_size({"width": width, "height": height})
                         for section in ("runtime", "models", "recovery"):
-                            page.locator(f"#settings-tab-{section}").click()
+                            open_section(page, "settings", section)
                             expect(page.locator(f"#settings-section-{section}")).to_be_visible()
                             assert page.locator("#workspace-view").evaluate(
                                 "el=>el.scrollWidth<=el.clientWidth+1"
@@ -516,12 +536,12 @@ def main():
                         page.keyboard.press("End")
                         expect(page.locator("#settings-tab-recovery")).to_be_focused()
                     page.set_viewport_size({"width": 1440, "height": 1000})
-                    page.locator("#settings-tab-runtime").click()
+                    open_section(page, "settings", "runtime")
                     expect(page.locator("#runtime-content")).to_contain_text("System RAM")
                     expect(page.locator("#runtime-notice")).to_contain_text("Observed")
                     page.screenshot(path=str(output / f"jarvis-runtime-{theme}.png"))
                     page.set_viewport_size({"width": 390, "height": 844})
-                    page.locator("#settings-tab-recovery").click()
+                    open_section(page, "settings", "recovery")
                     expect(page.locator("#recovery-notice")).to_contain_text("Backup plan checked")
                     page.screenshot(path=str(output / f"jarvis-recovery-mobile-{theme}.png"))
                 report["checks"]["keyboard_tabs_four_widths_both_themes"] = True

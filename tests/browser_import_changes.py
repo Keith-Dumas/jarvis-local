@@ -1,6 +1,6 @@
 """Optional real-browser check for ZIP comparisons on desktop and mobile."""
 
-from browser_smoke import open_workspace
+from browser_smoke import open_section, open_workspace
 from playwright.sync_api import expect, sync_playwright
 from test_import_changes import CHAT, META, ImportChangesWeb, archive, chat, messages
 
@@ -29,7 +29,7 @@ def main():
                 page.click("#login-form button")
                 expect(page.locator("#shell")).to_be_visible()
                 open_workspace(page, "library")
-                page.click("#library-tab-imports")
+                open_section(page, "library", "imports")
                 page.click('#imports summary:has-text("Import history")')
                 page.click('#import-batches summary:has-text("What changed?")')
                 page.click('#import-batches button:has-text("Compare messages")')

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
-from verify_projects_ui import Provider
+from verify_projects_ui import Provider, open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -17,13 +17,6 @@ from jarvis.import_service import ImportService
 from jarvis.retrieval import Retriever
 from jarvis.tools import ToolExecutor
 from jarvis.web import LocalServer, WebApp
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def main():
@@ -95,7 +88,7 @@ def main():
                     page.goto(server.origin + "/#token=" + app.token)
                     page.locator("#shell").wait_for(state="visible")
                     open_workspace(page, "library")
-                    page.locator("#open-ocr").click()
+                    open_section(page, "library", "images")
                     expect(page.locator("#ocr-status")).to_contain_text("OCR ready")
                     assert page.locator("#ocr-dialog").evaluate("el=>el.tagName") == "SECTION"
                     page.locator("#ocr-pages .record-link").filter(has_text="page 1").click()
@@ -108,7 +101,7 @@ def main():
                     page.locator("#ocr-text").fill(draft)
                     page.locator("#ocr-close").click()
                     expect(page.locator("#ocr-dialog")).to_be_hidden()
-                    page.locator("#open-ocr").click()
+                    open_section(page, "library", "images")
                     expect(page.locator("#ocr-text")).to_have_value(draft)
                     page.locator("#ocr-pages .record-link").filter(has_text="page 2").click()
                     expect(page.locator("#ocr-notice")).to_contain_text("Save your draft")

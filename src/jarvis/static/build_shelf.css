@@ -1,0 +1,95 @@
+/* A local build shelf. Native dialog focus and Escape still work inside the agent window. */
+#build-shelf {
+  width:min(810px,95vw); max-height:92dvh; padding:clamp(14px,3vw,24px);
+  overflow:auto; overflow-wrap:anywhere;
+}
+#build-shelf[open] { display:flex; flex-direction:column; gap:12px; }
+#build-shelf :is(header,.shelf-title,.shelf-actions,button,.shelf-check) {
+  display:flex; align-items:center; gap:8px; min-width:0;
+}
+#build-shelf :is(header,.shelf-title,.shelf-actions) { flex-wrap:wrap; }
+#build-shelf :is(h2,h3,p) { margin:0; }
+#build-shelf :is(h2,h3,.shelf-check) { flex:1; }
+#build-shelf h2 { font-size:1.45rem; letter-spacing:-.035em; }
+#build-shelf h3 { font-size:1rem; letter-spacing:-.015em; }
+#build-shelf .shelf-info { font-size:.85rem; color:var(--accent); }
+#build-shelf .shelf-info:empty { display:none; }
+#build-shelf .shelf-more { margin:12px auto; color:var(--accent); }
+#build-shelf .shelf-unlisted { max-height:18dvh; overflow:auto; }
+#build-shelf .shelf-unlisted summary { color:var(--attention); }
+#build-shelf .shelf-unlisted code { display:block; user-select:all; unicode-bidi:plaintext; }
+#build-shelf .shelf-search select { font-size:13px; max-width:45%; }
+#build-shelf .shelf-search,#build-shelf .shelf-symbols {
+  display:flex; gap:6px; flex-wrap:wrap; min-width:0;
+}
+#build-shelf .shelf-search input { flex:1 1 140px; min-width:0; }
+#build-shelf .shelf-symbols button {
+  max-width:100%; font:13px ui-monospace,monospace; overflow-wrap:anywhere;
+  text-align:left; padding:5px 8px; border:1px solid var(--line); color:var(--accent);
+}
+#build-shelf .shelf-symbols [data-kind=Import] { color:var(--iris); }
+#build-shelf .shelf-lines li[aria-current=true] {
+  background:var(--selected); border-inline-start:3px solid var(--accent); color:var(--text);
+}
+#build-shelf .shelf-list { overflow:auto; overscroll-behavior:contain; min-height:135px; }
+#build-shelf article,#build-shelf .shelf-empty {
+  display:grid; gap:6px; padding:12px 15px; background:var(--card);
+  border:1px solid var(--line); border-radius:13px;
+}
+#build-shelf .shelf-empty { justify-items:center; text-align:center; padding-block:30px; }
+#build-shelf article+article { margin-top:7px; }
+#build-shelf article.shelf-saved { border-color:var(--accent); }
+#build-shelf .shelf-match { color:var(--mint); font-size:12px; }
+#build-shelf article>code { user-select:all; font-size:.85rem; color:var(--muted); }
+#build-shelf .shelf-result { flex:1; }
+#build-shelf .shelf-actions button { min-height:32px; padding:5px 9px; }
+#build-shelf .shelf-actions button:first-of-type:not(.primary) { color:var(--accent); }
+#build-shelf .shelf-language {
+  font-size:.75rem; color:var(--accent); border:1px solid var(--line); border-radius:6px;
+  padding:4px 8px; background:var(--panel); font-weight:650;
+}
+#build-shelf .shelf-language[data-language=Rust] { color:var(--attention); }
+#build-shelf .shelf-language[data-language=HTML] { color:var(--iris); }
+#build-shelf :is(time,.shelf-check) { font-size:.78rem; color:var(--muted); }
+#build-shelf .shelf-check.passed { color:var(--mint); }
+#build-shelf .shelf-check.failed { color:var(--error); }
+#build-shelf .shelf-detail { display:flex; flex-direction:column; gap:12px; min-width:0; min-height:0; }
+#build-shelf .shelf-path { font-size:.88rem; color:var(--text); user-select:all; }
+#build-shelf .shelf-meta,#build-shelf .shelf-next {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:.84rem;
+}
+#build-shelf .shelf-meta .shelf-check { flex:none; }
+#build-shelf .shelf-meta .muted { flex:1 0 min(100%,15rem); }
+#build-shelf .shelf-lines {
+  min-height:90px; max-height:50dvh; overflow:auto; overscroll-behavior:contain;
+  margin:0; padding:12px 12px 12px 4.5ch; border:1px solid var(--line);
+  background:var(--panel); border-radius:12px; color:var(--text);
+  font:13px/1.6 ui-monospace,monospace; font-variant-ligatures:none; tab-size:4;
+}
+#build-shelf .shelf-lines li {
+  padding-inline-start:10px; min-height:1.6em; border-inline-start:1px solid var(--line);
+  white-space:pre-wrap; overflow-wrap:anywhere; direction:ltr; unicode-bidi:isolate;
+}
+#build-shelf .shelf-lines li::marker { color:var(--muted); }
+#build-shelf .shelf-lines li:hover { background:var(--card); }
+#build-shelf .shelf-detail p { font-size:.84rem; }
+#build-shelf .shelf-next p { flex:1 0 min(100%,16rem); }
+#build-shelf .shelf-next button { justify-content:center; }
+#build-shelf .shelf-checks:empty { display:none; }
+#build-shelf :is(button,input,select,.shelf-lines):focus-visible { outline-offset:-2px; }
+#build-shelf [hidden] { display:none; }
+@media(max-width:550px) {
+  #build-shelf button,#build-shelf .shelf-actions button { padding:7px; min-height:38px; }
+  #build-shelf h2 { font-size:1.15rem; }
+  #build-shelf .shelf-result { flex-basis:100%; }
+  #build-shelf .shelf-search input { flex-basis:100%; }
+  #build-shelf .shelf-search select { flex:1; max-width:100%; padding:7px; }
+  #build-shelf .shelf-search select[hidden]+button { flex:1; justify-content:center; }
+  #build-shelf .shelf-actions { gap:5px; }
+  #build-shelf .shelf-next button { width:100%; }
+  #build-shelf .shelf-detail { gap:9px; }
+  #build-shelf .shelf-meta { gap:4px; }
+  #build-shelf .shelf-lines { padding-block:8px; }
+  #build-shelf .shelf-match { flex-basis:100%; }
+  #build-shelf article { padding:12px; }
+}

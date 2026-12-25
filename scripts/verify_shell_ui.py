@@ -7,8 +7,10 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -130,10 +132,7 @@ def main():
                 views = ("home", "chat", "library", "projects", "memory", "activity", "settings")
 
                 def navigate(view):
-                    button = page.locator(f'#workspace-nav button[data-view="{view}"]')
-                    if not button.is_visible():
-                        page.locator("#menu").click()
-                    button.click()
+                    open_workspace(page, view)
                     expect(page.locator("#view-label")).to_have_text(view.title())
 
                 def cycle_focus(selector):
@@ -297,7 +296,7 @@ def main():
 
                 stage = "inline_workspace_filter_preservation"
                 navigate("library")
-                page.locator("#open-knowledge").click()
+                open_section(page, "library", "search")
                 expect(page.locator("#continuity-search")).to_be_visible()
                 page.locator("#knowledge-query").fill("Synthetic retained search filter")
                 navigate("memory")
@@ -308,7 +307,7 @@ def main():
                 correction.fill("Unsaved synthetic profile correction")
                 navigate("home")
                 navigate("library")
-                page.locator("#open-knowledge").click()
+                open_section(page, "library", "search")
                 expect(page.locator("#knowledge-query")).to_have_value(
                     "Synthetic retained search filter"
                 )
@@ -317,13 +316,13 @@ def main():
                 expect(correction).to_have_value("Unsaved synthetic profile correction")
                 assert db.list_memories()[0]["value"] == "Vim"
                 navigate("library")
-                page.locator("#open-ocr").click()
+                open_section(page, "library", "images")
                 expect(page.locator("#ocr-dialog")).to_be_visible()
                 page.locator("#ocr-query").fill("Synthetic page filter")
                 page.locator("#ocr-close").click()
                 navigate("home")
                 navigate("library")
-                page.locator("#open-ocr").click()
+                open_section(page, "library", "images")
                 expect(page.locator("#ocr-query")).to_have_value("Synthetic page filter")
                 page.locator("#ocr-close").click()
                 report["checks"][stage] = True
@@ -359,7 +358,7 @@ def main():
                     assert connection.execute("SELECT count(*) FROM projects").fetchone()[0] == 0
                 navigate("settings")
                 expect(page.locator("#settings-paths")).to_contain_text(str(settings.inbox))
-                page.locator("#settings-tab-models").click()
+                open_section(page, "settings", "models")
                 expect(page.locator("#models-dialog")).to_be_visible()
                 for profile in ("Fast", "Balanced", "Heavy"):
                     expect(page.locator("#models-dialog")).to_contain_text(profile)
@@ -398,6 +397,25 @@ def main():
                 expect(page.locator("#notice")).to_have_text(
                     "Finish or stop the current turn before changing views."
                 )
+                # Emergency guidance remains accessible while a normal chat owns the model.
+                current_job = page.evaluate("state.job")
+                with (
+                    patch("jarvis.defense_signals.collect", return_value={}),
+                    patch(
+                        "jarvis.defense_network.status",
+                        return_value={"enabled": None, "permitted": False},
+                    ),
+                    patch("jarvis.agents.qwen4.assets", return_value=True),
+                    patch.object(app.team, "start") as dispatch,
+                ):
+                    page.locator("#security-emergency").click()
+                    expect(page.locator("#sec-first")).to_be_visible()
+                    expect(page.locator("#sec-ai-state")).to_contain_text("Another chat")
+                    assert page.evaluate("state.job") == current_job
+                    page.locator("#active-turn").click()
+                    expect(page.locator("#view-label")).to_have_text("Chat")
+                    dispatch.assert_not_called()
+                report["checks"]["emergency_preserves_active_chat"] = True
                 page.locator("#stop").click()
                 expect(page.locator("#send")).to_be_enabled()
                 assert (
@@ -413,6 +431,10 @@ def main():
                 page.locator("#send").click()
                 expect(page.locator("#approval")).to_be_visible()
                 pending = page.evaluate("({job:state.job, approval:state.approval})")
+                page.locator("#security-emergency").click()
+                expect(page.locator("#approval")).to_be_visible()
+                expect(page.locator("#security-view")).to_be_hidden()
+                assert page.evaluate("({job:state.job, approval:state.approval})") == pending
                 page.locator('#workspace-nav [data-view="projects"]').click()
                 expect(page.locator("#view-label")).to_have_text("Chat")
                 expect(page.locator("#approval")).to_be_visible()

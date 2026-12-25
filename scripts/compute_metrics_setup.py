@@ -56,7 +56,7 @@ def run(registry, name):
     result = subprocess.run(
         [
             *nodes.SSH,
-            nodes.check_target(item["target"]),
+            *nodes.ssh_target(registry.root.parent, item["target"]),
             "/usr/bin/python3 -I -c " + shlex.quote(code),
         ],
         input=json.dumps(payload).encode(),

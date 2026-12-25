@@ -7,12 +7,13 @@ import time
 import uuid
 from pathlib import Path
 
+from . import qwen4
 from .database import utc_now
 from .health import verify_database
 from .knowledge import filters_sql
 from .memory_discovery import MemoryDiscovery
 from .ocr import OcrService
-from .ollama import OllamaClient, cpu_embeddings
+from .ollama import OllamaClient, cpu_embeddings, new_qwen_turn
 from .operations import RecoveryService
 from .semantic import pending_embeddings, store_embeddings
 from .streaming import Cancelled
@@ -37,9 +38,65 @@ class BackgroundJobs:
                 context_tokens=agent.settings.context_tokens,
                 response_tokens=agent.settings.response_tokens,
             )
-        self.summaries = SummaryService(self.db, agent.retriever, self.provider, agent.settings)
+        self.summaries = SummaryService(
+            self.db, agent.retriever, self.provider, agent.settings, draft_stream=self._draft_stream
+        )
         self.ocr = OcrService(agent.settings, self.db)
-        self.discovery = MemoryDiscovery(self.db, self.provider, agent.settings)
+        self.discovery = MemoryDiscovery(
+            self.db, self.provider, agent.settings, draft_stream=self._draft_stream
+        )
+
+    def _draft_stream(self, model, messages, *, cancel):
+        """Manual drafts hold the inference lock. Never mix evidence with a chat's KV cache."""
+        if cancel.is_set():
+            raise Cancelled("Draft cancelled")
+        if not qwen4.canonical_model(model):
+            release_idle(self.db.path)
+            yield from self.provider.chat_stream(model, messages, cancel=cancel)
+            return
+
+        budget = self.agent.chat_budget(model, "classic")
+        warm = self.agent.warm
+        turn = warm.take_for_draft(model, budget, cancel) if warm else None
+        if turn is None:
+            release_idle(self.db.path)
+            turn = new_qwen_turn(
+                cancel,
+                model,
+                context=budget["context_tokens"],
+                response_tokens=budget["response_tokens"],
+                timeout=self.agent.ollama.timeout
+                if isinstance(self.agent.ollama, OllamaClient)
+                else 300,
+            )
+        original = (
+            turn.context,
+            turn.response_tokens,
+            turn.timeout,
+            turn.adaptive_timeout,
+            turn.fit_reply,
+        )
+        parked = False
+        try:
+            turn.context = min(turn.context, turn.window or 16384, 16384)
+            turn.response_tokens = min(turn.response_tokens, 1536, turn.context // 4)
+            turn.timeout = min(turn.timeout, 180)
+            turn.adaptive_timeout, turn.fit_reply = False, True
+            try:
+                yield from turn.chat_stream(messages)
+            finally:
+                (
+                    turn.context,
+                    turn.response_tokens,
+                    turn.timeout,
+                    turn.adaptive_timeout,
+                    turn.fit_reply,
+                ) = original
+            if warm and not cancel.is_set() and turn.clear_prompt():
+                parked = warm.park(None, turn)
+        finally:
+            if not parked:
+                turn.resources.close()
 
     def list(self):
         with self.db.connect() as c:
@@ -264,7 +321,9 @@ class BackgroundJobs:
                             elif not self.enough_memory():
                                 self.progress(job, waiting="Waiting for 6 GiB available RAM")
                             else:
-                                if job["kind"] != "embed":
+                                # Manual evidence jobs wait until there is a prompt,
+                                # then reuse a compatible private runner if available.
+                                if automatic or job["kind"] not in {"embed", "summary", "memory"}:
                                     release_idle(self.db.path)
                                 self.step(job)
                         except BlockingIOError:

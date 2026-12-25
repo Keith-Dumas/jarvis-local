@@ -21,7 +21,7 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = self.root / ".venv"
-        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="2.5.0"')
+        (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="3.1.0"')
         (self.root / "README.md").touch()
         (self.root / "LICENSE").write_text("Synthetic license")
         helpers = self.root / "deploy/compute"
@@ -30,6 +30,8 @@ class InstallerTests(unittest.TestCase):
             (helpers / name).touch()
         (self.root / "src/jarvis/static").mkdir(parents=True)
         (self.root / "src/jarvis/__init__.py").touch()
+        (self.root / "src/jarvis/cli.py").touch()
+        (self.root / "src/jarvis/web.py").touch()
         (self.root / "src/jarvis/static/index.html").touch()
         self.calls = self.enterContext(patch.object(subprocess, "run"))
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -42,6 +44,41 @@ class InstallerTests(unittest.TestCase):
         (self.root / "LICENSE").symlink_to(self.root / "README.md")
         with self.assertRaises(installer.InstallError):
             installer._stage(self.root, stage)
+
+    def test_incomplete_web_release_or_license_stops_before_venv_creation(self):
+        static = self.root / "src/jarvis/static"
+        (static / "index.html").write_text(
+            '<script src="/model_chat.js"></script><link rel="stylesheet" href="/style.css">'
+        )
+        script, style = static / "model_chat.js", static / "style.css"
+        script.touch()
+        style.touch()
+        installer.install(self.root, dry_run=True)
+        for path in (script, style, self.root / "LICENSE", self.root / "src/jarvis/web.py"):
+            with self.subTest(path=path.name):
+                path.unlink()
+                for dry in (True, False):
+                    with self.assertRaises(installer.InstallError):
+                        installer.install(self.root, dry_run=dry)
+                path.touch()
+        script.unlink()
+        script.symlink_to(style)
+        with self.assertRaises(installer.InstallError):
+            installer.install(self.root, dry_run=True)
+        self.assertFalse(self.env.exists())
+        self.calls.assert_not_called()
+
+    def test_broken_installed_web_app_is_rolled_back_without_starting_it(self):
+        def fail_on_import(command, **kwargs):
+            if any("web._ASSETS" in str(part) for part in command):
+                raise subprocess.CalledProcessError(1, command)
+
+        self.calls.side_effect = fail_on_import
+        with self.assertRaisesRegex(installer.InstallError, "web interface"):
+            installer.install(self.root)
+        self.assertFalse(self.env.exists())
+        for call in self.calls.call_args_list:
+            self.assertNotIn("serve", call.args[0])
 
     def test_stage_only_expected_compute_helpers(self):
         helpers = self.root / "deploy/compute"

@@ -91,6 +91,25 @@ class WarmWebFixture(test_release.Fixture):
 
 
 class WarmWebTests(WarmWebFixture):
+    def test_model_controls_respect_local_agent_reservation_between_stages(self):
+        self.launch()
+        budget = dict(scope="qwen4", context_tokens=8192, response_tokens=4096)
+        with patch.object(self.app.team, "running", dict(_selected=["local", "one"])):
+            state = self.api("model-state")
+            self.assertTrue(state["agent_running"])
+            self.assertTrue(state["agent_uses_laptop"])
+            self.api("model-settings", budget, 400)
+            self.api("model-settings", dict(policy="classic"), 400)
+            self.api("model-unload", self.model, 400)
+            self.api("model-load", self.model, 400)
+            self.assertIsNotNone(self.api("model-state")["idle"])
+        with patch.object(self.app.team, "running", dict(_selected=["one"])):
+            state = self.api("model-state")
+            self.assertTrue(state["agent_running"])
+            self.assertFalse(state["agent_uses_laptop"])
+            self.api("model-unload", self.model)
+        self.assertFalse(self.api("model-state")["agent_running"])
+
     def test_preload_reuse_new_chat_isolation_and_unload(self):
         launch = self.launch()
         self.assertFalse((self.root / "incoming.json").exists())

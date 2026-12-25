@@ -181,7 +181,11 @@ def main():
             [
                 {**sources[2], "rank": 0.7, "sha256": "ignored-display-hash", "mime": "text/plain"},
                 tool_excerpt,
-                {**dict(reversed(list(tool_excerpt.items()))), "score": 0.8},
+                {
+                    **dict(reversed(list(tool_excerpt.items()))),
+                    "score": 0.8,
+                    "search_limited": True,
+                },
             ]
         )
         answer = (
@@ -204,6 +208,22 @@ def main():
             },
         )
         plain = save_turn(db, "No saved references", "Plain exact answer.", [])
+        # Only the second turn has imported evidence supplied directly. A
+        # workspace K and a history-only source must not inflate its count.
+        mixed = save_turn(
+            db,
+            "Workspace and Inbox",
+            "A file and a saved note.",
+            [{**base, "source_id": "K" + "b" * 16}, {**sources[4], "record_id": record}],
+        )
+        second = db.start_turn(
+            mixed,
+            {"model": "synthetic-model", "task": "inbox"},
+            [{**tool_excerpt, "partial_match": True}],
+        )
+        db.add_message(mixed, "user", "Check this single excerpt.", turn_id=second)
+        db.add_message(mixed, "assistant", "One saved source.", turn_id=second)
+        db.finish_turn(second, "complete")
         approved = save_turn(
             db,
             "No matching approved fact",
@@ -233,6 +253,12 @@ def main():
                 expect(dialog).to_be_visible()
                 assert dialog.get_attribute("aria-labelledby") == "answer-evidence-title"
                 expect(dialog.locator(".evidence-counts dd")).to_have_text(["3", "1", "3", "1"])
+                coverage = dialog.locator(".answer-import-coverage")
+                expect(coverage).to_have_text(
+                    "The local library index supplied 2 excerpts (1 direct, 1 nearby message) "
+                    "for this reply. Some text was shortened. Search coverage was limited."
+                )
+                checks.append("per_turn_imported_excerpt_counts_and_shortening")
                 expect(dialog.locator('.answer-source-card[data-reference="cited"]')).to_have_count(
                     3
                 )
@@ -453,14 +479,29 @@ def main():
                 checks.append("history_survives_correction_withdrawal_reload_and_full_export")
                 checks.append("current_record_opens_separately_from_saved_excerpt")
 
+                page.evaluate("id=>openConversation(id)", mixed)
+                page.locator(".answer-evidence-button").last.click()
+                expect(coverage).to_have_text(
+                    "The local Inbox index supplied 1 direct excerpt for this reply. "
+                    "Some excerpts matched only part of the query."
+                )
+                dialog.get_by_role("button", name="Close", exact=True).click()
+                page.locator(".answer-evidence-button").first.click()
+                expect(dialog).to_be_visible()
+                expect(coverage).to_have_count(0)
+                dialog.get_by_role("button", name="Close", exact=True).click()
+                checks.append("no_history_only_or_workspace_counts_across_turns")
+
                 page.evaluate("id=>openConversation(id)", plain)
                 page.locator(".answer-evidence-button").click()
                 expect(dialog).to_contain_text("No source snapshots were saved for this turn")
+                expect(coverage).to_have_count(0)
                 expect(dialog).to_contain_text("conversation history or model knowledge")
                 dialog.get_by_role("button", name="Close", exact=True).click()
                 page.evaluate("id=>openConversation(id)", approved)
                 page.locator(".answer-evidence-button").click()
                 expect(dialog).to_contain_text("No matching approved fact")
+                expect(coverage).to_have_count(0)
                 expect(dialog).not_to_contain_text("model knowledge")
                 expect(dialog).not_to_contain_text("Unknown model")
                 dialog.get_by_role("button", name="Close", exact=True).click()

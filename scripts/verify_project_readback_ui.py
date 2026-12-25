@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -33,13 +34,6 @@ class Provider:
     def chat_stream(self, model, messages, tools=None, cancel=None):
         self.inference_calls.append("chat_stream")
         raise AssertionError("Exact project readback must never call a model")
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def main():

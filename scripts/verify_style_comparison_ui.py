@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_workspace
 from verify_quick_find_ui import fixture
 
 from jarvis import qwen4
@@ -234,7 +235,7 @@ def exercise(page, server):
 
     page.route("**/*", serve)
     page.goto(server.origin + "/#token=" + server.app.token)
-    page.get_by_role("button", name="Learning", exact=True).click()
+    open_workspace(page, "learning")
     ui = page.locator("#learning-view")
     model = ui.get_by_label("Training model", exact=True)
     expect(model).to_have_value(SC117)

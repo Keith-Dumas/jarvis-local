@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis import qwen4, qwen4_compare, qwen4_trial
 from jarvis.agent import JarvisAgent
@@ -81,7 +82,7 @@ def exercise(page, app, server):
 
     page.route("**/*", local_only)
     page.goto(server.origin + "/#token=" + app.token)
-    page.locator('#workspace-nav [data-view="memory"]').click()
+    open_workspace(page, "memory")
     page.get_by_role("tab", name="Accounts", exact=True).click()
     page.locator("#owner-aliases").fill(OWNER)
     page.get_by_role("button", name="Save my names", exact=True).click()
@@ -93,11 +94,8 @@ def exercise(page, app, server):
     choices = form.get_by_role("checkbox", name="Include this reply")
 
     def review(group, thread, pairs):
-        library = page.locator('#workspace-nav [data-view="library"]')
-        if not library.is_visible():
-            page.locator("#menu").click()
-        library.click()
-        page.get_by_role("tab", name="Instagram people", exact=True).click()
+        open_workspace(page, "library")
+        open_section(page, "library", "instagram")
         coverage.get_by_role("button", name="Check sender coverage").click()
         expect(coverage.get_by_text("Direct conversations (3)", exact=True)).to_be_visible()
         expect(coverage.get_by_text("Unavailable accounts (2)", exact=True)).to_be_visible()

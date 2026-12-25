@@ -56,7 +56,9 @@ def main():
                 expect(page.get_by_role("tab", name="Inbox organizer")).to_have_attribute(
                     "aria-selected", "true"
                 )
-                org = page.get_by_role("tabpanel", name="Inbox organizer").locator(".inbox-organizer")
+                org = page.get_by_role("tabpanel", name="Inbox organizer").locator(
+                    ".inbox-organizer"
+                )
                 expect(org.locator('[data-field="inbox"]')).to_have_text(str(settings.inbox))
                 expect(org.locator('[data-field="watch"]')).to_have_text("Manual ingestion")
                 org.get_by_role("button", name="Open Incoming").click()

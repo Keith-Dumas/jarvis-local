@@ -145,12 +145,12 @@ def chunks(token, stage, *, wildrig=False):
             yield from iter(lambda: stream.read(1 << 20), b"")
 
 
-def transmit(target, payload, allowed):
+def transmit(home, target, payload, allowed):
     # Restricted worker keys cannot install a program. This command is only
     # available to the local operator using an existing maintenance login.
     command = [
         *nodes.SSH,
-        nodes.check_target(target),
+        *nodes.ssh_target(home, target),
         "/usr/bin/python3 -I -c " + shlex.quote(STAGE.read_text()),
     ]
     with subprocess.Popen(
@@ -221,7 +221,7 @@ def run(registry, name, binary=None, archive=None, *, wildrig=None):
         if not current():
             raise ValueError("Worker permission changed.")
         payload = chunks(grant["token"], stage, wildrig=use_wildrig)
-        result = transmit(item["target"], payload, current)
+        result = transmit(registry.root.parent, item["target"], payload, current)
     if not current():
         raise ValueError("Worker permission changed.")
     if use_wildrig:

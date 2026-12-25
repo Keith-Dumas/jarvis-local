@@ -20,6 +20,7 @@ import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path.home() / ".local/share/jarvis-compute"
 RUN = ROOT / "run"
@@ -52,7 +53,11 @@ def unique(pairs):
     return data
 
 
-def permit():
+class Expired(ValueError):
+    pass
+
+
+def _base_permit():
     for folder in (ROOT, RUN):
         private(folder, True)
     path = ROOT / "permit.json"
@@ -62,7 +67,6 @@ def permit():
         type(obj) is not dict
         or set(obj) != {"token", "expires", "profiles"}
         or type(obj["expires"]) is not int
-        or not time.time() < obj["expires"]
         or type(obj["profiles"]) is not list
         or "compression" not in obj["profiles"]
         or any(type(p) is not str or p not in MAX_SECONDS for p in obj["profiles"])
@@ -71,7 +75,20 @@ def permit():
         or not re.fullmatch("[0-9a-f]{64}", obj["token"])
     ):
         raise ValueError
+    if time.time() >= obj["expires"]:
+        raise Expired
     return obj
+
+
+def permit():
+    obj = _base_permit()
+    # This includes malformed or stale markers. Only the separately authenticated
+    # switch may release the reservation after confirming that AI has stopped.
+    try:
+        (RUN / "ai-role.json").lstat()
+    except FileNotFoundError:
+        return obj
+    raise ValueError
 
 
 def now():
@@ -550,6 +567,15 @@ def request(stream):
     if not 0 < len(line) <= MAX_REQUEST:
         raise ValueError
     body = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
+    if type(body) is dict and body.get("type") == "role_switch":
+        try:
+            private(ROOT, True)
+            private(RUN, True)
+            helper = ROOT / "role_switch.py"
+            private(helper, limit=65536)
+            return runpy.run_path(str(helper))["switch"](SimpleNamespace(**globals()), body)
+        except Exception:
+            return {"role_error": "permission"}
     if type(body) is dict and body.get("type") == "pool_session":
         helper = ROOT / "pool_session.py"
         private(helper, limit=65536)

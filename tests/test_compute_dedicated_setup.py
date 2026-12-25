@@ -284,8 +284,15 @@ class DedicatedSetupTests(unittest.TestCase):
                 self.change("disable")
             self.assertFalse(self.local.exists())
             self.assertTrue(self.remote.exists())
+            self.assertTrue(
+                compute_dedicated.reserved(self.registry.root.parent, self.item["target"])
+            )
+            self.assertFalse(compute_dedicated.allowed(self.registry.root, "cedar", 12))
+            with self.assertRaisesRegex(ValueError, "Retry disable"):
+                self.change("enable")
         self.change("disable")
         self.assertFalse(self.remote.exists())
+        self.assertFalse(compute_dedicated.reserved(self.registry.root.parent, self.item["target"]))
 
     def test_expired_paused_registration_can_only_remove_matching_role(self):
         self.change()

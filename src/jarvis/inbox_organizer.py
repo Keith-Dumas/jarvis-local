@@ -9,12 +9,13 @@ import os
 import re
 import stat
 import threading
+import unicodedata
 from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 
-from .archive_privacy import public_members
+from .archive_privacy import private_prefixes, public_members
 from .database import utc_now
 from .inbox_classification import inspect_file
 from .inbox_images import check_image, ignored_image, image_name, instagram_image_path
@@ -54,7 +55,13 @@ class InboxBusy(ValueError):
 
 
 def visible(name):
-    return not (name.startswith(".") or name.endswith(PARTIAL) or any(ord(c) < 32 for c in name))
+    # Linux directory entries may have undecodable bytes represented as
+    # surrogates. They cannot be opened by Workspace or stored as SQLite TEXT.
+    return not (
+        name.startswith(".")
+        or name.endswith(PARTIAL)
+        or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
+    )
 
 
 def relative(path, directory=False):
@@ -156,20 +163,47 @@ class InboxOrganizer:
         if not isinstance(query, str) or len(query) > 4000:
             raise ValueError("Invalid inbox manifest query")
         prefix = str(self.root) + "/"
+
+        def folded(text):
+            return unicodedata.normalize("NFC", text.casefold())
+
         with self.db.connect() as c:
+            # Receipts can predate image skipping or a new directory exclusion.
+            # Apply the current policy to search matches before pagination.
+            c.execute("BEGIN")
+            private = private_prefixes(c)
+            needle = folded(query)
+
+            def matches(path, sha256, category, status):
+                if private and path.startswith(private):
+                    return False
+                if needle and needle not in folded(f"{path} {sha256} {category} {status}"):
+                    return False
+                return not image_name(path) and all(visible(part) for part in path.split("/"))
+
+            c.create_function("manifest_matches", 4, matches)
+            # The slash and its successor bound exactly this root in the binary
+            # path index. Keep the original column for ordered, early-stop paging.
             rows = c.execute(
                 """
                 WITH scoped AS (
-                  SELECT substr(i.path, length(:prefix)+1) AS path, b.id AS sha256, b.size,
+                  SELECT i.path AS full_path, substr(i.path, length(:prefix)+1) AS path,
+                    b.id AS sha256, b.size,
                     b.status, b.updated_at, coalesce(json_extract(b.report,'$.file_metadata.category'),
                       (SELECT substr(key,1,instr(key,'/')-1) FROM json_each(b.report,'$.categories') LIMIT 1),
                       'other') AS category
                   FROM import_inputs i JOIN imports b ON b.id=i.import_id
-                  WHERE substr(i.path,1,length(:prefix))=:prefix)
-                SELECT * FROM scoped WHERE instr(lower(path || ' ' || sha256 || ' ' || category || ' ' || status),lower(:q))>0
-                ORDER BY path LIMIT :limit OFFSET :offset
+                  WHERE i.path>=:prefix AND i.path<:end)
+                SELECT path, sha256, size, status, updated_at, category FROM scoped
+                WHERE manifest_matches(path, sha256, category, status)
+                ORDER BY full_path LIMIT :limit OFFSET :offset
             """,
-                {"prefix": prefix, "q": query, "limit": limit + 1, "offset": offset},
+                {
+                    "prefix": prefix,
+                    "end": str(self.root) + chr(ord("/") + 1),
+                    "limit": limit + 1,
+                    "offset": offset,
+                },
             ).fetchall()
         return {
             "items": [{**dict(r), "filename": Path(r["path"]).name} for r in rows[:limit]],
@@ -467,9 +501,18 @@ class InboxOrganizer:
                         raise ValueError("Inbox source changed during the operation")
                     no_replace(sf, src.name, df, dst.name)
                 with self.files.opened(dest) as current:
-                    if not os.path.samestat(os.fstat(current), s):
+                    # A writer can keep its handle across the rename. Never
+                    # bind the old digest to a later edit of that same inode.
+                    # Rename changes ctime, but preserves mtime and size.
+                    after = os.fstat(current)
+                    if (
+                        not os.path.samestat(after, s)
+                        or after.st_size != s.st_size
+                        or after.st_mtime_ns != s.st_mtime_ns
+                        or (info is None and after.st_ctime_ns != s.st_ctime_ns)
+                    ):
                         raise ValueError("Inbox destination changed during the operation")
-                    signature = self.service.stat_signature(os.fstat(current))
+                    signature = self.service.stat_signature(after)
         self._update(entry, "undone" if undo else "moved", (source, dest, signature))
         return self._public(entry)
 
@@ -497,12 +540,18 @@ class InboxOrganizer:
                 is None
             )
 
-    def auto_move(self, path, sha256):
+    def auto_move(self, path, sha256, *, guard=None):
         if not self._auto_move_allowed(path, sha256):
             return
         review = self.preview(path, reuse_receipt=True)
         if review["can_move"] and review["category"] != "other":
-            self.move(path, sha256, expected_destination=review["destination"], automatic=True)
+            self.move(
+                path,
+                sha256,
+                expected_destination=review["destination"],
+                automatic=True,
+                guard=guard,
+            )
 
     def _previous_move(self, path, digest, batch_id):
         with self.db.connect() as c:
@@ -516,10 +565,14 @@ class InboxOrganizer:
             ).fetchone()
         return {**json.loads(row["detail"]), "id": row["id"]} if row else None
 
-    def move(self, path, sha256, *, expected_destination=None, batch_id=None, automatic=False):
+    def move(
+        self, path, sha256, *, expected_destination=None, batch_id=None, automatic=False, guard=None
+    ):
         path = relative(path)
         digest = digest_arg(sha256)
         with self._locked():
+            if guard:
+                guard()
             if automatic and not self._auto_move_allowed(path, digest):
                 return
             previous = self._previous_move(path, digest, batch_id)
@@ -543,6 +596,9 @@ class InboxOrganizer:
                 with self.files.opened(str(dest.parent), DIR) as df:
                     if Workspace._exists(df, dest.name):
                         raise FileExistsError("Destination already exists")
+                # Once the journal is created the move must finish or be recovered.
+                if guard:
+                    guard(os.fstat(fd))
                 entry = self._journal(path, str(dest), digest, info, batch_id)
                 return self._finish(entry, verified=info)
 

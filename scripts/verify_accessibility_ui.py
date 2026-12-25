@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from verify_operations_ui import Provider
-from verify_projects_ui import open_workspace
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -147,7 +147,7 @@ def main():
 
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     open_workspace(page, "settings")
-                    page.locator("#settings-tab-runtime").click()
+                    open_section(page, "settings", "runtime")
                     expect(page.locator("#runtime-notice")).to_contain_text("Observed")
                     page.locator("#settings-tab-runtime").focus()
                     page.keyboard.press("ArrowRight")
@@ -184,7 +184,7 @@ def main():
                         ):
                             open_workspace(page, view)
                             if view == "settings":
-                                page.locator("#settings-tab-recovery").click()
+                                open_section(page, "settings", "recovery")
                                 expect(page.locator("#recovery-notice")).to_contain_text(
                                     "Backup plan checked"
                                 )

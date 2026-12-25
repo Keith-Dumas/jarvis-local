@@ -4,9 +4,11 @@ import hashlib
 import json
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 
 from .database import CURRENT_MEMORY_SQL, utc_now
+from .search_query import STOP_WORDS
 from .streaming import Cancelled
 
 
@@ -111,8 +113,59 @@ def select(connection, keys):
     ]
 
 
+# Additional recall is confined to approved facts. The full archive and
+# proposed memories are never candidates here. The key index can resolve
+# explicitly named facts even beyond the bounded free-text sample.
+_RECENT = 100
+_TAIL = 1024
+_HEAD = 128
+_GENERAL = STOP_WORDS | frozenset(
+    "about again already anything approved assistant chat chats current data detail details "
+    "earlier else everything fact facts find first forget give help inbox info information "
+    "jarvis know last latest list look memories memory message messages need next note notes "
+    "older other personal please prefer preference preferences preferred profile project projects "
+    "recent recall record records remember said saved search some something stored summarize "
+    "tell thing things today user value values want work write wrote new old any ask get use "
+    "make add still now set all see once more much also used really learn version "
+    "lets talk they even then here them try keep open only".split()
+)
+
+
+def _subjects(query):
+    terms = set()
+    explicit = set()
+    for token in re.findall(r"\w+(?:[.-]\w+)*", query[:4000]):
+        for word in re.findall(r"[^\W_]+", token.casefold()):
+            if word in _GENERAL or word.isdecimal():
+                continue
+            if len(word) < 3 and not (len(word) == 2 and any(c.isdigit() for c in word)):
+                continue
+            terms.add(word)
+            if len(token) <= 120:
+                explicit.update((token, token.casefold()))
+            if len(terms) >= 20 or len(explicit) >= 40:
+                return terms, explicit
+    return terms, explicit
+
+
+def _older_window(connection):
+    # No body index. Bound this additional pass on both sides of the rowid
+    # index before revalidating approved imports. Values larger than the
+    # entire prompt allocation cannot fit and must never be truncated.
+    return connection.execute(
+        """SELECT id,key,value,source,updated_at FROM memories WHERE id IN (
+            SELECT id FROM (SELECT id FROM memories ORDER BY id DESC LIMIT ?)
+            UNION ALL
+            SELECT id FROM (SELECT id FROM memories ORDER BY id LIMIT ?)
+        ) AND length(value)<=3000 AND """
+        + CURRENT_MEMORY_SQL,
+        (_TAIL, _HEAD),
+    )
+
+
 def context_memories(database, query):
     tokens = words(query)
+    subjects, explicit = _subjects(query)
     keys = tuple(
         dict.fromkeys(
             key for item in TOPICS if tokens.intersection(item.words) for key in item.keys
@@ -120,27 +173,43 @@ def context_memories(database, query):
     )
     with database.connect() as connection:
         connection.execute("BEGIN")
-        targeted = select(connection, keys)
-        recent = [
-            dict(row)
-            for row in connection.execute(
-                "SELECT id,key,value,source,updated_at FROM memories WHERE "
-                + CURRENT_MEMORY_SQL
-                + " ORDER BY updated_at DESC,id DESC LIMIT 100"
-            )
-        ]
-    candidates = {row["id"]: row for row in [*recent, *targeted]}
-    targets = {row["id"] for row in targeted}
-    return sorted(
-        candidates.values(),
-        key=lambda row: (
-            row["id"] in targets,
-            len(tokens & words(row["key"] + " " + row["value"])),
+        # Edits keep the original row ID. Preserve global recency independently
+        # of the additional subject search. One lookahead avoids the extra
+        # query entirely on small memory stores.
+        recent = connection.execute(
+            "SELECT id,key,value,source,updated_at FROM memories WHERE "
+            + CURRENT_MEMORY_SQL
+            + " ORDER BY updated_at DESC,id DESC LIMIT ?",
+            (_RECENT + 1,),
+        ).fetchall()
+        candidates = {row["id"]: dict(row) for row in recent[:_RECENT]}
+        candidates.update((row["id"], row) for row in select(connection, (*keys, *explicit)))
+        if subjects and len(recent) > _RECENT:
+            for row in _older_window(connection):
+                if row["id"] not in candidates and subjects & words(
+                    row["key"] + " " + row["value"]
+                ):
+                    candidates[row["id"]] = dict(row)
+
+    # Common words in a run of similar notes should not outweigh a single
+    # distinctive project or device name. Keep the fixed profile keys first.
+    matches = {
+        key: tokens & words(row["key"] + " " + row["value"]) for key, row in candidates.items()
+    }
+    frequencies = Counter(word for overlap in matches.values() for word in overlap)
+
+    def rank(row):
+        overlap = matches[row["id"]]
+        return (
+            row["key"] in keys,
+            row["key"] in explicit,
+            sum(4096 // frequencies[word] for word in overlap & subjects),
+            len(overlap),
             row["updated_at"],
             row["id"],
-        ),
-        reverse=True,
-    )
+        )
+
+    return sorted(candidates.values(), key=rank, reverse=True)[:_RECENT]
 
 
 def start_readback(database, conversation_id, query, selected, cancel, requested):

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_workspace
 
 from jarvis import model_controls, qwen4
 from jarvis.agent import JarvisAgent
@@ -71,7 +72,7 @@ def main():
                     errors = []
                     page.on("pageerror", lambda err: errors.append(str(err)))
                     page.goto(server.origin + "/#token=" + app.token)
-                    page.get_by_role("button", name="Learning", exact=True).click()
+                    open_workspace(page, "learning")
                     ui = page.locator("#learning-view")
                     pane = ui.locator(".learning-priority")
                     expect(ui.get_by_label("Training model", exact=True)).to_have_value(

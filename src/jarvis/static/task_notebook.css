@@ -1,0 +1,40 @@
+#task-notebook {
+  width:min(660px,95vw); max-height:90dvh; padding:clamp(14px,3vw,24px);
+  overflow:auto; overflow-wrap:anywhere;
+}
+#task-notebook[open] { display:flex; flex-direction:column; gap:12px; }
+#task-notebook :is(header,.notebook-actions,.notebook-include) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0;
+}
+#task-notebook :is(h2,h3,p,form,label,input) { margin:0; }
+#task-notebook h2 { flex:1; font-size:1.36rem; letter-spacing:-.03em; }
+#task-notebook h3 { font-size:1rem; line-height:1.4; }
+#task-notebook :is(p,summary) { font-size:.9rem; line-height:1.5; }
+#task-notebook .notebook-info { color:var(--accent); }
+#task-notebook .notebook-info:empty { display:none; }
+#task-notebook .notebook-body { display:flex; flex-direction:column; gap:12px; min-height:0; }
+#task-notebook :is(article,form) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+#task-notebook :is(form,.notebook-list) { overflow:auto; overscroll-behavior:contain; min-height:145px; padding:3px; }
+#task-notebook article {
+  background:var(--card); border:1px solid var(--line); border-radius:13px; padding:16px;
+}
+#task-notebook article+article { margin-top:12px; }
+#task-notebook time { font-size:.8rem; }
+#task-notebook input:not([type=checkbox]) { width:100%; min-width:0; }
+#task-notebook .notebook-include { cursor:pointer; }
+#task-notebook .notebook-include input { width:17px; height:17px; }
+#task-notebook .notebook-include span { flex:1; }
+#task-notebook .notebook-actions { justify-content:space-between; }
+#task-notebook .notebook-remove { color:var(--error); }
+#task-notebook .notebook-build-hint { margin:9px 0; }
+#task-notebook summary { color:var(--accent); cursor:pointer; }
+#task-notebook pre {
+  user-select:text;
+  white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--bg);
+  max-height:33dvh; overflow:auto; border-radius:9px; font-size:.85rem; margin:8px 0 0;
+}
+#task-notebook :is(button,input,summary):focus-visible { outline-offset:-2px; }
+@media (max-width:560px) {
+  #task-notebook button { min-height:38px; padding:9px; }
+  #task-notebook article { padding:11px; }
+}

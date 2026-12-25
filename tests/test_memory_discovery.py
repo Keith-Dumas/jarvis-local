@@ -5,11 +5,12 @@ import json
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_imports
 import test_release
 
+from jarvis import model_controls, qwen4
 from jarvis.background import BackgroundJobs
 from jarvis.health import snapshot
 from jarvis.import_service import ImportService
@@ -17,6 +18,7 @@ from jarvis.importers.formats import Record
 from jarvis.knowledge import named_selection
 from jarvis.memory_discovery import own_text
 from jarvis.search_query import expression
+from jarvis.warm_runner import WarmSlot
 
 
 class DiscoveryTests(test_release.Fixture):
@@ -57,6 +59,176 @@ class DiscoveryTests(test_release.Fixture):
     def step(self, ident, response=None):
         with patch.object(self.provider, "chat_stream", side_effect=response or self.response):
             self.jobs.step(self.job(ident))
+
+    def native_slot(self, window=65536):
+        ceiling = max(window, 131072)
+        self.agent.settings = replace(self.settings, auto_route=True)
+        model_controls.save_policy(self.db, "qwen4_abliterated")
+        model_controls.save_token_budget(self.db, ceiling, 32768, native=True)
+        self.jobs = BackgroundJobs(self.agent)
+        self.enterContext(
+            patch(
+                "jarvis.warm_runner.memory_snapshot",
+                return_value={"total_gib": 46, "available_gib": 40},
+            )
+        )
+        self.agent.warm = WarmSlot(self.db.path)
+        self.addCleanup(self.agent.warm.drop)
+        turn = qwen4.ModelTurn(
+            threading.Event(),
+            context=ceiling,
+            response_tokens=32768,
+            timeout=1800,
+            model=qwen4.ABLITERATED_MODEL,
+        )
+        turn.adaptive_timeout = True
+        turn.window, turn.cpu = window, False
+        turn.process = Mock()
+        turn.process.poll.return_value = None
+        turn.clear_prompt = Mock(return_value=True)
+        self.assertTrue(self.agent.warm.park(27, turn))
+        return turn
+
+    def test_manual_discovery_reuses_private_slot_even_when_ollama_offline(self):
+        turn = self.native_slot()
+        ident = self.jobs.enqueue("memory", {"filters": {"platform": "chatgpt"}}, {"limit": 1})
+
+        def native(messages):
+            self.assertEqual(turn.clear_prompt.call_count, 1)
+            self.assertEqual((turn.context, turn.response_tokens, turn.timeout), (16384, 1536, 180))
+            self.assertTrue(turn.fit_reply)
+            self.assertFalse(turn.adaptive_timeout)
+            self.assertNotIn("Fake", messages[-1]["content"])
+            self.jobs.stop_event.set()  # Exercise exactly one lock-protected scheduler step.
+            yield from self.response(turn.model, messages)
+
+        with (
+            patch.object(self.jobs, "enough_memory", return_value=True),
+            patch.object(self.provider, "models", side_effect=OSError("offline")) as inventory,
+            patch.object(self.provider, "chat_stream") as external,
+            patch.object(turn, "chat_stream", side_effect=native) as request,
+            patch("jarvis.background.release_idle") as release,
+            patch("jarvis.background.new_qwen_turn") as launch,
+            patch.object(self.jobs, "next_job", side_effect=[self.job(ident)]),
+        ):
+            self.jobs._run()
+        request.assert_called_once()
+        inventory.assert_not_called()
+        external.assert_not_called()
+        release.assert_not_called()
+        launch.assert_not_called()
+        self.assertEqual(turn.clear_prompt.call_count, 2)
+        self.assertIs(self.agent.warm.turn, turn)
+        self.assertIsNone(self.agent.warm.conversation)
+        self.assertEqual((turn.context, turn.response_tokens, turn.timeout), (131072, 32768, 1800))
+        self.assertFalse(turn.fit_reply)
+        self.assertTrue(turn.adaptive_timeout)
+        self.assertEqual(self.job(ident)["progress"]["model"], qwen4.ABLITERATED_MODEL)
+        self.assertEqual(len(self.imports.store.proposals()), 1)
+        self.assertEqual(self.db.list_memories(), [])
+
+    def test_manual_draft_releases_a_large_chat_before_loading_its_own_window(self):
+        large = self.native_slot(262144)
+        closed = Mock()
+        large.resources.callback(closed)
+        draft = qwen4.ModelTurn(
+            threading.Event(),
+            context=262144,
+            response_tokens=32768,
+            timeout=1800,
+            model=large.model,
+        )
+
+        def launch(*args, **kwargs):
+            closed.assert_called_once_with()
+            self.assertIsNone(self.agent.warm.snapshot())
+            return draft
+
+        def generate(messages):
+            self.assertEqual(draft.context, 16384)
+            self.assertEqual(draft.response_tokens, 1536)
+            yield {"message": {"content": "ok"}, "done": True}
+
+        with (
+            patch("jarvis.background.new_qwen_turn", side_effect=launch) as load,
+            patch.object(draft, "chat_stream", side_effect=generate),
+            patch.object(draft, "clear_prompt", return_value=False),
+        ):
+            reply = list(self.jobs._draft_stream(large.model, [], cancel=threading.Event()))
+        self.assertEqual(reply[0]["message"]["content"], "ok")
+        self.assertIsNone(self.agent.warm.snapshot())
+        large.clear_prompt.assert_not_called()
+        load.assert_called_once()
+
+    def test_manual_discovery_never_uses_or_evicts_chat_adapter(self):
+        turn = self.native_slot()
+        turn.adapter = SimpleNamespace(id="private")
+        ident = self.jobs.enqueue("memory", {"filters": {"platform": "chatgpt"}}, {"limit": 1})
+        with (
+            patch.object(turn, "chat_stream") as native,
+            patch("jarvis.background.new_qwen_turn") as launch,
+            patch("jarvis.background.release_idle") as release,
+        ):
+            self.jobs.step(self.job(ident))
+        self.assertEqual(self.job(ident)["status"], "error")
+        self.assertIs(self.agent.warm.turn, turn)
+        self.assertFalse(self.imports.store.proposals())
+        native.assert_not_called()
+        launch.assert_not_called()
+        release.assert_not_called()
+        turn.clear_prompt.assert_not_called()
+
+    def test_empty_manual_scan_does_not_touch_chat_or_request_generation(self):
+        turn = self.native_slot()
+        ident = self.jobs.enqueue("memory", {"filters": {"platform": "instagram"}}, {"limit": 1})
+        with (
+            patch.object(turn, "chat_stream") as native,
+            patch("jarvis.background.release_idle") as release,
+            patch("jarvis.background.new_qwen_turn") as launch,
+        ):
+            self.jobs.step(self.job(ident))
+        self.assertEqual(self.job(ident)["status"], "complete")
+        self.assertIs(self.agent.warm.turn, turn)
+        native.assert_not_called()
+        launch.assert_not_called()
+        release.assert_not_called()
+        turn.clear_prompt.assert_not_called()
+
+    def test_native_cancellation_discards_draft_and_never_reparks_evidence(self):
+        turn = self.native_slot()
+        ident = self.jobs.enqueue("memory", {"filters": {"platform": "chatgpt"}}, {"limit": 1})
+        closed = Mock()
+        turn.resources.callback(closed)
+
+        def stop(messages):
+            self.jobs.control(ident, "cancel")
+            yield from self.response(turn.model, messages)
+
+        with patch.object(turn, "chat_stream", side_effect=stop):
+            self.jobs.step(self.job(ident))
+        self.assertEqual(self.job(ident)["status"], "cancelled")
+        self.assertFalse(self.agent.warm.snapshot())
+        closed.assert_called_once()
+        self.assertFalse(self.imports.store.proposals())
+        self.assertNotIn("cursor", self.job(ident)["progress"])
+
+    def test_private_draft_closes_on_failed_prompt_reset_without_retry(self):
+        turn = self.native_slot()
+        closed = Mock()
+        turn.resources.callback(closed)
+        turn.clear_prompt.return_value = False
+        ident = self.jobs.enqueue("memory", {"filters": {"platform": "chatgpt"}}, {"limit": 1})
+        with (
+            patch.object(turn, "chat_stream") as native,
+            patch("jarvis.background.new_qwen_turn") as launch,
+        ):
+            self.jobs.step(self.job(ident))
+        self.assertEqual(self.job(ident)["status"], "error")
+        self.assertFalse(self.agent.warm.snapshot())
+        closed.assert_called_once()
+        native.assert_not_called()
+        launch.assert_not_called()
+        self.assertFalse(self.imports.store.proposals())
 
     def test_bounded_self_messages_only_review_conflicts_and_dedup(self):
         ident = self.jobs.enqueue(

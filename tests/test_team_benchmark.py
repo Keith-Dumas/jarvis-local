@@ -51,6 +51,8 @@ class TeamBenchmark(unittest.TestCase):
         answers[bench.PROMPT] = json.dumps(TASK_ANSWERS)
         for task, answer in zip(bench.HOLDOUT, FIXTURE_ANSWERS, strict=True):
             answers[task.prompt] = json.dumps(answer)
+        for task in bench.WORKFLOWS:
+            answers[task.prompt] = json.dumps(task.expected)
         prompt = body["prompt"]
         if prompt.startswith("Re-solve the original task."):
             prompt = prompt.split("Original task:\n", 1)[1].split("\nTentative answer", 1)[0]
@@ -87,6 +89,53 @@ class TeamBenchmark(unittest.TestCase):
             [r for r in result if "mode" in r],
             {r["summary"]: r for r in result if "summary" in r},
         )
+
+    def test_lead_style_is_sent_only_to_local_lead(self):
+        code, rows, _ = self.run_cli(
+            "--worker",
+            WORKER,
+            "--mode",
+            "lead",
+            "--mode",
+            "parallel",
+            "--lead-style",
+            "auto",
+            "--smoke",
+        )
+        self.assertEqual(code, 0)
+        for row in self.submissions + rows:
+            self.assertEqual(row.get("lead_style"), "auto" if row["mode"] == "lead" else None)
+        self.assertTrue(all(not x["allow_tools"] for x in self.submissions))
+        self.submissions.clear()
+        self.assertNotEqual(self.run_cli("--mode", "solo", "--lead-style", "fast")[0], 0)
+        self.assertFalse(self.submissions)
+
+    def test_full_suite_and_lead_check_totals(self):
+        code, rows, summary = self.run_cli(
+            "--mode",
+            "lead",
+            "--worker",
+            WORKER,
+            "--lead-style",
+            "auto",
+            "--full",
+            "--deadline",
+            "60",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [r["kind"] for r in rows], ["coding"] * 9 + ["reasoning"] * 3 + ["grounding"] * 6
+        )
+        self.assertEqual(len({r["task"] for r in rows}), 18)
+        self.assertTrue(
+            all(body["deadline_s"] == 60 and not body["allow_tools"] for body in self.submissions)
+        )
+        total = summary["lead"]
+        self.assertEqual([total[k] for k in ("coding", "reasoning", "grounding")], [9, 3, 6])
+        self.assertEqual(total["lead_style"], "auto")
+        self.assertEqual(total["independent_checks"], 0)
+        rows[0]["participants"]["local"]["independent_check_used"] = True
+        self.assertEqual(bench.summarize("lead", rows, 18)["independent_checks"], 1)
 
     def test_smoke_submits_identical_questions_in_all_modes(self):
         code, rows, summary = self.run_cli("--worker", WORKER, "--smoke")
@@ -326,7 +375,7 @@ class TeamBenchmark(unittest.TestCase):
             ["--mode", PRIVATE],
             ["--worker", WORKER, "--timeout", "-1"],
             ["--worker", WORKER, "--deadline", "9"],
-            ["--worker", WORKER, "--deadline", "1801"],
+            ["--worker", WORKER, "--deadline", "14401"],
             ["--worker", WORKER, "--smoke", "--bundle"],
             ["--mode", "solo", "--holdout", "--smoke"],
             ["--mode", "solo-two-pass", "--holdout", "--bundle"],

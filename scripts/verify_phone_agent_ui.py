@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section
 
 from jarvis import phone, phone_agent
 from jarvis.agent import JarvisAgent
@@ -21,7 +22,7 @@ def exercise(page, app, server):
 
     def panel():
         page.get_by_role("button", name="Settings", exact=True).click()
-        page.locator("#settings-tab-phone").click()
+        open_section(page, "settings", "phone")
 
     def field(name):
         return page.locator("#phone-" + name)

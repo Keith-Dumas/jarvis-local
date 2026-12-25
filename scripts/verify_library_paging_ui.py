@@ -11,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_library_paging import LibraryFixture
+from verify_projects_ui import open_workspace
 
 from jarvis.web import LocalServer, WebApp
 
@@ -93,10 +94,7 @@ def main():
             expect(page.locator("#shell")).to_be_visible()
 
             def navigate(view):
-                button = page.locator(f'#workspace-nav [data-view="{view}"]')
-                if not button.is_visible():
-                    page.locator("#menu").click()
-                button.click()
+                open_workspace(page, view)
 
             def records():
                 return page.locator("#import-records .record-link").all_text_contents()

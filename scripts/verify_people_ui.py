@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from verify_projects_ui import open_section
 from verify_quick_find_ui import fixture
 
 from jarvis.web import LocalServer
@@ -33,7 +34,7 @@ def inspect(page, server, width):
     page.goto(server.origin + "/#token=" + server.app.token)
     expect(page.locator("#home-content")).to_contain_text("Photo library")
     page.evaluate("selectWorkspace('library')")
-    page.locator("#library-tab-people").click()
+    open_section(page, "library", "people")
     panel = page.locator("#people-timeline")
     events = panel.locator("article")
     expect(events).to_have_count(24)

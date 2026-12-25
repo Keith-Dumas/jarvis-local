@@ -34,11 +34,15 @@ def source(name):
     return raw
 
 
-def remote(target, config):
+def remote(home, target, config):
     # Operator SSH is used only for this fixed installer. Neither token is in argv.
     code = source("pool_install.py").decode()
     result = subprocess.run(
-        [*nodes.SSH, nodes.check_target(target), "/usr/bin/python3 -I -c " + shlex.quote(code)],
+        [
+            *nodes.SSH,
+            *nodes.ssh_target(home, target),
+            "/usr/bin/python3 -I -c " + shlex.quote(code),
+        ],
         input=json.dumps(config).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -120,7 +124,7 @@ def change(registry, action, name, folder):
         if exists:
             active.rename(pending)
         try:
-            remote(item["target"], payload)
+            remote(registry.root.parent, item["target"], payload)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ValueError(
                 "Disabled locally. Remote revocation unconfirmed. Retry disable on this PC."
@@ -136,7 +140,7 @@ def change(registry, action, name, folder):
     if not recovery:
         create_pending(pending, doc)
     try:
-        remote(item["target"], payload)
+        remote(registry.root.parent, item["target"], payload)
         if (
             not registry._current(item, stamp)
             or read_record(pending, expected, original) != doc
@@ -153,7 +157,11 @@ def change(registry, action, name, folder):
     except BaseException:
         active.rename(pending)
         try:
-            remote(item["target"], dict(action="disable", permit=permit, pool=pool))
+            remote(
+                registry.root.parent,
+                item["target"],
+                dict(action="disable", permit=permit, pool=pool),
+            )
             pending.unlink()
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ValueError(

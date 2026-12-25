@@ -22,9 +22,21 @@ from jarvis.web import LocalServer, WebApp
 
 def open_workspace(page, view):
     button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
+    if not page.locator("#sidebar").is_visible():
         page.locator("#menu").click()
+    if not button.is_visible():
+        page.locator("#workspace-more").click()
     button.click()
+
+
+def open_section(page, view, section):
+    tab = page.locator(f'#{view}-tools [aria-controls="{view}-section-{section}"]')
+    if not tab.is_visible():
+        page.locator(f"#{view}-category").select_option(tab.get_attribute("data-category"))
+        if tab.get_attribute("aria-selected") == "true":
+            expect(tab).to_be_visible()
+            return
+    tab.click()
 
 
 def new_chat(page):
@@ -156,7 +168,7 @@ def main():
                 page.click('#conversations button:has-text("Browser verification")')
                 expect(page.locator("#messages")).to_contain_text("Tool result received.")
                 open_workspace(page, "library")
-                page.locator("#library-tab-imports").click()
+                open_section(page, "library", "imports")
                 expect(page.locator("#inbox-path")).to_have_text(str(settings.inbox))
                 export = [
                     {
@@ -194,7 +206,7 @@ def main():
                 ).click()
                 expect(page.locator("#import-proposals")).to_contain_text("No memories")
                 open_workspace(page, "library")
-                page.locator("#open-knowledge").click()
+                open_section(page, "library", "search")
                 expect(page.locator("#record-browser")).to_have_attribute("open", "")
                 page.click("#import-records .record-link")
                 expect(page.locator("#record-dialog")).to_be_visible()
@@ -208,7 +220,7 @@ def main():
                     "Added to the review queue"
                 )
                 page.click("#record-close")
-                page.locator("#library-tab-imports").click()
+                open_section(page, "library", "imports")
                 page.click('#imports summary:has-text("Import history")')
                 with page.expect_download() as download:
                     page.click('#import-batches button:has-text("Download original")')

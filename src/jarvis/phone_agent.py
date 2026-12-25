@@ -96,6 +96,8 @@ def _state(app):
 
 
 def authorize(app, body):
+    team = getattr(app, "team", None)
+    access = team.remote_access() if team else None
     connection = dict(body)
     model = connection.pop("model", None)
     phone._validate(connection, False, app)
@@ -109,6 +111,8 @@ def authorize(app, body):
     session = _Session(connection, model)
     guard = _Guard(session)
     with state.lock:
+        if team:
+            team.remote_access(access)
         if app.phone_lock.locked():
             raise ValueError("Another iPhone request is running.")
         state.remove(state.session)
@@ -117,6 +121,8 @@ def authorize(app, body):
     try:
         session.check(app, guard)
         with state.lock:
+            if team:
+                team.remote_access(access)
             guard.check()
             session.checked = monotonic()
             session.timer = threading.Timer(
@@ -143,13 +149,17 @@ def _probe(app, state, session, guard):
     error = ""
     try:
         session.check(app, guard)
+    except PermissionError:
+        # A temporary pause is independent of the pairing and its normal expiry.
+        error = None
+        return
     except ValueError as exc:
         error = str(exc)
         if isinstance(exc, phone_tls.PairingError):
             state.remove(session)
     finally:
         with state.lock:
-            if not guard.cancelled():
+            if error is not None and not guard.cancelled():
                 session.error = error
                 session.checked = monotonic()
             session.probe_done.set()
@@ -174,6 +184,14 @@ def describe(app):
         if s is None or s.timer is None:
             return info
         info["label"] = "iPhone · HTTPS" if s.connection["transport"] == "wifi" else "iPhone · USB"
+        team = getattr(app, "team", None)
+        if team and team.remote_paused:
+            return dict(
+                info,
+                model=s.model,
+                expires_at=s.deadline.isoformat(),
+                reason="Remote AI tasks paused. Resume access in Security.",
+            )
         # The health check uses the same connection lock as inference. An
         # immediate Run after Refresh must be able to wait for that probe in
         # ask(). A real scratchpad or agent request is still exclusive.

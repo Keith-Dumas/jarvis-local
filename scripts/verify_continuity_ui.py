@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from verify_projects_ui import open_section, open_workspace
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
@@ -22,13 +23,6 @@ class Provider:
 
     def embed(self, model, texts):
         return [[1.0, 0.0] for _ in texts]
-
-
-def open_workspace(page, view):
-    button = page.locator(f'#workspace-nav [data-view="{view}"]')
-    if not button.is_visible():
-        page.locator("#menu").click()
-    button.click()
 
 
 def new_chat(page):
@@ -77,7 +71,7 @@ def main():
                 page.goto(server.origin + "/#token=" + app.token)
                 page.locator("#shell").wait_for(state="visible")
                 open_workspace(page, "library")
-                page.locator("#open-knowledge").click()
+                open_section(page, "library", "search")
                 page.locator("#knowledge-query").fill("Cedar")
                 page.locator("#library-options > summary").click()
                 page.locator("#knowledge-platform").fill("documents")

@@ -17,7 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import compute_dedicated
+from . import compute_dedicated, compute_nodes
 from .agent_requests import parse_proposal
 from .streaming import Cancelled
 
@@ -26,15 +26,32 @@ HEALTH_TTL = 8
 MAX_RETRY_SECONDS = 60
 LEGACY_DRAFT_TOKENS = 1536
 CONTEXT_TOKENS = 8192
+MAX_DRAFT_TOKENS = 8192
+EXTENDED_CONTEXT = {
+    "nine": (16384, 32768),
+    "gemma12-heretic": (16384, 32768),
+    "cascade30-heretic": (16384, 32768),
+    "qwen4-35-iq3": (16384, 32768),
+    "qwen4-35-iq4-cpu": (16384, 32768),
+}
 CONTEXT_RESERVE = 32
 MAX_RESPONSE_CHARS = 65536
 MAX_GENERATION_SECONDS = 1800
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,25}")
 PROFILES = {
+    "qwen4-35-iq4-cpu": "Qwen 4 35B A3B SC117 UD-IQ4_XS CPU",
+    "cascade30-heretic": "Nemotron Cascade 3 30B A3B Heretic Q4_0_L CPU",
+    "horizon7-heretic": "K2 Horizon 7B Heretic Q4_K_M CPU",
+    "gemma12-heretic": "Gemma 4 12B Heretic Q4_K_M CPU",
+    "horizon": "K2 Horizon 3.7B Q4_K_M CPU",
+    "horizon-heretic": "K2 Horizon 3.7B Heretic Q4_K_M CPU",
+    "qwen4-35-iq3": "Qwen 4 35B A3B GSQ-RCO IQ3_S",
     "nine": "Qwen3.5 9B Q4",
     "coder": "Qwen3-Coder 30B A3B",
     "dell": "Qwen3-Coder 30B A3B CPU",
     "cpu": "Qwen3.5 9B Q4 CPU",
+    "tiny2": "Qwen3.5 2B Heretic Q4_K_M CPU",
+    "tiny4": "Qwen3.5 4B Heretic Q4_K_M CPU",
 }
 SUBNETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 MINING_ONLY = "Mining only. Disable dedicated Compute mode first."
@@ -63,15 +80,38 @@ class ContextLimit(ValueError):
         super().__init__("Worker needs a shorter task to fit its context window.")
 
 
-def _token_limit(value, requested):
+def _context(profile, health):
+    """Negotiate physical slot size separately from maximum reply length."""
+    if "context_tokens" not in health:
+        return CONTEXT_TOKENS
+    size = health["context_tokens"]
+    if (
+        type(size) is not int
+        or size not in EXTENDED_CONTEXT.get(profile, ())
+        or type(health.get("draft_tokens")) is not int
+        or health["draft_tokens"] != MAX_DRAFT_TOKENS
+    ):
+        raise ValueError("Unsupported worker context")
+    return size
+
+
+def _token_limit(value, requested, context=CONTEXT_TOKENS):
     """Verify the worker's allowance against the request and its context window."""
     limit = value.get("token_limit", requested)
     prompt_tokens = value.get("prompt_tokens")
-    capacity = CONTEXT_TOKENS - CONTEXT_RESERVE
+    capacity = context - CONTEXT_RESERVE
     if (
         type(limit) is not int
-        or not 1 <= limit <= min(requested, capacity - 1)
+        or not 1 <= limit <= min(requested, MAX_DRAFT_TOKENS, capacity - 1)
         or (requested > LEGACY_DRAFT_TOKENS and "token_limit" not in value)
+        or (
+            context != CONTEXT_TOKENS
+            and (
+                "token_limit" not in value
+                or type(prompt_tokens) is not int
+                or not 1 <= prompt_tokens <= capacity - limit
+            )
+        )
     ):
         raise ResponseLimit
     if limit < requested:
@@ -82,7 +122,7 @@ def _token_limit(value, requested):
     return limit
 
 
-def _draft(value, limit):
+def _draft(value, limit, context=CONTEXT_TOKENS):
     """An untrusted draft may be reviewed as text. Never admit tool requests."""
     text = value.get("draft")
     prompt_tokens = value.get("prompt_tokens")
@@ -93,7 +133,7 @@ def _draft(value, limit):
         or value["tokens"] != limit
         or (
             prompt_tokens is not None
-            and (type(prompt_tokens) is not int or not 0 <= prompt_tokens < CONTEXT_TOKENS - limit)
+            and (type(prompt_tokens) is not int or not 0 <= prompt_tokens < context - limit)
         )
         or not isinstance(text, str)
         or not text.strip()
@@ -222,7 +262,7 @@ def exchange(root, item, request, cancel, timeout):
         "-oServerAliveCountMax=2",
         "-i",
         str(root / (item["id"] + ".key")),
-        check_target(item["target"]),
+        *compute_nodes.ssh_target(root.parent, item["target"]),
     ]
     # Cap untrusted replies before allocating memory. The key enforces a fixed bridge command.
     with subprocess.Popen(
@@ -283,6 +323,7 @@ class Registry:
         self.lock = threading.Lock()
         self.cache = {}
         self.pending = {}
+        self.invalidated = set()
 
     def _read(self, name, *, with_stamp=False):
         try:
@@ -364,10 +405,16 @@ class Registry:
                 )
             ):
                 raise ValueError
+            context = _context(item["profile"], result)
             row.update(online=True, capabilities=caps)
             # Older bridges omit this field. Only negotiate the known upgrade.
-            if type(result.get("draft_tokens")) is int and result["draft_tokens"] == CONTEXT_TOKENS:
-                row["draft_tokens"] = CONTEXT_TOKENS
+            if (
+                type(result.get("draft_tokens")) is int
+                and result["draft_tokens"] == MAX_DRAFT_TOKENS
+            ):
+                row["draft_tokens"] = MAX_DRAFT_TOKENS
+            if context != CONTEXT_TOKENS:
+                row["context_tokens"] = context
         except MiningOnly:
             raise
         except (
@@ -391,7 +438,7 @@ class Registry:
             except MiningOnly:
                 return self._reserved_row(item)
             with self.lock:
-                if not self._current(item, stamp):
+                if (name, stamp) in self.invalidated or not self._current(item, stamp):
                     return self._changed(item)
                 if name not in self.cache and len(self.cache) >= MAX_WORKERS:
                     self.cache.pop(next(iter(self.cache)))
@@ -411,11 +458,12 @@ class Registry:
         finally:
             with self.lock:
                 self.pending.pop((name, stamp), None)
+                self.invalidated.discard((name, stamp))
 
     def _schedule(self, submit, item, stamp, fresh):
         # A reservation can change without rotating the key or invalidating the AI stamp.
-        if compute_dedicated.reserved(self.root.parent, item["target"]):
-            return self._reserved_row(item)
+        if reserved := self._reservation(item):
+            return reserved
         if not item["enabled"] or item["expires"] <= time.time():
             return self._row(item)
         name = item["id"]
@@ -447,10 +495,30 @@ class Registry:
             row, enabled=False, reason=row["reason"] or "Registration changed. Refresh devices."
         )
 
-    def _reserved_row(self, item):
+    def _invalidate_health(self, name):
+        # A role can be released while an earlier probe is still on the wire.
+        # Keep its slot occupied, but never publish or cache that probe.
         with self.lock:
-            self.cache.pop(item["id"], None)
-        return dict(self._row(item), enabled=False, reason=MINING_ONLY)
+            self.cache.pop(name, None)
+            self.invalidated.update(key for key in self.pending if key[0] == name)
+
+    def _reservation(self, item):
+        if compute_dedicated.reserved(self.root.parent, item["target"]):
+            return self._reserved_row(item)
+        return None
+
+    def _reserved_row(self, item):
+        self._invalidate_health(item["id"])
+        row = self._row(item)
+        row.update(enabled=False, dedicated=True, saved_enabled=item["enabled"])
+        if row["reason"] != "Expired":
+            row["reason"] = MINING_ONLY
+        # The role may have changed between checks. Missing presentation
+        # metadata must never turn a refused request back into a live probe.
+        compute_id = compute_dedicated.reservation_id(self.root.parent, item["target"])
+        if compute_id:
+            row["compute_id"] = compute_id
+        return row
 
     def _rows(self, snapshots, fresh=False, *, cancel=None):
         if not snapshots:
@@ -537,24 +605,40 @@ class Registry:
             if row.get("reason") == MINING_ONLY:
                 raise MiningOnly(MINING_ONLY)
             raise ValueError("Worker unavailable")
-        if type(limit) is not int or not 1 <= limit <= row.get("draft_tokens", LEGACY_DRAFT_TOKENS):
+        context = _context(item["profile"], row)
+        if type(limit) is not int or not 1 <= limit <= min(
+            MAX_DRAFT_TOKENS, row.get("draft_tokens", LEGACY_DRAFT_TOKENS)
+        ):
             raise ValueError("Unsupported worker token limit.")
         if self._read(name, with_stamp=True) != (item, stamp) or item["expires"] <= time.time():
             raise ValueError("Worker unavailable")
         try:
             timeout = MAX_GENERATION_SECONDS + 20 if limit > LEGACY_DRAFT_TOKENS else 440
-            value, tx, rx = exchange(
-                self.root, item, dict(type="ask", prompt=prompt, limit=limit), cancel, timeout
-            )
+            request = dict(type="ask", prompt=prompt, limit=limit)
+            if context != CONTEXT_TOKENS:
+                request["context_tokens"] = context
+            value, tx, rx = exchange(self.root, item, request, cancel, timeout)
             _require_agent(self.root, item)
+            # Do not let a stale worker or a response field increase the
+            # negotiated window. Keep the original draft schema unchanged.
+            if context != CONTEXT_TOKENS:
+                if (
+                    type(value.get("context_tokens")) is not int
+                    or value["context_tokens"] != context
+                ):
+                    raise ValueError
+                value = dict(value)
+                del value["context_tokens"]
+            elif "context_tokens" in value:
+                raise ValueError
             if value.get("error") == "context_limit":
                 raise ContextLimit
             partial = value.get("error") == "response_limit"
-            limit = _token_limit(value, limit)
+            limit = _token_limit(value, limit, context)
             if partial:
                 if not allow_partial:
                     raise ResponseLimit
-                text = _draft(value, limit)
+                text = _draft(value, limit, context)
             else:
                 if value.get("error") or "draft" in value or "partial" in value:
                     raise ValueError
@@ -577,13 +661,16 @@ class Registry:
                 result["partial"] = True
             for source, field, cap in (
                 ("tokens", "generated_tokens", limit),
-                ("prompt_tokens", "prompt_tokens", CONTEXT_TOKENS),
+                ("prompt_tokens", "prompt_tokens", context),
             ):
                 count = value.get(source)
                 if type(count) is int and 0 < count <= cap:
                     result[field] = count
             return result
-        except (Cancelled, ResponseLimit, ContextLimit, MiningOnly):
+        except MiningOnly:
+            self._invalidate_health(name)
+            raise
+        except (Cancelled, ResponseLimit, ContextLimit):
             raise
         except (
             ValueError,

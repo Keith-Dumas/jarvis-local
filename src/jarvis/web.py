@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -23,9 +24,14 @@ from urllib.parse import parse_qs, quote, urlsplit
 from . import (
     __version__,
     agents,
+    ai_apps,
+    build_shelf,
+    build_verify,
     coder,
     compute,
     continuity_web,
+    customize_web,
+    defense_web,
     import_web,
     instagram_people_web,
     learning_web,
@@ -33,12 +39,19 @@ from . import (
     model_controls,
     ocr_web,
     organizer_web,
+    page_access,
     people_web,
     phone,
     project_web,
+    prompt_studio,
+    protection,
     qwen4,
     qwen4_adapters,
     recovery_web,
+    shared_chat,
+    task_notebook,
+    team_chat,
+    utilities,
 )
 from .agent import JarvisAgent
 from .approvals import ApprovalBroker
@@ -53,6 +66,7 @@ from .projects import ProjectService
 from .routing import MODELS, QWEN_POLICIES
 from .runtime import snapshot as runtime_snapshot
 from .streaming import Cancelled
+from .task_tools import coding_task, local_guide
 from .warm_runner import WarmSlot, release_idle
 
 
@@ -66,6 +80,15 @@ class Job:
     events: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=128))
     streaming: bool = False
     waiting: dict | None = None
+    build_review: str | None = None
+    think: bool = False
+
+    def request_cancel(self):
+        if not self.done.is_set():
+            # Stop may arrive before the browser opens the response stream.
+            # Publish cancellation first so waking the worker cannot start a turn.
+            self.cancel.set()
+            self.attached.set()
 
 
 class WebApp:
@@ -82,6 +105,9 @@ class WebApp:
         self.token = token or self._token(agent.settings.home / "web-token")
         self.agent_token = self._token(agent.settings.home / "agent-client-token")
         self.approvals = ApprovalBroker(agent.settings.approval_timeout)
+        self.build_verifier = build_verify.BuildVerifier(agent)
+        self.app_saves = ai_apps.AppSaves(agent)
+        self.page_previews = page_access.PagePreviews(self)
         self.jobs = {}
         self.import_downloads = {}
         self.lock = threading.Lock()
@@ -105,7 +131,14 @@ class WebApp:
         self.instagram_exports = instagram_people_web.InstagramExports(self.imports)
         self.watcher.paused = self.background.imports_paused
         self.team = agents.Team(self)
+        self.prompt_studio = prompt_studio.Studio(self)
+        self.defense = defense_web.Center(self)
+        self.protection = protection.Protection(self)
+        agent.tools.bind_security(self.protection.tool_read)
         self.compute = compute.Monitor(self)
+        self.utilities = utilities.Checks(self)
+        self.team_chat = team_chat.TeamChat(self)
+        self.shared_chat = shared_chat.SharedChat(self)
 
     @staticmethod
     def _token(path: Path) -> str:
@@ -126,6 +159,12 @@ class WebApp:
             stream.write(token + "\n")
         return token
 
+    def laptop_reserved(self):
+        # The app lock prevents another dispatch. A finishing task can still
+        # clear team.running, so keep one reference while checking its roster.
+        job = self.team.running
+        return bool(job and "local" in job.get("_selected", ()))
+
     def model_state(self):
         policy = model_controls.read_policy(self.agent.database)
         default = (
@@ -133,12 +172,15 @@ class WebApp:
             if self.agent.settings.auto_route
             else qwen4.canonical_model(self.agent.settings.chat_model)
         )
-        with self.lock:
+        with self.lock, self.team.lock:
+            task = self.team.running
             return {
                 "idle": self.warm.snapshot(),
                 "loading": self.loading,
                 "error": self.load_error,
                 "active": self.active is not None,
+                "agent_running": bool(task),
+                "agent_uses_laptop": self.laptop_reserved(),
                 "default_model": default,
             }
 
@@ -149,13 +191,25 @@ class WebApp:
         with self.lock:
             if self.active or self.loading or self.team.running:
                 raise ValueError("Wait for loading or the current reply to finish")
+            cancel = threading.Event()
+            try:
+                self.executor.submit(self._preload, alias, cancel)
+            except (OSError, RuntimeError):
+                raise ValueError("Model loader unavailable. Try again shortly.") from None
             self.load_error = None
             self.loading = alias
-            self.load_cancel = threading.Event()
-            self.executor.submit(self._preload, alias, self.load_cancel)
+            self.load_cancel = cancel
 
     def _preload(self, model, cancel):
         # Load weights only, with no prompt, transcript, retrieval or tool access.
+        with self.lock:
+            # A failed thread start can leave a callable in the executor queue.
+            # Only a successfully submitted load may replace the warm runner.
+            if cancel is not self.load_cancel or self.loading != model:
+                return
+            if cancel.is_set():
+                self.loading = None
+                return
         error = None
         turn = None
         try:
@@ -191,15 +245,65 @@ class WebApp:
         except Exception:
             error = "Could not load Qwen 4. Check Settings → Runtime and try again."
         finally:
-            if turn and not getattr(turn, "parked", False):
-                turn.resources.close()
-            with self.lock:
-                if cancel.is_set():
-                    self.warm.drop()
-                self.load_error = None if cancel.is_set() else error
-                self.loading = None
+            self._finish_preload(turn, cancel, error)
 
-    def start(self, prompt, conversation_id, model=None, project_id=None):
+    def _finish_preload(self, turn, cancel, error):
+        cleanup_error = "Could not verify model cleanup. Check Settings → Runtime."
+        failed = False
+        if turn and not getattr(turn, "parked", False):
+            try:
+                turn.resources.close()
+            except Exception:
+                failed = True
+        with self.lock:
+            if not cancel.is_set():
+                self.load_error = cleanup_error if failed else error
+                self.loading = None
+                return
+        # Keep the reservation while closing a cancelled runner, without
+        # holding the application lock across process shutdown.
+        try:
+            self.warm.drop()
+        except Exception:
+            failed = True
+        with self.lock:
+            self.load_error = cleanup_error if failed else None
+            self.loading = None
+
+    def start_build(self, prompt, review_id=None):
+        """A browser-only, laptop-local build in a fresh personal conversation."""
+        if type(prompt) is not str or not prompt.strip() or len(prompt) > 12000:
+            raise ValueError("Enter a workspace task of up to 12,000 characters.")
+        if any(secret and secret in prompt for secret in (self.token, self.agent_token)):
+            raise ValueError("Remove authentication tokens before starting a build.")
+        tools = self.agent.tools
+        if local_guide(prompt, tools, None):
+            raise ValueError(
+                "Open Appearance in the sidebar to change the look of JARVIS. Open Tools for permissions."
+            )
+        task = prompt.strip()
+        if not task.casefold().startswith("/build "):
+            task = "/build " + task
+        allowed = set(tools.catalog_access())
+        if "write_file" not in allowed:
+            raise ValueError("This workspace is read-only. File creation is disabled.")
+        if not coding_task(task, allowed, tools.ALLOWED_COMMANDS):
+            raise ValueError("This request asks for advice or no changes. Use a text task instead.")
+        if not qwen4.assets(agents.MODEL):
+            raise ValueError("Build here needs local Qwen 4. Check Models first.")
+        return self.start(task, None, agents.MODEL, build_prompt=prompt, review_id=review_id)
+
+    def start(
+        self,
+        prompt,
+        conversation_id,
+        model=None,
+        project_id=None,
+        *,
+        build_prompt=None,
+        review_id=None,
+        think=False,
+    ):
         if project_id is not None and (
             not isinstance(project_id, str) or not re.fullmatch("[0-9a-f]{32}", project_id)
         ):
@@ -208,10 +312,14 @@ class WebApp:
             raise ValueError("Invalid model selection")
         if model and model.strip().casefold() in {coder.MODEL, coder.MODEL.removesuffix(":latest")}:
             raise ValueError("This checkpoint is for benchmarking only. Choose a chat model.")
-        budget = self.agent.chat_budget(model, model_controls.read_policy(self.agent.database))
+        policy = model_controls.read_policy(self.agent.database)
+        budget = self.agent.chat_budget(model, policy)
+        model_controls.validate_think(think, self.agent, policy, model, budget)
         limit = model_controls.prompt_limit(budget, self.token_budget_defaults)
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > limit:
             raise ValueError(f"Enter a message of up to {limit:,} characters for this model")
+        if any(key and key in prompt for key in (self.token, self.agent_token)):
+            raise ValueError("Remove JARVIS authentication tokens from your message.")
         self.learning.yield_to_chat()
         with self.lock:
             if self.team.running:
@@ -220,7 +328,38 @@ class WebApp:
                 raise ValueError("A turn is already running; wait or stop it")
             if self.loading:
                 raise ValueError("Qwen 4 is still loading. Wait for it to become ready.")
-            self.load_error = None
+            if conversation_id is not None and type(conversation_id) is not int:
+                raise ValueError("Invalid conversation ID")
+            build_review = "" if build_prompt is not None else None
+            if review_id is not None:
+                # Holding the app lock prevents another submission from replacing
+                # the reviewed job between validation and reservation.
+                with self.team.lock:
+                    reviewed = self.team.jobs.get(False)
+                    if not (
+                        build_prompt
+                        and reviewed
+                        and reviewed["id"] == review_id
+                        and reviewed.get("mode") == "lead"
+                        and reviewed["status"] == "done"
+                        and reviewed.get("_build_prompt") == build_prompt
+                        and reviewed.get("answer", "").strip()
+                    ):
+                        raise ValueError(
+                            "Review changed or unavailable. Run Laptop leads again or build from your own task."
+                        )
+                    build_review = reviewed["answer"]
+                    if len(build_review) > 48000:
+                        raise ValueError(
+                            "Review too long to use in full. Shorten the task or build without it."
+                        )
+            # Reserve the worker before saving a title derived from the prompt.
+            # A rejected first turn must not create an empty chat or project row.
+            key = secrets.token_urlsafe(24)
+            try:
+                self.executor.submit(self._dispatch_chat, key, prompt, model)
+            except (OSError, RuntimeError):
+                raise ValueError("Chat worker unavailable. Try again shortly.") from None
             if conversation_id is None:
                 conversation_id = (
                     ProjectService(self.agent.database).new_conversation(project_id, prompt[:80])
@@ -235,12 +374,20 @@ class WebApp:
                 raise ValueError(
                     "This conversation belongs to a different scope; start a new project chat"
                 )
+            job = Job(key, conversation_id, build_review=build_review, think=think)
+            self.load_error = None
             self.jobs = {k: j for k, j in self.jobs.items() if not j.done.is_set()}
-            job = Job(secrets.token_urlsafe(24), conversation_id)
             self.jobs[job.id] = job
             self.active = job.id
-        self.executor.submit(self._run, job, prompt, model)
         return {"id": job.id, "conversation_id": conversation_id}
+
+    def _dispatch_chat(self, key, prompt, model):
+        # Wait for start() to publish an accepted job. A failed thread start
+        # or conversation validation can leave an unclaimed callback queued.
+        with self.lock:
+            job = self.jobs.get(key) if self.active == key else None
+        if job is not None:
+            self._run(job, prompt, model)
 
     def _run(self, job, prompt, model):
         def emit(event):
@@ -260,13 +407,17 @@ class WebApp:
             if not job.attached.wait(10):
                 job.cancel.set()
                 raise Cancelled("Browser did not connect to the response stream")
+            if job.cancel.is_set():
+                raise Cancelled("Turn cancelled")
             answer = self.agent.ask(
                 prompt,
                 job.conversation_id,
-                lambda name, args: self.approvals.request(name, args, emit, job.cancel),
+                self.approvals.bind(emit, job.cancel),
                 on_event=emit,
                 model=model,
                 cancel=job.cancel,
+                **({"build_review": job.build_review} if job.build_review is not None else {}),
+                **({"think": True} if job.think else {}),
             )
             emit({"type": "done", "answer": answer})
         except BaseException as exc:
@@ -276,10 +427,11 @@ class WebApp:
                 pass
         finally:
             job.waiting = None
-            job.done.set()
+            job.build_review = None
             with self.lock:
                 if self.active == job.id:
                     self.active = None
+                job.done.set()
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -297,6 +449,7 @@ class LocalServer(ThreadingHTTPServer):
         app.imports.recover_interrupted()
         app.background.start()
         app.learning.start()
+        app.protection.start()
         if app.agent.settings.import_watch:
             app.watcher.start()
 
@@ -318,8 +471,13 @@ class LocalServer(ThreadingHTTPServer):
 
     def server_close(self):
         for job in list(self.app.jobs.values()):
-            job.cancel.set()
+            job.request_cancel()
+        self.app.protection.stop()
+        self.app.utilities.close()
+        self.app.shared_chat.shutdown()
+        self.app.team_chat.close()
         self.app.compute.close()
+        self.app.prompt_studio.close()
         self.app.team.stop()
         self.app.load_cancel.set()
         self.app.warm.drop(shutdown=True)
@@ -387,14 +545,21 @@ def accepts_gzip(values):
 _STATIC = Path(__file__).parent / "static"
 _ASSETS = frozenset(
     """
+    protection.js protection.css protection_devices.js protection_devices.css
+    defense.js defense.css security_entry.css security_drills.js security_drills.css customize.js customize.css prompt_studio.js prompt_studio.css remote_chat.js remote_chat.css
     app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
-    operations.js organizer.js instagram-people.js learning.js phone.js computers.js
+    ai_apps.js ai_apps.css build_verify.js build_verify.css task_notebook.js task_notebook.css
+    write_review.js write_review.css model_chat.js model_chat.css simple_nav.css
+    operations.js build_shelf.js build_shelf.css organizer.js instagram-people.js learning.js phone.js computers.js
+    utilities.css utilities.js
     compute.js compute_earnings.js compute_spare.js compute_pool.js compute_gpu.js style.css
     """.split()
 )
 
 
-@lru_cache(maxsize=24)
+# Hold one full launch, including the static HTML template. A smaller LRU
+# thrashes when the browser revalidates all scripts in the same order.
+@lru_cache(maxsize=len(_ASSETS) + 1)
 def _packed_asset(file, stamp):
     """Keep only bounded, compressed frontend files. File replacements invalidate the key."""
     raw = file.read_bytes()
@@ -404,6 +569,23 @@ def _packed_asset(file, stamp):
 
 def _asset_tag(data):
     return '"' + hashlib.sha256(data).hexdigest() + '"'
+
+
+def _request_fields(pairs):
+    """Never let a second JSON field silently replace a choice or recipient."""
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Repeated request field")
+        fields[key] = value
+    return fields
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Request numbers must be finite")
+    return value
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -535,17 +717,33 @@ class Handler(BaseHTTPRequestHandler):
                 raise PermissionError("Authentication required")
 
     def _body(self, *, maximum=1048576):
-        if self.headers.get("Transfer-Encoding"):
+        if self.headers.get_all("Transfer-Encoding"):
             raise ValueError("Transfer-Encoding is unsupported")
         lengths = self.headers.get_all("Content-Length")
         if not lengths or len(lengths) != 1:
             raise ValueError("Content-Length required")
+        if not re.fullmatch(r"[0-9]{1,18}", lengths[0].strip()):
+            raise ValueError("Invalid request length")
         size = int(lengths[0])
         if not 0 < size <= maximum:
             raise ValueError("Request body exceeds limit")
-        if self.headers.get_content_type() != "application/json":
+        if (
+            len(self.headers.get_all("Content-Type", [])) != 1
+            or self.headers.get_content_type() != "application/json"
+        ):
             raise ValueError("Content-Type must be application/json")
-        body = json.loads(self.rfile.read(size))
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            raise ValueError("Incomplete request body")
+        try:
+            body = json.loads(
+                raw,
+                object_pairs_hook=_request_fields,
+                parse_float=_finite_number,
+                parse_constant=_finite_number,
+            )
+        except (ValueError, RecursionError, OverflowError):
+            raise ValueError("Expected valid JSON with unique fields and finite numbers") from None
         if not isinstance(body, dict):
             raise ValueError("Request must be a JSON object")
         return body
@@ -558,14 +756,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         try:
-            self._guard()
+            try:
+                self._guard()
+            except PermissionError:
+                if self.path.startswith("/api/"):
+                    self.server.app.protection.rejected()
+                raise
             path = urlsplit(self.path).path
             app = self.server.app
             if method == "GET" and path.startswith("/") and (path == "/" or path[1:] in _ASSETS):
                 self._asset("index.html" if path == "/" else path[1:])
                 return
             db = app.agent.database
+            if ai_apps.route(self, method, path):
+                return
+            if shared_chat.route(self, method, path):
+                return
+            if team_chat.route(self, method, path):
+                return
+            if prompt_studio.route(self, method, path):
+                return
+            if customize_web.route(self, method, path):
+                return
+            if protection.route(self, method, path):
+                return
+            if defense_web.route(self, method, path):
+                return
+            if utilities.route(self, method, path):
+                return
             if compute.route(self, method, path):
+                return
+            if task_notebook.route(self, method, path):
+                return
+            if build_verify.route(self, method, path):
+                return
+            if build_shelf.route(self, method, path):
                 return
             if agents.route(self, method, path):
                 return
@@ -612,6 +837,7 @@ class Handler(BaseHTTPRequestHandler):
                         "policy": app.agent.tools.policy,
                         "ollama_error": error,
                         "active_job": app.active,
+                        "protection": None if self.agent_client else app.protection.summary(),
                         "model_policy": policy,
                         **model_controls.token_profiles(app.agent, policy),
                     }
@@ -710,7 +936,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 if path == "/api/chat":
                     self._keys(
-                        body, {"prompt", "conversation_id", "model", "project_id"}, {"prompt"}
+                        body,
+                        {"prompt", "conversation_id", "model", "project_id", "think"},
+                        {"prompt"},
                     )
                     self._json(
                         app.start(
@@ -718,9 +946,20 @@ class Handler(BaseHTTPRequestHandler):
                             body.get("conversation_id"),
                             body.get("model"),
                             body.get("project_id"),
+                            think=body.get("think", False),
                         ),
                         202,
                     )
+                elif path == "/api/page-validate":
+                    self._keys(body, {"url"}, {"url"})
+                    self._json(app.page_previews.validate(**body))
+                elif path == "/api/page-preview":
+                    self._keys(body, {"url"}, {"url"})
+                    self._json(app.page_previews.prepare(**body))
+                elif path == "/api/page-read":
+                    fields = {"token", "url", "confirm"}
+                    self._keys(body, fields, fields)
+                    self._json(app.page_previews.read(**body))
                 elif path == "/api/model-capacity":
                     self._keys(body, {"model"}, {"model"})
                     self._json(model_capacity.check(app, body["model"]))
@@ -736,6 +975,10 @@ class Handler(BaseHTTPRequestHandler):
                     with app.lock, open(str(db.path) + ".agent.lock", "a") as lock:
                         if app.active is not None:
                             raise ValueError("Stop or finish the active turn before unloading")
+                        if app.laptop_reserved():
+                            raise ValueError(
+                                "Stop or finish the laptop agent task before unloading."
+                            )
                         if app.loading:
                             if qwen4.canonical_model(body["model"]) != app.loading:
                                 raise ValueError("Another model is loading")
@@ -771,6 +1014,10 @@ class Handler(BaseHTTPRequestHandler):
                         with app.lock:
                             if app.loading:
                                 raise ValueError("Finish loading before changing the default model")
+                            if app.laptop_reserved():
+                                raise ValueError(
+                                    "Finish the laptop agent task before changing the default model."
+                                )
                             if body["policy"] != model_controls.read_policy(db):
                                 model_controls.save_policy(db, body["policy"])
                                 app.warm.drop()
@@ -779,7 +1026,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not budget_fields.issubset(body):
                             raise ValueError("Provide both context_tokens and response_tokens")
                         with app.lock:
-                            if app.active is not None or app.loading:
+                            if app.active is not None or app.loading or app.laptop_reserved():
                                 raise ValueError(
                                     "Finish or stop the current turn before changing token allocation"
                                 )
@@ -807,7 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
                         job = app.jobs.get(body["id"])
                         if not job:
                             raise ValueError("Turn not found")
-                        job.cancel.set()
+                        job.request_cancel()
                     self._json({"ok": True})
                 elif path == "/api/approve":
                     self._keys(body, {"id", "digest", "allow"}, {"id", "digest", "allow"})
@@ -839,15 +1086,21 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json({"error": "Not found"}, 404)
         except PermissionError as exc:
-            self._json({"error": str(exc)}, 403)
+            self._reject(str(exc), 403)
         except (ValueError, TypeError, KeyError) as exc:
-            self._json({"error": str(exc)}, 400)
+            self._reject(str(exc), 400)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
+            self.close_connection = True
         except Exception:
-            self._json(
-                {"error": "Internal error; check the local database and restart if necessary"}, 500
-            )
+            self._reject("Internal error; check the local database and restart if necessary", 500)
+
+    def _reject(self, message, status):
+        # A tab can close while an expired session's last poll is being rejected.
+        # This write runs inside an exception handler, outside the transport catch above.
+        try:
+            self._json({"error": message}, status)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
 
     @staticmethod
     def _keys(body, allowed, required):
@@ -861,10 +1114,10 @@ class Handler(BaseHTTPRequestHandler):
             if not job or job.streaming:
                 raise ValueError("Response stream not found or already attached")
             job.streaming = True
-        self._headers(content_type="application/x-ndjson; charset=utf-8")
-        job.attached.set()
         terminal = False
         try:
+            self._headers(content_type="application/x-ndjson; charset=utf-8")
+            job.attached.set()
             while True:
                 try:
                     event = job.events.get(timeout=0.5)
@@ -878,5 +1131,5 @@ class Handler(BaseHTTPRequestHandler):
                     terminal = True
                     break
         finally:
-            if not terminal and not job.done.is_set():
-                job.cancel.set()
+            if not terminal:
+                job.request_cancel()

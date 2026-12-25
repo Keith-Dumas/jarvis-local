@@ -42,6 +42,7 @@ class DispatchTests(test_release.Fixture):
         self.local = ["Draft", "Combined"]
         self.sent = []
         self.prompts = []
+        self.guides = []
         self.exchange = self.enterContext(
             patch.object(agent_nodes, "exchange", side_effect=self.respond)
         )
@@ -99,6 +100,7 @@ class DispatchTests(test_release.Fixture):
     def coordinator(self, app, job, cancel):
         def ask(prompt, *, planning=False, **budget):
             self.prompts.append(prompt)
+            self.guides.append(budget.get("guide", ""))
             if len(self.prompts) == 2:
                 self.during_synthesis = self.team.get(
                     job, self.team.jobs.get(True) is self.team.running
@@ -107,12 +109,171 @@ class DispatchTests(test_release.Fixture):
 
         yield ask
 
-    def task(self, mode="delegate", peers=("cedar",), tools=False, client=False):
-        job = self.team.start("Synthetic task", mode, list(peers), tools, client=client)
+    def task(
+        self, mode="delegate", peers=("cedar",), tools=False, client=False, prompt="Synthetic task"
+    ):
+        job = self.team.start(prompt, mode, list(peers), tools, client=client)
         # Dispatch after start releases the job lock, as the real executor does.
         fn, *args = self.team.app.executor.submit.call_args.args
         fn(*args)
         return self.team.get(job["id"], client)
+
+    def test_peer_sees_only_its_permitted_examples_and_coordinator_sees_no_proposal(self):
+        config = self.settings.home / "agent-tools.json"
+        config.touch(mode=0o600)
+        config.write_text('{"agents":{"cedar":["write_file"],"spruce":["read_file"]}}')
+        prompt = "Build a small original block game in Rust"
+        args = {"path": "demo.rs", "content": 'fn main() { println!("blocks"); }\n'}
+        self.replies["cedar"] = json.dumps({"request": {"name": "write_file", "arguments": args}})
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as ask:
+            result = self.task("parallel", ["cedar", "spruce"], tools=True, prompt=prompt)
+        by_name = {c.args[0]: c.args[1] for c in ask.call_args_list}
+        self.assertIn("write_file", by_name["cedar"])
+        self.assertNotIn("read_file", by_name["cedar"])
+        self.assertIn("complete source file", by_name["cedar"])
+        self.assertNotIn("write_file", by_name["spruce"])
+        self.assertIn("read_file", by_name["spruce"])
+        self.assertTrue(
+            all("list_files" not in text and prompt in text for text in by_name.values())
+        )
+        self.assertIn("runnable source", self.guides[0])
+        self.assertIn("later approval", self.guides[-1])
+        self.assertNotIn("demo.rs", str(self.prompts))
+        self.assertEqual(result["stage"], "Workspace request received")
+        self.assertEqual(result["requests"][0]["arguments"], args)
+        self.assertEqual(result["requests"][0]["status"], "pending")
+        self.assertFalse((self.workspace / args["path"]).exists())
+
+    def test_disabled_actions_and_app_customization_do_not_offer_execution(self):
+        prompt = "Make a new area in JARVIS where I can customise its colours."
+        self.local = ["V", "Preview the controls"]
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as ask:
+            result = self.task("lead", prompt=prompt)
+        self.assertEqual(result["requests"], [])
+        for text in (ask.call_args.args[1], self.guides[-1]):
+            self.assertIn("Appearance in the sidebar", text)
+            self.assertIn("Settings → Customize JARVIS", text)
+            self.assertIn("cannot modify", text)
+            self.assertNotIn("write_file", text)
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as ask:
+            self.task(prompt="What tools can you use?")
+        self.assertIn("Workspace requests are off", ask.call_args.args[1])
+        self.assertNotIn("write_file", ask.call_args.args[1])
+
+    def test_laptop_knows_what_each_agent_can_request_without_receiving_file_data(self):
+        config = self.settings.home / "agent-tools.json"
+        config.touch(mode=0o600)
+        config.write_text('{"agents":{"cedar":["read_file"],"spruce":["list_files"]}}')
+        self.local = ["VV", "No tools have run"]
+        self.replies["cedar"] = PROPOSAL
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as ask:
+            result = self.task(
+                "lead", ["cedar", "spruce"], tools=True, prompt="Which tools do you have?"
+            )
+        self.assertEqual(ask.call_count, 2)
+        for call in ask.call_args_list:
+            self.assertIn("one edge case", call.args[1])
+        guide = self.guides[-1]
+        self.assertIn("Worker 1 (Verification) can only propose: read_file", guide)
+        self.assertIn("Worker 2 (Verification) can only propose: list_files", guide)
+        self.assertIn("No tool has run", guide)
+        self.assertNotIn("write_file", guide)
+        self.assertNotIn("only-for-review", str(self.prompts + self.guides))
+        self.assertNotIn(self.replies["spruce"], guide)
+        self.assertEqual(
+            result["lead_checks"],
+            dict(
+                selected=2,
+                usable=1,
+                proposals=1,
+                invalid_format=0,
+                workspace=True,
+                output_format="",
+                final_format="unchecked",
+                rechecked=0,
+            ),
+        )
+        self.assertEqual(result["requests"][0]["status"], "pending")
+        self.tools.execute.assert_not_called()
+
+    def test_workspace_tools_in_browser_roster_only(self):
+        config = self.settings.home / "agent-tools.json"
+        config.touch(mode=0o600)
+        config.write_text('{"agents":{"cedar":["read_file"],"spruce":[]}}')
+        with (
+            patch.object(agents.qwen4, "assets", return_value=True),
+            patch.object(agents.coder, "assets", return_value=False),
+            patch.object(agents.coder, "download_status", return_value={}),
+        ):
+            rows = {row["id"]: row for row in self.team.status()["agents"]}
+            self.assertEqual(rows["cedar"]["workspace_tools"], ["read_file"])
+            self.assertEqual(rows["spruce"]["workspace_tools"], [])
+            self.assertNotIn("workspace_tools", rows["local"])
+            self.assertNotIn("workspace_tools", str(self.team.status(client=True)))
+
+    def test_lead_excludes_format_mismatches_and_flags_invalid_final_without_retry(self):
+        prompt = "Return only a JSON array of the first three primes."
+        self.local = ["VV", "[2,3,5]"]
+        self.replies = {"cedar": "bad answer", "spruce": "[2,3,5]"}
+        result = self.task("lead", ["cedar", "spruce"], prompt=prompt)
+        checks = result["lead_checks"]
+        self.assertEqual(checks["invalid_format"], 1)
+        self.assertEqual(checks["usable"], 1)
+        self.assertEqual(checks["final_format"], "passed")
+        self.assertNotIn("bad answer", self.prompts[-1])
+        self.assertIn("[2,3,5]", self.prompts[-1])
+        self.prompts.clear()
+        self.local = ["V", "not JSON"]
+        result = self.task("lead", prompt=prompt)
+        self.assertEqual(result["lead_checks"]["final_format"], "failed")
+        self.assertIn("format did not match", result["stage"])
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(self.prompts[-1], prompt)
+
+    def test_even_a_complete_request_can_be_blocked_by_local_policy(self):
+        self.replies["cedar"] = PROPOSAL
+        config = self.settings.home / "agent-tools.json"
+        config.touch(mode=0o600)
+        config.write_text('{"allowed":[]}')
+        with patch.object(self.registry, "ask", wraps=self.registry.ask) as ask:
+            result = self.task(tools=True)
+        self.assertIn("No workspace operations", ask.call_args.args[1])
+        self.assertNotIn("read_file", ask.call_args.args[1])
+        self.assertEqual(result["stage"], "Workspace request blocked by local policy")
+        self.assertEqual(result["requests"][0]["status"], "blocked")
+        self.assertFalse(result["answer"])
+
+    def test_internal_appearance_and_other_panels_preserve_their_protocol(self):
+        from jarvis import customize_web
+
+        self.team.app.approvals = SimpleNamespace(lock=threading.Lock(), pending={})
+        revision = self.registry.describe(["cedar"])[0]["revision"]
+        # The second internal task exercises the side-panel marker even with
+        # no explicit format constraint in the text.
+        for task, mode, peers in (
+            (customize_web._INSTRUCTION + '"compact theme"', "solo", {}),
+            ("Create a new JARVIS theme", "parallel", {"cedar": revision}),
+        ):
+            self.guides.clear()
+            self.prompts.clear()
+            with (
+                self.subTest(mode=mode),
+                patch.object(self.registry, "ask", wraps=self.registry.ask) as ask,
+                patch.object(agents.agent_lead, "task_guide", side_effect=AssertionError),
+            ):
+                job = self.team.start(task, mode, list(peers), checked_pcs=peers)
+                fn, *args = self.team.app.executor.submit.call_args.args
+                fn(*args)
+                state = self.team.get(job["id"])
+                self.assertEqual(state["status"], "done")
+                self.assertNotIn("_side_panel", state)
+                self.assertTrue(self.guides)
+                self.assertFalse(any(self.guides))
+                self.assertEqual(self.prompts[0], task)
+                if peers:
+                    self.assertEqual(ask.call_args.args[1], task)
+                else:
+                    ask.assert_not_called()
 
     def test_laptop_assigns_selected_roles_and_checks_untrusted_answers(self):
         self.local = ["VV", "Checked on the laptop"]
@@ -196,7 +357,7 @@ class DispatchTests(test_release.Fixture):
         self.assertNotIn("participants", self.team.get(key, client=True))
 
     def test_deadline_validation_and_expired_queue_never_starts_work(self):
-        for limit in (9, -1, 1801, 0.5, None, True, "30"):
+        for limit in (9, -1, 14401, 0.5, None, True, "30"):
             with self.assertRaises(ValueError):
                 self.team.start("Test", "solo", [], deadline_s=limit)
         task = self.team.start("Example", "delegate", ["cedar"], deadline_s=60)
@@ -307,6 +468,25 @@ class DispatchTests(test_release.Fixture):
         self.assertIsNone(self.team.running)
         self.team.app.executor.submit.side_effect = None
         self.assertEqual(self.task()["status"], "done")
+
+    def test_rejected_submit_keeps_prior_result_and_ignores_orphan_queue_entry(self):
+        previous = self.task()
+        submit = self.team.app.executor.submit
+        submit.side_effect = OSError("thread unavailable after queueing")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.team.start("Will not run", "delegate", ["cedar"])
+        stale, *old_args = submit.call_args.args
+        self.assertEqual(self.team.get(previous["id"])["answer"], previous["answer"])
+        self.assertIsNone(self.team.running)
+        submit.side_effect = None
+        new = self.team.start("Ready", "delegate", ["spruce"])
+        run, *args = submit.call_args.args
+        self.sent.clear()
+        stale(*old_args)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.team.running["id"], new["id"])
+        run(*args)
+        self.assertEqual(self.team.get(new["id"])["answer"], "Second answer")
 
     def test_worker_counts_are_bounded(self):
         self.registry.describe(["cedar"])

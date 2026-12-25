@@ -1,0 +1,75 @@
+/* Document checks live inside Compute, with their own explicit approval step. */
+#utility-panel {
+  display:block; margin-bottom:16px; padding:0; min-width:0;
+  --uc-pad:clamp(14px,2cqw,22px);
+}
+#utility-panel > summary {
+  display:flex; gap:14px; align-items:center; padding:var(--uc-pad);
+  list-style:none; border-radius:inherit;
+}
+#utility-panel > summary::-webkit-details-marker { display:none; }
+#utility-panel > summary:hover { background:var(--hover); }
+#utility-panel .utility-icon, #utility-panel .utility-chevron {
+  display:grid; place-content:center; flex:none; color:var(--accent);
+}
+#utility-panel .utility-icon { width:40px; height:40px; background:var(--selected); border-radius:12px; }
+#utility-panel[open] .utility-chevron { transform:rotate(90deg); }
+.utility-heading { flex:1; display:grid; gap:2px; min-width:0; }
+.utility-heading strong { font-size:18px; letter-spacing:-.025em; line-height:1.3; }
+.utility-heading .muted { line-height:1.45; }
+#utility-panel .utility-body, #utility-review, #utility-job {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:12px;
+}
+#utility-panel .utility-body {
+  border-top:1px solid var(--line); padding:var(--uc-pad);
+}
+#utility-panel .utility-body > .compute-row p { flex:1 1 245px; min-width:0; }
+#utility-panel #utility-form {
+  display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) auto;
+  gap:12px; align-items:end;
+}
+#utility-form label { min-width:0; margin:0; font-size:13px; }
+#utility-form input,#utility-form select {
+  display:block; width:100%; margin-top:5px; height:44px; font-size:14px; text-overflow:ellipsis;
+}
+#utility-form #utility-preview { min-height:44px; }
+#utility-panel #utility-message:empty,#utility-panel #utility-error:empty { display:none; }
+#utility-panel #utility-error, #utility-panel #utility-cancel { color:var(--error); }
+#utility-review,#utility-job { padding:var(--uc-pad); background:var(--bg); border-radius:12px; }
+#utility-panel h4 { font-size:16px; }
+#utility-review .utility-pairs {
+  display:grid; grid-template-columns:auto minmax(0,1fr);
+  column-gap:18px; row-gap:5px; font-size:13px;
+}
+#utility-panel dt { color:var(--muted); font-size:13px; }
+#utility-panel code { font-size:13px; user-select:all; overflow-wrap:anywhere; }
+#utility-panel #utility-file, #utility-panel #utility-destination { white-space:pre-wrap; unicode-bidi:plaintext; }
+#utility-panel #utility-run { max-width:100%; overflow-wrap:anywhere; }
+#utility-review[data-remote="true"] { border:1px solid var(--attention); }
+#utility-review[data-remote="true"] #utility-sharing { color:var(--attention); }
+#utility-panel .utility-notice {
+  background:var(--attention-bg); color:var(--attention); padding:10px 14px; border-radius:10px;
+}
+#utility-panel #utility-report { display:grid; gap:12px; }
+#utility-panel #utility-report:empty { display:none; }
+#utility-job .utility-counts {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr)); gap:12px;
+}
+.utility-counts dd { font-variant-numeric:tabular-nums; font-weight:650; font-size:18px; }
+#utility-panel #utility-job[data-state="done"] h4 { color:var(--mint); }
+#utility-panel #utility-job[data-state="failed"] h4 { color:var(--error); }
+#utility-setup, #utility-job details { font-size:13px; line-height:1.6; }
+#utility-panel #utility-setup p { margin-top:8px; }
+#utility-panel .utility-body summary { color:var(--accent); font-weight:600; }
+@container compute (max-width:690px) {
+  #utility-panel #utility-form { grid-template-columns:minmax(0,1fr) auto; }
+  #utility-form label:first-child { grid-column:1/-1; }
+  #utility-form input,#utility-form select { font-size:16px; }
+}
+@container compute (max-width:465px) {
+  #utility-panel > summary { gap:9px; }
+  #utility-panel .utility-icon { width:32px; height:32px; }
+  #utility-panel #utility-form,#utility-review .utility-pairs { grid-template-columns:minmax(0,1fr); }
+  #utility-panel .compute-actions button { width:100%; }
+  #utility-job .utility-counts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
