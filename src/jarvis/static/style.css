@@ -1314,7 +1314,15 @@ kbd { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 1
 #chat-view .topbar { min-height:60px; gap:8px; padding-block:10px; }
 #chat-view .header-actions { flex-shrink:0; }
 #chat-view .header-actions button { border-radius:10px; }
-#chat-view:has(.welcome) :is(#rename,#export) { display:none; }
+#chat-view:has(.welcome) :is(#rename,#export,#delete-chat) { display:none; }
+#delete-chat, #delete-chat-error { color:var(--error); }
+#delete-chat-confirm { background:#b32638; color:white; font-weight:650; }
+#delete-chat-confirm:hover { background:#952131; }
+#delete-chat-name { overflow-wrap:anywhere; }
+@media (max-width:460px) {
+  #delete-chat-dialog { padding:18px; }
+  #delete-chat-dialog .dialog-actions button { min-height:44px; }
+}
 #chat-view .messages:has(.welcome) {
   display:flex; background:radial-gradient(ellipse 58% 62% at 50% 32%, #5477fb15, transparent);
 }

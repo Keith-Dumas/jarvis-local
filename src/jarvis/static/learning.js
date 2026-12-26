@@ -551,6 +551,19 @@ trainingPreview.append(
 trainingPreview.addEventListener('toggle', refreshLearningPreview);
 learningModel.onchange = refreshLearningPreview;
 
+// Preview cards and training plans retain rated prompts in event closures.
+// Drop those nodes and any pending response even when Learning is hidden.
+window.addEventListener('jarvis-chat-deleted', () => {
+  ++learningPreviewRequest;
+  learningPreview = planData = null;
+  learningOverview.replaceChildren();
+  trainingExamples.replaceChildren();
+  planChoices.replaceChildren();
+  setTrainButtonState();
+  if ($('shell').dataset.view === 'learning') refreshLearningPreview();
+  else trainingPreview.open = qwenPlan.open = false;
+});
+
 function refreshLearningPreview() {
   updateLearningPreview().catch(error => { learningNotice.textContent = error.message; });
 }

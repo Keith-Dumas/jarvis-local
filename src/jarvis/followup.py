@@ -4,7 +4,7 @@ import json
 import re
 import uuid
 
-from .database import utc_now
+from .database import insert_message, utc_now
 from .streaming import Cancelled
 
 QUERY_LIMIT = 4000
@@ -123,11 +123,5 @@ def prepare(database, conversation_id, prompt, cancel, requested):
             "INSERT INTO turns(id,conversation_id,status,route,sources,created_at) VALUES (?,?,'running',?,'[]',?)",
             (turn_id, conversation_id, json.dumps(route), now),
         )
-        connection.execute(
-            "INSERT INTO messages(conversation_id,role,content,created_at,turn_id) VALUES (?,'user',?,?,?)",
-            (conversation_id, prompt, now, turn_id),
-        )
-        connection.execute(
-            "UPDATE conversations SET updated_at=? WHERE id=?", (now, conversation_id)
-        )
+        insert_message(connection, conversation_id, "user", prompt, now, turn_id=turn_id)
     return retrieval, (turn_id, route, [], clarification)

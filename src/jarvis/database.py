@@ -49,6 +49,42 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
+# INTEGER PRIMARY KEY normally reuses a deleted maximum rowid. Remember only
+# the greatest deleted IDs, so old links and ratings cannot target new chats.
+# Until the first delete the subquery returns NULL and SQLite assigns the ID.
+def insert_conversation(connection: sqlite3.Connection, title: str, now: str) -> int:
+    cursor = connection.execute(
+        """
+        INSERT INTO conversations(id, title, created_at, updated_at) VALUES (
+            (SELECT 1 + max(CAST(value AS INTEGER), coalesce((SELECT max(id) FROM conversations), 0))
+             FROM app_settings WHERE name='chat.deleted_conversation_id'), ?, ?, ?)
+        """,
+        (title, now, now),
+    )
+    return int(cursor.lastrowid)
+
+
+def insert_message(
+    connection: sqlite3.Connection,
+    conversation_id: int,
+    role: str,
+    content: str,
+    now: str,
+    metadata: dict | None = None,
+    turn_id: str | None = None,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO messages(id, conversation_id, role, content, created_at, metadata, turn_id)
+        VALUES (
+            (SELECT 1 + max(CAST(value AS INTEGER), coalesce((SELECT max(id) FROM messages), 0))
+             FROM app_settings WHERE name='chat.deleted_message_id'), ?, ?, ?, ?, ?, ?)
+        """,
+        (conversation_id, role, content, now, json.dumps(metadata or {}), turn_id),
+    )
+    connection.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conversation_id))
+
+
 def conversation_project(connection: sqlite3.Connection, conversation_id: int) -> dict | None:
     """Read the project in the caller's transaction, including archived projects."""
     row = connection.execute(
@@ -165,6 +201,15 @@ class Database:
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS import_records_event_date "
                     "ON import_records(julianday(occurred_at)) WHERE occurred_at IS NOT NULL"
+                )
+                # Foreign-key checks otherwise scan both tables once per deleted turn.
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS messages_by_turn "
+                    "ON messages(turn_id) WHERE turn_id IS NOT NULL"
+                )
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS audit_by_turn "
+                    "ON audit_log(turn_id) WHERE turn_id IS NOT NULL"
                 )
         os.chmod(self.path, 0o600)
 
@@ -415,11 +460,7 @@ class Database:
     def create_conversation(self, title: str) -> int:
         now = utc_now()
         with self.connect() as connection:
-            cursor = connection.execute(
-                "INSERT INTO conversations(title, created_at, updated_at) VALUES (?, ?, ?)",
-                (title[:120] or "New conversation", now, now),
-            )
-            return int(cursor.lastrowid)
+            return insert_conversation(connection, title[:120] or "New conversation", now)
 
     def add_message(
         self,
@@ -431,15 +472,7 @@ class Database:
     ) -> None:
         now = utc_now()
         with self.connect() as connection:
-            connection.execute(
-                "INSERT INTO messages(conversation_id, role, content, created_at, metadata, turn_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (conversation_id, role, content, now, json.dumps(metadata or {}), turn_id),
-            )
-            connection.execute(
-                "UPDATE conversations SET updated_at=? WHERE id=?",
-                (now, conversation_id),
-            )
+            insert_message(connection, conversation_id, role, content, now, metadata, turn_id)
 
     def rate_response(self, message_id: int, rating: str | None) -> dict:
         """Store the user's reversible rating on a completed assistant answer."""
@@ -747,6 +780,81 @@ class Database:
                 "UPDATE conversations SET title=?, updated_at=? WHERE id=?",
                 (title.strip(), utc_now(), conversation_id),
             )
+
+    def delete_conversation(
+        self,
+        conversation_id: int,
+        *,
+        updated_at: str,
+        last_message_id: int,
+        allow_orphaned: bool = False,
+    ) -> dict:
+        """Erase the reviewed local transcript, retaining independent memories and files."""
+        if type(conversation_id) is not int or not 1 <= conversation_id < 2**63:
+            raise ValueError("Invalid conversation ID")
+        if (
+            type(last_message_id) is not int
+            or not 0 <= last_message_id < 2**63
+            or not isinstance(updated_at, str)
+            or not updated_at
+        ):
+            raise ValueError("Open the latest chat before deleting it")
+        with self.connect() as connection:
+            connection.execute("PRAGMA secure_delete=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            chat = self._conversation(connection, conversation_id)
+            latest = connection.execute(
+                "SELECT coalesce(max(id), 0) FROM messages WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()[0]
+            if chat["updated_at"] != updated_at or latest != last_message_id:
+                raise ValueError("This chat changed. Reopen it before deleting it")
+            # Only the owner endpoint holding both the application and agent
+            # locks can establish that an unfinished turn has no live writer.
+            if (
+                allow_orphaned is not True
+                and connection.execute(
+                    "SELECT 1 FROM turns WHERE conversation_id=? AND status='running' LIMIT 1",
+                    (conversation_id,),
+                ).fetchone()
+            ):
+                raise ValueError("Stop the active reply before deleting this chat")
+
+            # Older tool records can carry just one of the two references.
+            connection.execute(
+                """
+                UPDATE audit_log SET arguments='{}', result_preview='',
+                    conversation_id=NULL, turn_id=NULL
+                WHERE conversation_id=? OR turn_id IN (
+                    SELECT id FROM turns WHERE conversation_id=?
+                )
+                """,
+                (conversation_id, conversation_id),
+            )
+            connection.executemany(
+                """
+                INSERT INTO app_settings(name, value) VALUES (?, ?)
+                ON CONFLICT(name) DO UPDATE SET value=max(
+                    CAST(app_settings.value AS INTEGER), CAST(excluded.value AS INTEGER)
+                )
+                """,
+                (
+                    ("chat.deleted_conversation_id", conversation_id),
+                    ("chat.deleted_message_id", latest),
+                ),
+            )
+            # Remove message references before cascading to turns and project links.
+            connection.execute("DELETE FROM messages WHERE conversation_id=?", (conversation_id,))
+            connection.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
+            connection.commit()
+            # Avoid waiting for active readers or copying the full library with VACUUM.
+            # Readers may retain older pages until they release their snapshots.
+            try:
+                connection.execute("PRAGMA busy_timeout=0")
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            except sqlite3.Error:
+                pass
+        return {"deleted": True, "conversation_id": conversation_id}
 
     def transcript(self, conversation_id: int, *, include_project: bool = False) -> dict:
         with self.connect() as connection:

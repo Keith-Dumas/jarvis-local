@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 
-from .database import CURRENT_MEMORY_SQL, utc_now
+from .database import CURRENT_MEMORY_SQL, insert_message, utc_now
 from .search_query import STOP_WORDS
 from .streaming import Cancelled
 
@@ -279,11 +279,5 @@ def start_readback(database, conversation_id, query, selected, cancel, requested
             "INSERT INTO turns(id,conversation_id,status,route,sources,created_at) VALUES (?,?,'running',?,?,?)",
             (turn_id, conversation_id, json.dumps(route), json.dumps(sources), now),
         )
-        connection.execute(
-            "INSERT INTO messages(conversation_id,role,content,created_at,turn_id) VALUES (?,'user',?,?,?)",
-            (conversation_id, query, now, turn_id),
-        )
-        connection.execute(
-            "UPDATE conversations SET updated_at=? WHERE id=?", (now, conversation_id)
-        )
+        insert_message(connection, conversation_id, "user", query, now, turn_id=turn_id)
     return turn_id, route, sources, answer

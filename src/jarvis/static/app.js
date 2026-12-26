@@ -1,5 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id);
+function chatPanelVisible(id){
+  const panel=$(id);
+  return panel.checkVisibility?.() ?? (panel.getClientRects().length>0);
+}
 const state = {token: sessionStorage.getItem('jarvis-token') || '', conversation: null, project:null, job: null, approval: null, busy: false, transcript: null, transcriptLoading:false};
 let conversationRequest=0,conversationListRequest=0,conversationCursor=null,conversationSearch='',olderLoading=false;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -264,7 +268,7 @@ function prepareSelection(){
   const current=()=>key===selectionLoadVersion&&!!state.token&&!state.busy&&!powerChanging&&
     !state.project&&!state.approval&&!state.transcriptLoading&&!repeatWeb&&!autoWebQuery()&&
     !document.hidden&&!$('shell').hidden&&$('shell').dataset.view==='chat'&&
-    !document.querySelector('dialog:modal')&&$('model').value===choice&&chatUsesQwen();
+    !document.querySelector('dialog[open]:not(#home-dialog)')&&$('model').value===choice&&chatUsesQwen();
   if(!current())return;
   selectionLoadTimer=setTimeout(async()=>{
     if(!current())return;
@@ -466,6 +470,7 @@ function clearLiveStats(body) {
 function setBusy(value) {
   if(value){cancelSelectionLoad();clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
   state.busy=value;
+  syncDeleteChat();
   $('chat-tokens').disabled=value;
   $('chat-builds').disabled=value;
   $('chat-inbox').disabled=value;
@@ -542,8 +547,8 @@ conversationMore.onclick=safely(()=>conversations({append:true}));
 let pendingTurnSources=null;
 function showSources(items) {
   $('turn-sources').replaceChildren();
-  pendingTurnSources=items;
-  if($('evidence').checkVisibility())renderTurnSources();
+  pendingTurnSources=items.length?items:null;
+  if(pendingTurnSources&&chatPanelVisible('evidence'))renderTurnSources();
 }
 function renderTurnSources() {
   if(!pendingTurnSources)return;
@@ -561,14 +566,15 @@ function showTranscriptPage(data) {
   notice(last && last.status!=='complete' ? last.error || 'This turn was interrupted; you can continue the conversation.' : '');
 }
 async function openConversation(id) {
+  if(deletingChat||deletedChats.has(id))return;
   if(state.busy) { notice('Stop the current turn before switching conversations.'); return; }
   if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});
-  const request=++conversationRequest;state.transcriptLoading=true;olderLoading=false;$('send').disabled=true;if(state.transcript)updateOlderControl();
+  const request=++conversationRequest;state.transcriptLoading=true;olderLoading=false;syncDeleteChat();$('send').disabled=true;if(state.transcript)updateOlderControl();
   try {
-  const data=await api('conversations/'+id+'?limit=80');if(request!==conversationRequest)return;
+  const data=await api('conversations/'+id+'?limit=80');if(request!==conversationRequest||deletedChats.has(id))return;
   showTranscriptPage(data);
   $('sidebar').classList.remove('open');syncConversationSelection();scrollDown();
-  } catch(error){if(request===conversationRequest)throw error;} finally {if(request===conversationRequest){state.transcriptLoading=false;updateInboxDraft();if(state.transcript)updateOlderControl();}}
+  } catch(error){if(request===conversationRequest&&!deletedChats.has(id))throw error;} finally {if(request===conversationRequest){state.transcriptLoading=false;syncDeleteChat();updateInboxDraft();if(state.transcript)updateOlderControl();}}
 }
 function renderTranscriptMessages(data,target=$('messages')) {
   const turns=new Map(data.turns.map(t=>[t.id,t]));
@@ -740,6 +746,7 @@ function attachResponseFeedback(article, answer, turn) {
 }
 
 function updateOlderControl(){
+  syncDeleteChat();
   let control=$('transcript-older-control');if(!control){control=node('div',undefined,'transcript-history');control.id='transcript-older-control';$('messages').prepend(control);}
   control.replaceChildren();control.hidden=!state.transcript?.page?.has_older;
   if(control.hidden)return;
@@ -747,7 +754,7 @@ function updateOlderControl(){
   control.append(button,node('p',state.transcript.page.continues_turn?'This turn continues in the older page. Original evidence accompanies each page.':'Showing a recent page. Export includes the complete conversation.','muted'));
 }
 async function loadOlderMessages(){
-  if(olderLoading||state.busy||state.transcriptLoading||!state.transcript?.page?.has_older)return;
+  if(deletingChat||olderLoading||state.busy||state.transcriptLoading||!state.transcript?.page?.has_older)return;
   const id=state.conversation,request=conversationRequest,before=state.transcript.page.next_before;olderLoading=true;updateOlderControl();
   try {
     const data=await api('conversations/'+id+'?limit=80&before='+before);
@@ -767,7 +774,33 @@ function showProjectScope(){
   if(state.project&&inboxHeader($('prompt').value))detachInbox();
   refreshAutoWeb();
 }
-function newConversation(project=null) { if(state.busy)return; clearWebSearch(); setThink(false); ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; syncConversationSelection(); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+function clearTranscript(project){
+  clearWebSearch();
+  setThink(false);
+  state.project=typeof project?.id==='string'?project:null;
+  state.conversation=null;
+  state.transcript=null;
+  olderLoading=false;
+  showProjectScope();
+  $('title').textContent=state.project?state.project.name:'New conversation';
+  $('messages').replaceChildren(welcome.cloneNode(true));
+  syncChatStart();
+  showSources([]);
+  notice();
+  $('route').textContent='Enter to send · Shift + Enter for a new line';
+  syncDeleteChat();
+  updateInboxDraft();
+}
+function newConversation(project=null) {
+  if(state.busy||deletingChat)return;
+  ++conversationRequest;
+  state.transcriptLoading=false;
+  if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});
+  clearTranscript(project);
+  syncConversationSelection();
+  $('prompt').focus();
+  $('sidebar').classList.remove('open');
+}
 let libraryRequest=0;
 async function library() {
   const request=++libraryRequest;
@@ -799,8 +832,12 @@ async function memories() {
     if(request===memoryRequest)memoryLoading=false;
   }
 }
+let auditRequest=0;
 async function audit() {
-  const items=await api('audit'); $('audit').replaceChildren();
+  const request=++auditRequest;
+  const items=await api('audit');
+  if(request!==auditRequest)return;
+  $('audit').replaceChildren();
   for(const item of items) {
     const card=node('div',undefined,'card');
     const documentState=item.tool_name==='document_check'&&item.result_preview;
@@ -922,7 +959,7 @@ async function* jobEvents(id){
   }finally{reader.releaseLock();}
 }
 async function send(event, webQuery=null, research=false) {
-  event.preventDefault(); if(state.busy||state.transcriptLoading)return;
+  event.preventDefault(); if(deletingChat||state.busy||state.transcriptLoading)return;
   const prompt=$('prompt').value.trim();if(!prompt)return;
   if(repeatWeb&&webQuery===null){
     if(webDraft!==$('prompt').value||conflictsWithWeb(prompt)||/[\r\n]/.test(prompt)||
@@ -935,7 +972,7 @@ async function send(event, webQuery=null, research=false) {
   }else if(webQuery===null){
     // Only submit the same public text already displayed beside the composer.
     const query=autoWebQuery();
-    if(query&&$('chat-web-public').textContent===query&&$('chat-web-preview').checkVisibility()){
+    if(query&&$('chat-web-public').textContent===query&&chatPanelVisible('chat-web-preview')){
       webQuery=query;
       research=true;
     }
@@ -984,6 +1021,7 @@ async function send(event, webQuery=null, research=false) {
     state.requestingJob=false;
     if (state.stopRequested) await api('cancel',{id:job.id});
     for await(const item of jobEvents(job.id)){
+        if(deletedChats.has(job.conversation_id))return;
         if(item.type==='waiting'&&item.reason==='Loading model'){stage=item.reason;showPhase();continue;}
         if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'');}
         if(item.type==='inference'){
@@ -1042,6 +1080,7 @@ async function send(event, webQuery=null, research=false) {
       if(!listed)void conversations({background:true});
       if (state.conversation) {
         const saved=await api('conversations/'+state.conversation+'?limit=80'+delta);
+        if(deletedChats.has(saved.id))return;
         mergeSavedTurn(saved, startedTurn, submitted, output);
         if (streamFailed && startedTurn) {
           const recovered=saved.turns.find(turn=>turn.id===startedTurn);
@@ -1450,7 +1489,7 @@ $('messages').onclick=safely(async event=>{
       if(!action.isConnected||state.busy||state.transcriptLoading)return;
       applyChatStatus(status);
       notice(state.hasChatModel?'Model found. Send a message to get started.':'No local chat model detected yet.');
-      if(state.hasChatModel&&$('chat-view').checkVisibility())$('prompt').focus();
+      if(state.hasChatModel&&chatPanelVisible('chat-view'))$('prompt').focus();
     }finally{action.disabled=false;}
     return;
   }
@@ -1471,10 +1510,135 @@ $('allow').onclick=safely(()=>decide(true));$('deny').onclick=safely(()=>decide(
 $('memory-form').onsubmit=safely(async e=>{e.preventDefault();await api('memory',{key:$('memory-key').value,value:$('memory-value').value,review_token:memorySnapshot.get($('memory-key').value.trim())||newMemoryToken});$('memory-form').reset();await memories();notice('Memory saved.');});
 $('refresh-audit').onclick=safely(audit);
 for(const button of document.querySelectorAll('[data-tab]'))button.onclick=safely(async()=>{for(const other of document.querySelectorAll('[data-tab]')){const selected=other===button;other.classList.toggle('active',selected);other.setAttribute('aria-selected',String(selected));$(other.dataset.tab).hidden=!selected;}if(button.dataset.tab==='activity')await audit();});
-$('rename').onclick=()=>{if(!state.conversation)return;$('rename-title').value=$('title').textContent;$('rename-dialog').showModal();};
+// Deletions affect every open view. Only IDs cross tabs, never a chat title,
+// prompt, authentication token or transcript. IDs stay unique after deletion.
+const deletedChats=new Set();
+const deletionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('jarvis-chat-deleted'):null;
+const deleteDialog=$('delete-chat-dialog');
+let deleteTarget=null,deletingChat=false;
+function canDeleteChat(){
+  return !!(state.token&&state.transcript?.id&&state.transcript.id===state.conversation&&
+    state.transcript.updated_at&&!state.transcriptLoading&&!olderLoading&&!state.busy&&
+    !state.approval&&!state.job&&!deletingChat);
+}
+function syncDeleteChat(){
+  $('delete-chat').hidden=!state.transcript||state.transcript.id!==state.conversation;
+  $('delete-chat').disabled=!canDeleteChat();
+  if(deleteDialog.open&&!deletingChat&&(!canDeleteChat()||deleteTarget!==state.transcript))
+    closeDeleteChat();
+}
+function closeDeleteChat(){
+  deleteDialog.close();
+  deleteTarget=null;
+  $('delete-chat-name').textContent='';
+  $('delete-chat-error').textContent='';
+}
+function forgetChat(id){
+  if(!state.token||!Number.isSafeInteger(id)||id<=0||deletedChats.has(id))return;
+  deletedChats.add(id);
+  ++auditRequest;
+  $('audit').replaceChildren();
+  if($('shell').dataset.view==='activity'&&chatPanelVisible('audit'))void audit().catch(error=>notice(error.message));
+  conversationList.querySelector('[data-conversation="'+id+'"]')?.remove();
+  // Start a fresh list request before a delayed search can restore this row.
+  if(conversationList.hasAttribute('aria-busy'))void conversations({background:true});
+  if(deleteTarget?.id===id)closeDeleteChat();
+  if(state.conversation===id){
+    $('rename-dialog').close();
+    $('rename-title').value='';
+    // Keep unsent text in its original scope. Don't navigate another tab
+    // out of its workspace or cancel an in-flight switch to a different chat.
+    clearTranscript($('prompt').value?state.project:null);
+    if($('shell').dataset.view==='chat'){
+      notice('Chat deleted.');
+      if(!state.transcriptLoading&&!document.querySelector('dialog[open]:not(#home-dialog)'))$('prompt').focus();
+    }
+  }
+  window.dispatchEvent(new CustomEvent('jarvis-chat-deleted',{detail:id}));
+}
+if(deletionChannel)deletionChannel.onmessage=event=>forgetChat(event.data);
+$('delete-chat').onclick=()=>{
+  if(!canDeleteChat())return;
+  deleteTarget=state.transcript;
+  $('delete-chat-name').textContent=deleteTarget.title;
+  $('delete-chat-error').hidden=$('delete-chat-reload').hidden=true;
+  $('delete-chat-confirm').hidden=false;
+  deleteDialog.showModal();
+};
+deleteDialog.oncancel=event=>{
+  event.preventDefault();
+  if(!deletingChat)closeDeleteChat();
+};
+$('delete-chat-cancel').onclick=()=>{if(!deletingChat)closeDeleteChat();};
+$('delete-chat-reload').onclick=safely(async()=>{
+  const id=deleteTarget?.id;
+  closeDeleteChat();
+  if(id&&id===state.conversation)await openConversation(id);
+});
+$('delete-chat-confirm').onclick=async()=>{
+  if(deletingChat)return;
+  if(!deleteDialog.open||!canDeleteChat()||deleteTarget!==state.transcript||
+     $('shell').dataset.view!=='chat'||$('delete-chat-confirm').hidden)return closeDeleteChat();
+  const {id,updated_at,messages}=deleteTarget;
+  deletingChat=true;
+  syncDeleteChat();
+  const button=$('delete-chat-confirm');
+  button.disabled=$('delete-chat-cancel').disabled=true;
+  button.textContent='Deleting…';
+  try{
+    const result=await api('delete-conversation',{id,updated_at,last_message_id:messages.at(-1)?.id??0,confirm:true});
+    if(result.ok!==true)throw new Error('Could not confirm deletion. Reload the chat to check.');
+    forgetChat(id);
+    deletionChannel?.postMessage(id);
+  }catch(error){
+    if(deleteTarget?.id!==id)return;
+    $('delete-chat-error').textContent=error.message;
+    $('delete-chat-error').hidden=$('delete-chat-reload').hidden=false;
+    button.hidden=true;
+    $('delete-chat-reload').focus();
+  }finally{
+    deletingChat=false;
+    button.textContent='Delete chat';
+    button.disabled=$('delete-chat-cancel').disabled=false;
+    syncDeleteChat();
+  }
+};
+$('rename').onclick=()=>{
+  if(!state.conversation||state.transcriptLoading||deletingChat)return;
+  $('rename-title').value=$('title').textContent;
+  $('rename-dialog').showModal();
+};
+$('rename-dialog').onclose=()=>{$('rename-title').value='';};
 $('rename-cancel').onclick=()=>$('rename-dialog').close();
-$('rename-form').onsubmit=safely(async e=>{e.preventDefault();await api('rename',{id:state.conversation,title:$('rename-title').value});$('title').textContent=$('rename-title').value;$('rename-dialog').close();await conversations();});
-$('export').onclick=safely(async()=>{if(!state.conversation)return;const transcript=await api('conversations/'+state.conversation);const url=URL.createObjectURL(new Blob([JSON.stringify(transcript,null,2)],{type:'application/json'}));const link=node('a');link.href=url;link.download='jarvis-conversation-'+state.conversation+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+$('rename-form').onsubmit=safely(async e=>{
+  e.preventDefault();
+  const id=state.conversation,title=$('rename-title').value.trim(),request=conversationRequest;
+  if(!id||deletingChat||state.transcriptLoading)return;
+  await api('rename',{id,title});
+  if(deletedChats.has(id))return;
+  void conversations({background:true});
+  // Rename changes the optimistic deletion version. Never adopt a newer
+  // transcript version if a second tab also appended an unseen message.
+  const saved=await api('conversations/'+id+'?limit=1');
+  if(request!==conversationRequest||state.conversation!==id)return;
+  $('title').textContent=title;
+  if(state.transcript?.id===id){
+    state.transcript={...state.transcript,title};
+    if(saved.title===title&&saved.messages.at(-1)?.id===state.transcript.messages.at(-1)?.id)
+      state.transcript.updated_at=saved.updated_at;
+    syncDeleteChat();
+  }
+  $('rename-dialog').close();
+});
+$('export').onclick=safely(async()=>{
+  const id=state.conversation;
+  if(!id||deletingChat||state.transcriptLoading)return;
+  const transcript=await api('conversations/'+id);
+  if(deletedChats.has(id)||state.conversation!==id)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(transcript,null,2)],{type:'application/json'}));
+  const link=node('a');link.href=url;link.download='jarvis-conversation-'+id+'.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
 $('search-form').onsubmit=safely(async e=>{e.preventDefault();const items=await api('search?q='+encodeURIComponent($('search-query').value));showSources(items);notice(!items.length?'No matching indexed text.':items.some(item=>item.search_limited)?'Showing a limited search. Add a name or a specific phrase to narrow it.':'');});
 $('lock').onclick=()=>{if(state.job)api('cancel',{id:state.job}).catch(()=>{});sessionStorage.removeItem('jarvis-token');state.token='';location.reload();};
 window.addEventListener('pagehide',()=>{if(state.job)fetch('/api/cancel',{method:'POST',keepalive:true,headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json'},body:JSON.stringify({id:state.job})}).catch(()=>{});});

@@ -97,6 +97,16 @@ class WarmSlot:
                 raise ValueError("This model is no longer loaded. Refresh Runtime.")
             self._release()
 
+    def forget_conversation(self, conversation_id):
+        """Keep only clean weights. A failed slot reset retires the runner."""
+        with self.lock:
+            if self.turn is None or self.conversation != conversation_id:
+                return
+            if self.turn.clear_prompt() is True:
+                self.conversation = None
+            else:
+                self._release()
+
     def snapshot(self):
         with self.lock:
             if self.turn:

@@ -306,7 +306,9 @@ function renderHome(data){
   for(const chat of data.conversations){
     const date=new Date(chat.updated_at);
     const time=Number.isFinite(date.getTime())?date.toLocaleDateString(undefined,{month:'short',day:'numeric'}):'';
-    recent.append(homeRow('chat',chat.title,time,()=>openConversation(chat.id),chat.title));
+    const row=homeRow('chat',chat.title,time,()=>openConversation(chat.id),chat.title);
+    row.dataset.chatId=chat.id;
+    recent.append(row);
   }
   if(!data.conversations.length){
     const empty=node('div',undefined,'home-empty');
@@ -351,6 +353,12 @@ function renderHome(data){
   replaceHomePanels([alerts,panels,metrics],[...after,homeDiagnostics(data)]);
 }
 let homeRefreshVersion=0;
+window.addEventListener('jarvis-chat-deleted',({detail:id})=>{
+  ++homeRefreshVersion;
+  homeContent.querySelector('[data-chat-id="'+id+'"]')?.remove();
+  if($('shell').dataset.view==='home')
+    refreshHome().catch(error=>{homeNotice.textContent=error.message;});
+});
 async function refreshHome(){
   const request=++homeRefreshVersion;
   homeNotice.classList.remove('conflict');
@@ -389,6 +397,13 @@ async function openProjectBrief(id){
  });start.disabled=data.project.status!=='active';actions.append(start,hbutton('Manage this project',async()=>{briefDialog.close();homeDialog.close();await window.jarvisProjects.open();await openProject(id);}));briefDialog.append(actions);if(!briefDialog.open)briefDialog.showModal();
 }
 const evidenceDialog=node('dialog');evidenceDialog.id='answer-evidence-dialog';document.body.append(evidenceDialog);
+window.addEventListener('jarvis-chat-deleted',({detail:id})=>{
+  if(evidenceDialog.dataset.chatId===String(id)){
+    evidenceDialog.close();
+    evidenceDialog.replaceChildren();
+    delete evidenceDialog.dataset.chatId;
+  }
+});
 // One inline model controller owns its form and unsaved policy choice.
 const modelsDialog=node('section');modelsDialog.id='models-dialog';document.body.append(modelsDialog);
 const modelNotice=node('p','','notice');modelNotice.id='model-controls-notice';modelNotice.setAttribute('role','status');
@@ -588,6 +603,7 @@ function attachAnswerEvidence(element,turn,answer){
  const button=node('button','Explain this answer’s evidence','quiet answer-evidence-button');button.onclick=()=>{
   const directMemory=turn.route?.response_mode==='approved_memory';const directProject=turn.route?.response_mode==='reviewed_project';const clarification=turn.route?.response_mode==='continuation_clarification';
   const introduction=clarification?'JARVIS asked you to name a topic because no usable completed topic was available. No model, source search or tool was used for this clarification.':directProject?'This answer reads exact reviewed project notes without calling a model. The snapshots retain the saved wording, status and revision. A reviewed note or supporting quote does not prove work was performed.':directMemory?(sources.size?'This answer was read directly from your approved memory without calling a model. The snapshots below show the saved values at the time of this turn.':'JARVIS checked your approved memory without calling a model. No matching approved fact was available for this turn.'):'These are the sources and personal memories made available for this turn. A citation shows what the answer refers to; it does not prove the claim or reveal the model’s reasoning.';
+  evidenceDialog.dataset.chatId=state.conversation;
   evidenceDialog.replaceChildren();const close=node('button','Close','quiet');close.onclick=()=>evidenceDialog.close();const title=node('h2','Evidence for this answer');title.id='answer-evidence-title';evidenceDialog.setAttribute('aria-labelledby',title.id);evidenceDialog.append(close,title,node('p',introduction,'muted'),node('small',turn.created_at+' · '+turn.status+' · '+routeLabel(turn.route)));
   const imported=directMemory||directProject||clarification?'':answerImportCoverage(turn,sources);
   if(imported)evidenceDialog.append(node('p',imported,'answer-import-coverage'));

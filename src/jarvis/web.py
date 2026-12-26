@@ -80,6 +80,7 @@ class Job:
     done: threading.Event = field(default_factory=threading.Event)
     events: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=128))
     streaming: bool = False
+    discarded: threading.Event = field(default_factory=threading.Event)
     waiting: dict | None = None
     build_review: str | None = None
     think: bool = False
@@ -161,6 +162,37 @@ class WebApp:
         with os.fdopen(fd, "w") as stream:
             stream.write(token + "\n")
         return token
+
+    def delete_conversation(self, conversation_id, *, updated_at, last_message_id):
+        # Reserve the web dispatcher and CLI writer together. A turn can be
+        # accepted before the DB contains its first message or pending tool.
+        with self.lock:
+            if self.active is not None or self.loading or self.laptop_reserved():
+                raise ValueError("Wait for the current request to finish before deleting a chat.")
+            with open(str(self.agent.settings.database) + ".agent.lock", "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError(
+                        "Another local request is running. Try again shortly."
+                    ) from None
+                self.agent.database.delete_conversation(
+                    conversation_id,
+                    updated_at=updated_at,
+                    last_message_id=last_message_id,
+                    # Both execution locks prove a leftover running turn is orphaned.
+                    allow_orphaned=True,
+                )
+                for key, job in tuple(self.jobs.items()):
+                    if job.conversation_id == conversation_id:
+                        del self.jobs[key]
+                        job.discarded.set()
+                        while True:
+                            try:
+                                job.events.get_nowait()
+                            except queue.Empty:
+                                break
+                self.warm.forget_conversation(conversation_id)
 
     def laptop_reserved(self):
         # The app lock prevents another dispatch. A finishing task can still
@@ -1151,6 +1183,17 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("delete", False),
                     )
                     self._json({"ok": True})
+                elif path == "/api/delete-conversation":
+                    fields = {"id", "updated_at", "last_message_id", "confirm"}
+                    self._keys(body, fields, fields)
+                    if body["confirm"] is not True:
+                        raise ValueError("Confirm deletion of this chat.")
+                    app.delete_conversation(
+                        body["id"],
+                        updated_at=body["updated_at"],
+                        last_message_id=body["last_message_id"],
+                    )
+                    self._json({"ok": True})
                 elif path == "/api/rename":
                     self._keys(body, {"id", "title"}, {"id", "title"})
                     if type(body["id"]) is not int:
@@ -1201,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
                     if job.done.is_set():
                         break
                     event = {"type": "heartbeat"}
+                if job.discarded.is_set():
+                    break
                 self.wfile.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
                 self.wfile.flush()
                 if event["type"] in {"done", "error"}:

@@ -3,7 +3,7 @@
 import json
 import uuid
 
-from .database import conversation_project, utc_now
+from .database import conversation_project, insert_conversation, utc_now
 from .evidence import current_record
 
 
@@ -389,10 +389,7 @@ class ProjectService:
         with self.db.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             self._project(c, project_id, True)
-            conversation = c.execute(
-                "INSERT INTO conversations(title,created_at,updated_at) VALUES (?,?,?)",
-                (title[:120] or "Project chat", now, now),
-            ).lastrowid
+            conversation = insert_conversation(c, title[:120] or "Project chat", now)
             c.execute("INSERT INTO conversation_projects VALUES (?,?)", (conversation, project_id))
         return conversation
 

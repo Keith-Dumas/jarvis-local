@@ -22,6 +22,8 @@ and profile ZIP. Return through **Home → My builds** to edit a recipe.
 
 *The screenshots use sample projects, simulated devices and sample model replies. The [earlier video tour](docs/tour.webm) shows an older interface.*
 
+**Managing a saved conversation?** Open it and choose [Delete chat](USER_GUIDE.md#delete-a-personal-chat) beside Rename. Review what remains in backups and saved memories before confirming.
+
 ## Three more ways to try it
 
 | What you want to do | Start here | What you need |

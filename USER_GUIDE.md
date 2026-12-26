@@ -52,6 +52,25 @@ Search** means **Library → Browse → Search**.
 5. Before adding personal files, check the inbox and workspace locations
    under **Tools** and make a backup under **Settings → Recovery**.
 
+## Delete a personal chat
+
+Open the saved conversation in **Chat**. Choose **Delete chat** next to
+**Rename**, then confirm. If the conversation changed in another window,
+reopen it and check the latest messages first. Finish any running reply
+before deleting. There is no undo in the active library.
+
+Deletion removes the conversation title and messages, turn details,
+ratings and chat-specific tool arguments and results from this library.
+It clears the matching local Qwen prompt cache. The security audit can
+retain when a tool ran, its name and whether it succeeded.
+
+A chat and a separately saved item have different lifetimes. Review
+approved facts under **Memory**. Check any exports, previously generated
+files, training datasets, trained adapters and backups separately.
+Restoring an older backup can restore a deleted chat. An outside provider
+may also retain information you sent to it. This control cannot guarantee
+forensic erasure from storage or remove copies in other apps.
+
 ## Chat with models
 
 Use ordinary **Chat** for saved conversations, models installed in Ollama,

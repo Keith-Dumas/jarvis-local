@@ -9,7 +9,7 @@
 <div class="workspace-shell">
 <header class="app-chrome"><button id="menu" class="quiet mobile" aria-label="Open workspace navigation" aria-controls="sidebar" aria-expanded="false">Menu</button><h1 id="view-label" tabindex="-1">Home</h1><div class="chrome-actions"><button id="active-turn" class="quiet" hidden>Return to active chat</button><button id="theme-toggle" class="quiet" aria-label="Switch to light theme">Light theme</button></div></header>
 <div class="content-area">
-<main class="main" id="chat-view"><header class="topbar"><div><h2 id="title">New conversation</h2><div class="subtitle"></div></div><div class="header-actions"><button id="open-model-chat" type="button" aria-haspopup="dialog" class="quiet">Model Chat</button><button id="rename" class="quiet" title="Rename conversation">Rename</button><button id="export" class="quiet" title="Export conversation and evidence">Export</button></div></header>
+<main class="main" id="chat-view"><header class="topbar"><div><h2 id="title">New conversation</h2><div class="subtitle"></div></div><div class="header-actions"><button id="open-model-chat" type="button" aria-haspopup="dialog" class="quiet">Model Chat</button><button id="rename" class="quiet" title="Rename conversation">Rename</button><button id="delete-chat" type="button" class="quiet" aria-haspopup="dialog" hidden disabled>Delete chat</button><button id="export" class="quiet" title="Export conversation and evidence">Export</button></div></header>
 <div id="messages" class="messages" aria-live="polite" aria-relevant="additions text">
   <div class="welcome">
     <div class="orbit" aria-hidden="true">J</div>
@@ -612,6 +612,17 @@
       <button type="button" class="primary" id="mc-proceed">Clear chat</button>
     </div>
   </section>
+</dialog>
+<dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title" aria-describedby="delete-chat-copy delete-chat-note">
+  <h2 id="delete-chat-title">Delete this chat?</h2>
+  <p id="delete-chat-copy">This permanently deletes the entire transcript and reply ratings for <strong id="delete-chat-name"></strong> from your active library. You can’t undo this.</p>
+  <p id="delete-chat-note" class="muted">Saved memories, files and backups may remain. Your unsent draft stays in the editor.</p>
+  <p id="delete-chat-error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button type="button" class="quiet" id="delete-chat-cancel" autofocus>Cancel</button>
+    <button type="button" class="quiet" id="delete-chat-reload" hidden>Reload chat</button>
+    <button type="button" id="delete-chat-confirm">Delete chat</button>
+  </div>
 </dialog>
 <dialog id="rename-dialog"><form id="rename-form"><h2>Rename conversation</h2><label for="rename-title">Title</label><input id="rename-title" maxlength="120" required><div class="dialog-actions"><button type="button" id="rename-cancel" class="quiet">Cancel</button><button class="primary" type="submit">Save</button></div></form></dialog>
 <dialog id="record-dialog"><button id="record-close" class="quiet">Close</button><h2 id="record-title"></h2><p id="record-attribution"></p><pre id="record-origins"></pre><pre id="record-text"></pre><form id="proposal-form"><h3>Propose a memory from this record</h3><label for="proposal-key">Memory name</label><input id="proposal-key" maxlength="120" required><label for="proposal-value">Fact to remember</label><textarea id="proposal-value" maxlength="4000" required></textarea><label for="proposal-quote">Exact supporting quote from the record</label><textarea id="proposal-quote" maxlength="2000" required></textarea><button class="primary">Add to review queue</button><p id="proposal-result" role="status"></p></form></dialog><script src="/imports.js" defer></script><script src="/people.js" defer></script><script src="/organizer.js" defer></script><script src="/learning.js" defer></script><script src="/instagram-people.js" defer></script><script src="/computers.js" defer></script><script src="/phone.js" defer></script><template id="compute-modules"><script src="/compute_earnings.js" defer></script><script src="/compute_gpu.js" defer></script><script src="/compute_pool.js" defer></script><script src="/compute_spare.js" defer></script></template><script src="/compute.js" defer></script><script src="/utilities.js" defer></script><script src="/protection.js" defer></script><script src="/protection_devices.js" defer></script><script src="/security_drills.js" defer></script><script src="/defense.js" defer></script><script src="/shell.js" defer></script><script src="/customize.js" defer></script><script src="/prompt_studio.js" defer></script><script src="/remote_chat.js" defer></script><script src="/model_chat.js" defer></script><script src="/hub.js" defer></script></body></html>
