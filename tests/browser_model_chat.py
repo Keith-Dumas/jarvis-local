@@ -67,7 +67,12 @@ def check(page, fixture, captures):
                 rows.append(dict(id="synthesis", label="Laptop summary", status="waiting"))
                 result.update(status="running")
             if body["message"] == "stop me":
-                result.update(status="running", results=[dict(id="local", status="running")])
+                result.update(
+                    status="running",
+                    results=[
+                        dict(id="local", status="waiting", message="Waiting for laptop model…")
+                    ],
+                )
             route.fulfill(json=dict(id=ident))
         elif action == "status":
             route.fulfill(json=result)
@@ -115,7 +120,7 @@ def check(page, fixture, captures):
     text.fill("Unsent laptop-only draft")
     three.click()
     expect(panel.locator("#mc-confirm")).to_be_visible()
-    expect(panel.locator("#mc-confirm-text")).to_contain_text("All three")
+    expect(panel.locator("#mc-confirm-text")).to_contain_text("Together")
     panel.locator("#mc-keep").click()
     expect(text).to_have_value("Unsent laptop-only draft")
     expect(panel.locator('[data-mode="one"]')).to_have_attribute("aria-pressed", "true")
@@ -136,15 +141,19 @@ def check(page, fixture, captures):
     expect(panel.locator("article")).to_have_count(2)
     three.click()
     panel.locator("#mc-proceed").click()
-    expect(panel).to_contain_text("Elm is offline")
+    expect(panel).to_contain_text("Offline")
     expect(independent).to_be_checked()
     assert "context tokens" in panel.locator(".mc-device").nth(1).get_attribute("title")
     expect(panel.locator("#mc-detail")).to_contain_text("at once")
     text.fill("Independent")
-    expect(send).to_be_disabled()
+    expect(send).to_be_enabled()
+    expect(panel.locator("#mc-style-hint")).to_contain_text("2 separate replies")
     peers[1] = other
     panel.locator("#mc-refresh").click()
     expect(send).to_be_enabled()
+    # Returning machines must not silently receive this draft.
+    expect(panel.locator("#mc-devices input").last).not_to_be_checked()
+    panel.locator("#mc-devices input").last.check()
     # Additional PCs must not clear the selection. Removing a third PC
     # must not opt a deliberately deselected PC back into this draft.
     peers.append(dict(pc, id="ash", label="Ash", revision="d" * 64))
@@ -159,7 +168,7 @@ def check(page, fixture, captures):
     panel.locator("#mc-refresh").click()
     expect(boxes).to_have_count(2)
     expect(boxes.last).not_to_be_checked()
-    expect(send).to_be_disabled()
+    expect(send).to_be_enabled()
     boxes.last.check()
     expect(send).to_be_enabled()
     # A registration with the same label and ID may now be a different PC.
@@ -296,6 +305,7 @@ def check(page, fixture, captures):
     assert any(a == "close" for _, a, _ in calls)
     text.fill("stop me")
     send.click()
+    expect(panel.locator("#mc-alert")).to_contain_text("Your message is queued")
     panel.locator("#mc-stop").click()
     expect(panel.locator("#mc-alert")).to_have_text("Stopped.")
     expect(text).to_have_value("stop me")

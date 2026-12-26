@@ -23,6 +23,25 @@ class ClientError(Exception):
     """Only fixed, safe messages should reach the caller."""
 
 
+class ClientBusy(ClientError):
+    """The server explicitly rejected a submission before starting it."""
+
+    message = "A task, chat or load is already running"
+
+
+def _busy_response(response):
+    # Only this exact, single-field rejection may escape the generic error.
+    if response.headers.get_content_type() != "application/json":
+        return False
+    try:
+        raw = response.read(257)
+        return len(raw) <= 256 and json.loads(raw.decode(), object_pairs_hook=tuple) == (
+            ("error", ClientBusy.message),
+        )
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return False
+
+
 class Arguments(argparse.ArgumentParser):
     def error(self, message):
         # argparse otherwise repeats arbitrary values supplied on the command line.
@@ -135,8 +154,13 @@ def token():
 
 def request(path, body=None, timeout=15):
     key = token()
-    if body and key in body.get("prompt", ""):
-        raise ClientError("Remove credentials from the task.")
+    if body:
+        prompts = body.get("guest_prompts")
+        if key in body.get("prompt", "") or (
+            isinstance(prompts, dict)
+            and any(isinstance(value, str) and key in value for value in prompts.values())
+        ):
+            raise ClientError("Remove credentials from the task.")
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
     # http.client connects directly. It never reads proxy variables or follows redirects.
@@ -148,6 +172,8 @@ def request(path, body=None, timeout=15):
                 raise ClientError("Agent access denied. Check the scoped token and service.")
             if response.status == 400:
                 if path == "/run":
+                    if payload is not None and _busy_response(response):
+                        raise ClientBusy(ClientBusy.message)
                     raise ClientError(
                         "Task rejected. Check credentials in text, active tasks and device status."
                     )

@@ -239,11 +239,36 @@ class WarmWebTests(WarmWebFixture):
         budget = {"scope": "qwen4", "context_tokens": 1048576, "response_tokens": 32768}
         self.api("model-settings", budget)
         self.assertIsNotNone(self.ready())
-        self.ask()
+        chat = self.ask()
         self.assertEqual(json.loads((self.root / "launch.json").read_text()), launch)
-        self.api("model-settings", {**budget, "response_tokens": 8192})
+        shorter = {**budget, "response_tokens": 8192}
+        self.api("model-settings", shorter)
+        self.assertIsNotNone(self.ready())
+        self.ask(chat)
+        self.assertEqual(json.loads((self.root / "incoming.json").read_text())["max_tokens"], 8192)
+        self.assertEqual(
+            (self.root / "request-launches.txt").read_text().splitlines(), [launch["address"]] * 2
+        )
+        self.api("model-settings", {**shorter, "context_tokens": 131072})
         self.assertIsNone(self.ready())
         self.assertFalse(Path(launch["address"]).exists())
+
+    def test_quick_limits_report_both_scopes_without_checking_hardware(self):
+        with (
+            patch.object(self.app.display_inventory, "models") as models,
+            patch.object(self.app.display_inventory, "gpu") as gpu,
+        ):
+            current = self.api("chat-tokens")
+            self.assertEqual(current["qwen4_budget"]["response_tokens"], 32768)
+            self.assertEqual(current["qwen4_limit"], qwen4.MAX_CONTEXT)
+            self.assertEqual(current["token_limits"]["response_max"], 32768)
+            shorter = {"scope": "shared", "context_tokens": 8192, "response_tokens": 512}
+            profiles = self.api("model-settings", shorter)["profiles"]
+            self.assertEqual(profiles["qwen4_budget"], current["qwen4_budget"])
+            self.assertEqual(profiles["token_budget"]["response_tokens"], 512)
+            self.assertEqual(profiles["token_budget"], self.api("chat-tokens")["token_budget"])
+            models.assert_not_called()
+            gpu.assert_not_called()
 
     def test_new_checkpoint_releases_previous_weights(self):
         launch = self.launch()
@@ -279,6 +304,7 @@ class WarmWebTests(WarmWebFixture):
             ("model-load", self.model),
             ("model-state", None),
             ("model-unload", self.model),
+            ("chat-tokens", None),
         ]:
             status, *_ = self.request(
                 "/api/" + method, data, {"Authorization": "Bearer " + self.app.agent_token}
@@ -289,6 +315,42 @@ class WarmWebTests(WarmWebFixture):
         release_idle(self.db.path)
         self.assertIsNone(self.ready())
         self.assertFalse(Path(launch["address"]).exists())
+
+    def send_during_preload(self, *, cancel):
+        original = qwen4._wait_ready
+        started = threading.Event()
+        proceed = threading.Event()
+
+        def gated(process, address, stop, deadline):
+            started.set()
+            self.assertTrue(proceed.wait(4))
+            return original(process, address, stop, deadline)
+
+        with patch.object(qwen4, "_wait_ready", side_effect=gated) as gated_mock:
+            self.api("model-load", self.model, 202)
+            try:
+                self.assertTrue(started.wait(2))
+                job = self.api("chat", {"prompt": "Which site?"}, 202)
+                self.api("chat", {"prompt": "Duplicate turn"}, 400)
+                self.api("model-unload", self.model, 400)
+                if cancel:
+                    self.api("cancel", {"id": job["id"]})
+            finally:
+                proceed.set()
+            code, events, _ = self.request("/api/events/" + job["id"])
+            self.assertEqual(code, 200)
+            frames = [json.loads(line) for line in events.splitlines()]
+            self.assertEqual(frames[0]["reason"], "Loading model")
+            self.assertEqual(self.ready()["name"], self.model["model"])
+            self.assertEqual(gated_mock.call_count, 1)
+            return frames[-1]
+
+    def test_immediate_chat_waits_for_preload_and_reuses_its_weights(self):
+        self.assertEqual(self.send_during_preload(cancel=False)["answer"], "Cedar")
+
+    def test_stop_while_waiting_does_not_send_the_prompt(self):
+        self.assertIn("cancel", self.send_during_preload(cancel=True)["error"].lower())
+        self.assertFalse((self.root / "incoming.json").exists())
 
     def test_unload_during_load_and_idle_expiry(self):
         started = threading.Event()
@@ -323,12 +385,13 @@ class NativeBudgetTests(test_release.Fixture):
             self.assertEqual(qwen4.context_capacity({"available_gib": gib}, gpu), expected)
         for size, reply, native in [
             (1048577, 8192, True),
-            (1048576, 32769, True),
+            (1048576, 65537, True),
+            (131072, 32769, False),
             (1048576, 8192, False),
         ]:
             with self.assertRaises(ValueError):
                 model_controls.save_token_budget(self.db, size, reply, native=native)
-        model_controls.save_token_budget(self.db, 1048576, 32768, native=True)
+        model_controls.save_token_budget(self.db, 1048576, 65536, native=True)
         self.assertEqual(
             model_controls.token_profiles(self.agent, "qwen4")["prompt_limits"]["qwen4"], 1048576
         )

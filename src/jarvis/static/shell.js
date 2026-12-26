@@ -340,6 +340,7 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true,emergen
   const returning=workspaceView==='security'&&view==='chat';
   if(state.busy&&view!==workspaceView&&!check&&!returning){notice('Finish or stop the current turn before changing views.');$('notice').scrollIntoView({block:'nearest'});return false;}
   if(secondaryNav.contains(workspaceButtons.get(view)))showMoreTools(true);
+  if(view!=='chat')clearWebSearch();
   const changed=workspaceView!==view;if(changed){$('workspace-view').scrollTop=0;$('workspace-notice').textContent='';continuityNotice.textContent='';}workspaceView=view;syncWorkspace();setWorkspaceMenu(false);
   if(workspaceReady&&historyEntry&&(changed||!history.state?.jarvisView))history.pushState({jarvisView:view,section:workspaceSections[view]?.selected},'','/');
   if(!workspaceReady){if(focus)$('view-label').focus({preventScroll:true});return true;}
@@ -473,14 +474,19 @@ function installQuickFind(){
     runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
     security:"emergency check hacked hacking i think i'm i’m im being been attack compromised suspicious alert intrusion protect defense defence defend network app incident response security",
-    compute:'hub monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
+    compute:'hub python build checks offline tests web research search PC monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
     builds:'find my saved builds apps programs software source code compile python rust godot workspace files recheck run syntax open folder',
     notebook:'restore saved tasks task history saved answers draft notebook bookmarks',
     aiapps:'create ai app local model qwen integrate text tools form app builder',
     builder:'new build here create app script write file coding local qwen',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
-    promptstudio:'prompt studio reimagine rewrite image photo video remix animation frame studio anime flux klein anima wan',
+    server:'share with friends manage server model chat guest password rotate copy visitors website link active sessions',
+    ask:'ask anywhere email browser copy paste app desktop shortcut',
+    frameeditor:'video animation movie timeline improve upscale enhance comic panels photo studio remix',
+    mods:'Forge CurseForge modpack addon JAR modding edit',
+    kits:'start project starter game mod Minecraft Fabric Blender 3D modeling',
+    promptstudio:'create generate image pictures prompt studio reimagine rewrite image photo video remix animation frame studio anime flux klein anima wan',
     customize:'customise change look and feel of jarvis accent colors colours spacing font text size density layout interface theme light dark mode',
     quality:'html website checks accessibility page quality',
     guide:'guide tips troubleshoot',modelsetup:'connect external AI models gguf setup download ollama import llama providers codex chatgpt claude API',
@@ -490,10 +496,14 @@ function installQuickFind(){
     const title=nav.textContent;
     all.push({view,title,group:'',run:()=>view==='agents' ? $('open-agents').click() : selectWorkspace(view)});
     if(view==='home'){
+      for(const [id,icon,title] of [['server','agents','Share with friends'],['kits','projects','Start a project'],['ask','pages','Ask anywhere']]){
+        all.push({view:icon,id,title,group:'Home',run:()=>$('home-'+id).click()});
+      }
+      all.push({view:'projects',id:'mods',title:'Minecraft mod workshop',group:'Create',run:()=>window.openModWorkshop()});
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
     }
     if(view==='chat'){
-      all.push({view:'chat',id:'modelchat',title:'Chat with models',group:'Chat',run:hsafe(launchModelChat)});
+      all.push({view:'chat',id:'modelchat',title:'Model Chat',group:'Chat',run:hsafe(launchModelChat)});
     }
     if(view==='agents'){
       // Jump to a review surface or an empty editor. Never grant or run an action.
@@ -507,7 +517,8 @@ function installQuickFind(){
         }});
       }
     }
-    if(view==='agents')all.push({view:'spark',id:'promptstudio',title:'Prompt Studio',group:'Images and video',run:()=>$('prompt-studio-open')?.click()});
+    if(view==='agents')all.push({view:'spark',id:'frameeditor',title:'Video, photo & comic editor',group:'Advanced editing',run:()=>window.openFrameEditor('enhance')});
+    if(view==='agents')all.push({view:'spark',id:'promptstudio',title:'Create image',group:'Prompt Studio',run:()=>$('prompt-studio-open')?.click()});
     if(view==='settings')all.push({view:'spark',id:'customize',title:'Appearance',group:'Customize JARVIS',
       run:()=>$('customize-sidebar')?.click()});
     if(view==='security')for(const [key,label] of [['network','Network and router safeguards'],['devices','Devices and paired PCs'],['alerts','Alerts and SSH sign-ins'],['drills','Security drills · compare local AI decisions']]){
@@ -668,7 +679,7 @@ function installGettingStarted(){
   }
 
   const example='What do you remember about me? Show the sources for each fact.';
-  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen loads on send. Use Load to prepare it early or Unload to release memory. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
+  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen prepares when selected and loads on send if needed. Use Unload to release memory. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
   const sample=node('span','“'+example+'”','guide-example');
   chat.append(sample);
   const start=workspaceAction('',()=>{
@@ -682,11 +693,21 @@ function installGettingStarted(){
     prompt.focus();
   });
   start.className='primary';
-  const compare=workspaceAction('Chat with models',()=>{dialog.close();return launchModelChat();});
-  chat.append(node('span','To compare answers, choose Chat with models. Send your message to one model or ask three at once. Shared model uses three PCs for one answer. Export a temporary chat before closing it.','guide-example'));
+  const compare=workspaceAction('Model Chat',()=>{dialog.close();return launchModelChat();});
+  chat.append(node('span','Model Chat is temporary. Together compares replies from the laptop and the PCs you select. Parallel also gives a laptop summary. Save text before closing to keep a copy.','guide-example'));
   const first=topic('chat','Start a chat',chat,start,compare);
+  const launchHome=(title,key)=>workspaceAction(title,()=>{dialog.close();$('home-'+key).click();});
+  topic('spark','Make an image, game mod or 3D scene',
+    'Use Minecraft mods for a Forge or Fabric recipe. Start a project offers a Fabric example and a Blender scene. Open saved files from Home → My builds.',
+    launchHome('Create image','create'),launchHome('Minecraft mods','mods'),launchHome('Start a project','kits'));
+  topic('pages','Use text from email or a browser',
+    'Copy the text, then press Super + Alt + J on the laptop. Select Paste and check the text. Copy the result back into your app when ready.',
+    launchHome('Ask anywhere','ask'));
+  topic('share','Share models with friends',
+    'Start sharing only when you want guests to chat. Send the guest link and password separately. Stop sharing to disconnect everyone. Your personal chat and files stay private.',
+    launchHome('Share with friends','server'));
   topic('settings','Choose a model and token limits',
-    'In Settings, choose Models and tools. Open Models to change the default. In Tokens, choose Qwen 4 or the shared default. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
+    'Use Tokens in Chat or Laptop tokens in Model Chat. To check hardware or change defaults, open Settings → Models and tools. Context includes instructions, history, sources, tools and your reply. For more source material, lower the reply limit. Check the available window before saving. The tok/s counter tracks reply speed.',
     link('Model settings','settings','models'),link('Adjust tokens','settings','tokens'));
   const connect=node('div',undefined,'model-guide');
   const routes=[
@@ -779,7 +800,7 @@ function installGettingStarted(){
     'In Settings, use Customize JARVIS to choose colors, text size and spacing. Ask Qwen to suggest a look or set it manually. Preview changes, then Apply or Undo in this browser.',
     link('Open settings','settings'));
   topic('compute','Test a spare computer',
-    'Open Document checks to check a text or JSONL file on the laptop or a trusted PC. Stop Compute blocks remote checks, benchmarks and mining. Laptop document checks remain available.',
+    'Web research chooses where to read public pages when a research PC is paired. Open Check a Python project to preview files and run an offline check on a paired PC. Open Document checks to check a text or JSONL file on the laptop or a trusted PC. Stop Compute blocks remote checks, benchmarks and mining. Laptop document checks remain available.',
     link('Open Compute','compute'));
   topic('activity','Check jobs, ratings and saved changes',
     'Inspect queued work in Activity. Open Tool audit to check completed and blocked requests. Rate a finished reply in Chat. A rating does not approve a training example. Check Memory history before correcting a saved fact.',

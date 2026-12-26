@@ -890,7 +890,10 @@ class Database:
                 """,
                 (compact is not None, conversation_id, limit),
             )
+            web_turn = None
             for row in rows:
+                if web_turn and row["turn_id"] == web_turn:
+                    continue
                 if not group:
                     turn_id, same_turn, has_tools = row["turn_id"], True, False
                     has_build_receipt = False
@@ -899,6 +902,11 @@ class Database:
                 item = {"role": row["role"], "content": row["content"]}
                 if row["metadata"] != "{}":
                     metadata = json.loads(row["metadata"])
+                    # Isolated web replies may repeat third-party instructions.
+                    # Keep the pair visible, out of later tools-enabled prompts.
+                    if row["role"] == "assistant" and metadata.get("web_search") is True:
+                        web_turn = row["turn_id"]
+                        continue
                     if compact_builds and compact and not group and row["role"] == "assistant":
                         has_build_receipt = bool(
                             turn_id

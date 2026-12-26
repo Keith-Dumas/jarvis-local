@@ -113,7 +113,7 @@ class NativeCancelTests(unittest.TestCase):
 
     def test_preflight_and_generation_share_one_timeout(self):
         self.on_count = self.expire
-        with self.assertRaisesRegex(qwen4.StreamError, "timed out"):
+        with self.assertRaisesRegex(qwen4.ResponseTimeout, "timed out"):
             list(self.stream(large=True))
         self.assertEqual(self.requests, [COUNT])
         self.assertLessEqual(self.timeouts[0], 10)
@@ -127,6 +127,55 @@ class NativeCancelTests(unittest.TestCase):
             next(server)
         self.assertEqual(self.reads, 1)
         self.assertIsNone(self.turn.deadline)
+
+    def test_generation_timeout_is_distinct_from_cancellation_and_transport_errors(self):
+        stream = self.stream()
+        self.assertEqual(next(stream)["message"]["content"], "Part")
+        self.expire()
+        with self.assertRaises(qwen4.ResponseTimeout):
+            next(stream)
+        self.assertEqual(self.reads, 1)
+        self.assertIsNone(self.turn.deadline)
+
+    def test_large_reply_extends_only_the_default_chat_deadline(self):
+        self.turn.window = 131072
+        self.turn.response_tokens = 65536
+        for timeout, agent in ((300, False), (10, False), (300, True)):
+            with self.subTest(timeout=timeout, agent=agent):
+                self.turn.timeout = timeout
+                self.turn.fit_reply = agent
+                self.assertTrue(list(self.stream())[-1]["done"])
+                if timeout == 300 and not agent:
+                    self.assertGreater(self.timeouts[-1], 65536 / 6)
+                    self.assertLessEqual(self.timeouts[-1], 43200)
+                else:
+                    self.assertEqual(self.timeouts[-1], timeout)
+                self.assertIsNone(self.turn.deadline)
+
+    def test_fitted_chat_never_exposes_truncated_tool_arguments(self):
+        self.turn.response_tokens = 65536
+        self.turn._launch_capacity = self.turn.window
+        self.wire = (
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+            b'"function":{"name":"write_file","arguments":"{"}}]}}]}\n'
+            b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n'
+            b"data: [DONE]\n"
+        )
+        with self.assertRaisesRegex(qwen4.StreamError, "response limit") as caught:
+            next(
+                self.turn.chat_stream(
+                    [{"role": "user", "content": "Save a fixture"}],
+                    [{"type": "function", "function": {"name": "write_file", "parameters": {}}}],
+                )
+            )
+        self.assertNotIsInstance(caught.exception, qwen4.ResponseLimit)
+        self.assertEqual(self.turn.last_reply_limit, 16384 - 1234)
+        self.assertEqual(self.requests, [COUNT, CHAT])
+
+    def test_prompt_alone_filling_the_context_has_no_visible_text(self):
+        with self.assertRaisesRegex(qwen4.ContextLimit, "no room"):
+            self.turn._fit_agent_payload({}, 4096, 4096)
+        self.assertFalse(self.requests)
 
     def test_keepalive_cannot_delay_cancellation(self):
         self.wire = b": status\n\n" + REPLY

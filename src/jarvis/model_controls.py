@@ -63,14 +63,12 @@ def save_policy(db, policy):
 
 def validate_token_budget(context_tokens, response_tokens, *, native=False):
     ceiling = qwen4.MAX_CONTEXT if native else CONTEXT_TOKEN_MAX
+    reply_max = qwen4.QWEN_REPLY_MAX if native else RESPONSE_TOKEN_MAX
     if type(context_tokens) is not int or not CONTEXT_TOKEN_MIN <= context_tokens <= ceiling:
         raise ValueError(f"Context tokens must be an integer from {CONTEXT_TOKEN_MIN} to {ceiling}")
-    if (
-        type(response_tokens) is not int
-        or not RESPONSE_TOKEN_MIN <= response_tokens <= RESPONSE_TOKEN_MAX
-    ):
+    if type(response_tokens) is not int or not RESPONSE_TOKEN_MIN <= response_tokens <= reply_max:
         raise ValueError(
-            f"Response tokens must be an integer from {RESPONSE_TOKEN_MIN} to {RESPONSE_TOKEN_MAX}"
+            f"Response tokens must be an integer from {RESPONSE_TOKEN_MIN} to {reply_max}"
         )
     if response_tokens >= context_tokens:
         raise ValueError("Response tokens must be lower than context tokens")
@@ -168,6 +166,18 @@ def validate_think(think, agent, policy, model, budget):
         raise ValueError(
             f"Set the Qwen reply limit to at least {qwen4.MIN_REASONING_REPLY} tokens to use Think."
         )
+
+
+def token_limits():
+    """One source for both the quick editor and the full settings screen."""
+    return {
+        "context_min": CONTEXT_TOKEN_MIN,
+        "context_max": CONTEXT_TOKEN_MAX,
+        "response_min": RESPONSE_TOKEN_MIN,
+        "response_max": RESPONSE_TOKEN_MAX,
+        "qwen4_response_max": qwen4.QWEN_REPLY_MAX,
+        "qwen4_fit_above": qwen4.AUTO_FIT_ABOVE,
+    }
 
 
 def token_profiles(agent, policy):
@@ -339,12 +349,7 @@ def snapshot(agent, *, gpu=None, inventory=None, refresh=False):
         "qwen4_context_max": context_estimate,
         "qwen4_limit": qwen4.MAX_CONTEXT,
         "qwen4_windows": qwen4.LONG_WINDOWS,
-        "token_limits": {
-            "context_min": CONTEXT_TOKEN_MIN,
-            "context_max": CONTEXT_TOKEN_MAX,
-            "response_min": RESPONSE_TOKEN_MIN,
-            "response_max": RESPONSE_TOKEN_MAX,
-        },
+        "token_limits": token_limits(),
         "token_recommendations": TOKEN_RECOMMENDATIONS,
         "recommended_tokens": _token_recommendation(memory["total_gib"], vram_gib),
         "context_tokens": budgets["token_budget"]["context_tokens"],

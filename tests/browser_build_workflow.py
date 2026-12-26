@@ -1,6 +1,7 @@
 """Follow a build from local fallback to a reviewed edit with synthetic replies."""
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -36,7 +37,14 @@ def check(page, f, narrow):
     page.set_default_timeout(6500)
     page.route("**/api/agents", lambda r: r.fulfill(json={"agents": [local], "job": None}))
     page.goto(f.server.origin + "/#token=" + f.app.token)
-    open_workspace(page, "agents")
+    page.locator("#home-build").click()
+    expect(page.locator("#agent-prompt")).to_be_focused()
+    page.locator("#agent-prompt").fill("Build a Forge mod")
+    expect(page.locator("#agent-build-here")).to_have_class(re.compile("suggest-build"))
+    open_workspace(page, "home")
+    page.locator("#home-build").click()
+    expect(page.locator("#agent-prompt")).to_have_value("Build a Forge mod")
+    assert not requests
     if narrow:
         page.locator("#agent-window-toggle").click()
     editor = page.locator("#agent-prompt")

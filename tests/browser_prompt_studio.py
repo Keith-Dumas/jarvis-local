@@ -4,6 +4,7 @@ Every browser request is intercepted, including the popup's first navigation.
 Only the disposable fixture's random loopback port receives HTTP requests.
 """
 
+import base64
 import os
 import tempfile
 from pathlib import Path
@@ -175,13 +176,20 @@ def check(context, f, narrow):
     for mode, choices in FRAME_MODELS.items():
         control("mode-" + mode).click()
         expect(model).to_have_value(defaults[mode])
+        expect(output).to_have_accessible_name(
+            "Edited prompt (optional)" if mode == "image" else "Prompt"
+        )
         assert model.evaluate("el=>[...el.options].map(o=>o.value)") == list(choices)
         control("example").click()
         assert idea.input_value()
         idea.fill(IDEA)
         for choice in (*choices[1:], choices[0]):
             model.select_option(choice)
-            if choice == "qwen21":
+            if choice == "illustration":
+                expect(control("model-hint")).to_contain_text("Runs locally")
+                expect(control("negative")).to_be_visible()
+                expect(model.locator("option:checked")).to_contain_text("Animagine XL 4.0 Opt")
+            elif choice == "qwen21":
                 expect(control("model-hint")).to_contain_text("Research or evaluation only")
                 expect(model.locator("option:checked")).to_contain_text("evaluation")
             elif choice == "wan14fast":
@@ -202,7 +210,7 @@ def check(context, f, narrow):
             assert negative.is_visible() == bool(draft["negative"])
             assert calls[-1] == ("quick", dict(mode=mode, model=choice, idea=IDEA))
             assert control("dialog").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
-    assert len(calls) == 18 and not previews and not jobs
+    assert len(calls) == sum(map(len, FRAME_MODELS.values())) and not previews and not jobs
     control("mode-image").click()
     expect(output).to_have_value(compose("image", "anima", IDEA)["prompt"])
     model.select_option("lightning")
@@ -339,6 +347,77 @@ def check(context, f, narrow):
     expect(idea).to_have_value("")
     expect(output).to_have_value("")
     expect(writer).to_have_value("local")
+    # Text-to-image uses only the owner API, with no network access or writer.
+    batch = dict(status="running", message="Drawing", total=2, completed=0, progress=0.25)
+    requests = []
+    pixel = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    def image_start(body):
+        requests.append(body)
+        studio.renderer.key = str(len(requests))
+        return {"id": studio.renderer.key}
+
+    def image_status(key, cancel=False):
+        assert key == str(len(requests))
+        if cancel:
+            batch.update(status="cancelled", message="Stopped")
+        return batch.copy()
+
+    studio.renderer.start = image_start
+    studio.renderer.status = image_status
+    studio.renderer.image = lambda key, index: pixel
+    expect(control("render")).to_be_disabled()
+    before_renders = len(calls)
+    idea.fill(IDEA)
+    model.select_option("lightning")
+    control("amount").select_option("2")
+    control("size").select_option("768x1152")
+    control("render").click()
+    expect(status).to_contain_text("Drawing")
+    assert requests == [
+        dict(model="lightning", prompt=IDEA, negative="", width=768, height=1152, count=2)
+    ]
+    expect(control("progress")).to_have_attribute("value", "0.25")
+    expect(control("render-stop")).to_be_enabled()
+    control("close").click()
+    expect(control("dialog")).to_be_hidden()
+    batch.update(status="done", message="Saved", completed=2, progress=1)
+    open_editor()
+    expect(status).to_contain_text("Saved")
+    expect(control("picture").locator("img")).to_have_count(1)
+    expect(control("save")).to_have_attribute("download", "Jarvis-image-1.png")
+    control("next").click()
+    expect(control("number")).to_contain_text("2 of 2")
+    expect(control("save")).to_have_attribute("download", "Jarvis-image-2.png")
+    assert control("save").get_attribute("href").startswith("data:image/png;base64,")
+    assert control("dialog").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    control("prev").click()
+    expect(control("save")).to_have_attribute("download", "Jarvis-image-1.png")
+    control("clear").click()
+    expect(control("gallery")).to_be_hidden()
+    # An explicit recovery survives losing all browser-side render state.
+    with page.expect_response("**/prompt-studio/render-current"):
+        control("recover").click()
+    expect(control("picture").locator("img")).to_have_count(1)
+    expect(idea).to_have_value("")
+    assert len(requests) == 1
+    control("clear").click()
+    idea.fill(IDEA)
+    output.fill("A red kite")
+    expect(control("source")).to_have_value("prompt")
+    batch.update(status="queued", message="Waiting for the chat model", completed=0, progress=None)
+    control("render").click()
+    expect(status).to_contain_text("Waiting for the chat model")
+    expect(control("render-stop")).to_be_enabled()
+    assert requests[-1]["prompt"] == "A red kite"
+    with page.expect_response("**/prompt-studio/render-cancel"):
+        control("render-stop").click()
+    expect(status).to_contain_text("Stopped")
+    assert all(name.startswith("render") for name, _ in calls[before_renders:])
+    assert IDEA not in page.evaluate("JSON.stringify([localStorage,sessionStorage])")
+    control("clear").click()
     control("mode-video").click()
     expect(output).to_have_value("")
     control("example").click()
@@ -356,6 +435,8 @@ def check(context, f, narrow):
     expect(control("dialog")).to_be_hidden()
     if narrow:
         page.locator("#menu").click()
+    if not page.locator("#go-tools").is_visible():
+        page.locator("#workspace-more").click()
     page.locator("#go-tools").click()
     control("tools").click()
     expect(control("dialog")).to_be_visible()

@@ -143,14 +143,39 @@ class WarmSlot:
             self.until = time.monotonic() + self._duration(self.turn)
             return True
 
+    def update_budget(self, previous, budget):
+        """Retune an idle turn without recycling compatible weights or its idle timer.
+
+        The reply ceiling travels in each completion request. The next prompt
+        still runs the normal sizing and memory checks before growing its KV
+        window. Release an incompatible allocation just as on a cold switch.
+        """
+        with self.lock:
+            turn = self.turn
+            if turn is None:
+                return
+            if (
+                self._live()
+                and turn.context == previous["context_tokens"] == budget["context_tokens"]
+                and turn.response_tokens == previous["response_tokens"]
+            ):
+                turn.response_tokens = budget["response_tokens"]
+            else:
+                self._release()
+
     def take_for_draft(self, model, budget, cancel):
         """Only reuse compatible base weights. Never attach a personal adapter."""
         with self.lock:
             if not self._live():
                 self._release()
                 return None
+            if self.turn.adapter is not None:
+                raise ValueError("A personal adapter is loaded. Unload it before retrying.")
             if not self._matches(model, budget, None):
-                raise ValueError("Another model or adapter is loaded. Unload it before retrying.")
+                # Only manual drafts reach here under the inference lease.
+                # Swap incompatible base weights without reusing their KV cache.
+                self._release()
+                return None
             if self.turn.window > MAX_WARM_WINDOW:
                 # Release the private chat and start a compact draft instead.
                 self._release()

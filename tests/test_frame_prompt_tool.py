@@ -37,6 +37,7 @@ class FramePromptTool(test_release.Fixture):
             spec["properties"]["model"]["enum"],
             [
                 "anima",
+                "illustration",
                 "lightning",
                 "klein",
                 "zimage",
@@ -55,8 +56,8 @@ class FramePromptTool(test_release.Fixture):
         before = list(self.workspace.rglob("*"))
         with patch.object(self.tools.sandbox, "run", side_effect=AssertionError):
             for mode, models in (
-                ("photo", ("anima", "klein", "lightning", "zimage", "qwen21")),
-                ("image", ("anima", "klein", "lightning", "zimage", "qwen21")),
+                ("photo", ("anima", "klein", "lightning", "illustration", "zimage", "qwen21")),
+                ("image", ("anima", "klein", "lightning", "illustration", "zimage", "qwen21")),
                 ("video", ("wan22", "wan21", "wan14", "wan14fast")),
                 ("remix", ("wan22", "wan21", "wan14", "wan14fast")),
             ):
@@ -69,7 +70,7 @@ class FramePromptTool(test_release.Fixture):
                         self.assertIn(IDEA, result["prompt"])
                         self.assertEqual(
                             bool(result["negative"]),
-                            model in {"anima", "zimage", "wan22", "wan21", "wan14"},
+                            model in {"anima", "illustration", "zimage", "wan22", "wan21", "wan14"},
                         )
                         self.assertTrue(
                             all(type(result[k]) is str for k in ("prompt", "negative", "guide"))

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JARVIS · Local intelligence</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/people.css"><link rel="stylesheet" href="/utilities.css"><link rel="stylesheet" href="/defense.css"><link rel="stylesheet" href="/security_entry.css"><link rel="stylesheet" href="/protection.css"><link rel="stylesheet" href="/protection_devices.css"><link rel="stylesheet" href="/security_drills.css"><link rel="stylesheet" href="/build_shelf.css"><link rel="stylesheet" href="/customize.css"><link rel="stylesheet" href="/write_review.css"><script src="/write_review.js" defer></script><script src="/app.js" defer></script><script src="/continuity.js" defer></script><script src="/projects.js" defer></script><script src="/ocr.js" defer></script><script src="/dashboard.js" defer></script><script src="/tokens.js" defer></script><link rel="stylesheet" href="/build_verify.css"><script src="/build_verify.js" defer></script><link rel="stylesheet" href="/ai_apps.css"><script src="/ai_apps.js" defer></script><script src="/build_shelf.js" defer></script><link rel="stylesheet" href="/task_notebook.css"><script src="/task_notebook.js" defer></script><script src="/operations.js" defer></script><link rel="stylesheet" href="/prompt_studio.css"><link rel="stylesheet" href="/remote_chat.css"><link rel="stylesheet" href="/model_chat.css"><link rel="stylesheet" href="/simple_nav.css"></head>
+<head><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JARVIS · Local intelligence</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/people.css"><link rel="stylesheet" href="/utilities.css"><link rel="stylesheet" href="/defense.css"><link rel="stylesheet" href="/security_entry.css"><link rel="stylesheet" href="/protection.css"><link rel="stylesheet" href="/protection_devices.css"><link rel="stylesheet" href="/security_drills.css"><link rel="stylesheet" href="/build_shelf.css"><link rel="stylesheet" href="/customize.css"><link rel="stylesheet" href="/write_review.css"><script src="/write_review.js" defer></script><script src="/auto-web.js" defer></script><script src="/app.js" defer></script><script src="/continuity.js" defer></script><script src="/projects.js" defer></script><script src="/ocr.js" defer></script><script src="/dashboard.js" defer></script><script src="/tokens.js" defer></script><link rel="stylesheet" href="/build_verify.css"><script src="/build_verify.js" defer></script><link rel="stylesheet" href="/ai_apps.css"><script src="/ai_apps.js" defer></script><script src="/build_shelf.js" defer></script><link rel="stylesheet" href="/task_notebook.css"><script src="/task_notebook.js" defer></script><script src="/operations.js" defer></script><link rel="stylesheet" href="/prompt_studio.css"><link rel="stylesheet" href="/remote_chat.css"><link rel="stylesheet" href="/model_chat.css"><link rel="stylesheet" href="/quick_tokens.css"><link rel="stylesheet" href="/simple_nav.css"><link rel="stylesheet" href="/hub.css"></head>
 <body>
 <a class="skip-link" href="#view-label">Skip to workspace</a>
 <div id="login" class="login" hidden><form id="login-form" class="login-card"><div class="mark">J</div><p class="eyebrow">YOUR LOCAL AI</p><h1>Welcome to JARVIS.</h1><p>Enter the access key from the terminal running JARVIS. It stays in this browser tab.</p><label for="access-key">Access key</label><input id="access-key" type="password" autocomplete="off" required><button class="primary" type="submit">Connect to JARVIS <span>↗</span></button><p id="login-error" role="alert"></p></form></div>
@@ -9,7 +9,7 @@
 <div class="workspace-shell">
 <header class="app-chrome"><button id="menu" class="quiet mobile" aria-label="Open workspace navigation" aria-controls="sidebar" aria-expanded="false">Menu</button><h1 id="view-label" tabindex="-1">Home</h1><div class="chrome-actions"><button id="active-turn" class="quiet" hidden>Return to active chat</button><button id="theme-toggle" class="quiet" aria-label="Switch to light theme">Light theme</button></div></header>
 <div class="content-area">
-<main class="main" id="chat-view"><header class="topbar"><div><h2 id="title">New conversation</h2><div class="subtitle"></div></div><div class="header-actions"><button id="open-model-chat" type="button" aria-haspopup="dialog" class="quiet">Chat with models</button><button id="rename" class="quiet" title="Rename conversation">Rename</button><button id="export" class="quiet" title="Export conversation and evidence">Export</button></div></header>
+<main class="main" id="chat-view"><header class="topbar"><div><h2 id="title">New conversation</h2><div class="subtitle"></div></div><div class="header-actions"><button id="open-model-chat" type="button" aria-haspopup="dialog" class="quiet">Model Chat</button><button id="rename" class="quiet" title="Rename conversation">Rename</button><button id="export" class="quiet" title="Export conversation and evidence">Export</button></div></header>
 <div id="messages" class="messages" aria-live="polite" aria-relevant="additions text">
   <div class="welcome">
     <div class="orbit" aria-hidden="true">J</div>
@@ -30,6 +30,14 @@
 </div>
 <div class="composer-wrap"><div id="notice" class="notice" role="status"></div><div id="approval" class="approval" hidden><div class="eyebrow">YOUR APPROVAL IS NEEDED</div><h3 id="approval-name"></h3><pre id="approval-arguments"></pre><div class="approval-actions"><span id="approval-expiry"></span><button id="deny" class="quiet">Deny</button><button id="allow" class="primary">Allow this action</button></div></div><form id="composer" class="composer">
   <label class="sr-only" for="prompt">Message JARVIS</label>
+  <div id="chat-web-active" hidden><span role="status"><strong id="chat-web-scope">Web search on</strong> · Each new typed message is public.</span><button id="chat-web-off" type="button" class="quiet">Turn off</button></div>
+  <div id="chat-web-preview" hidden>
+    <div><strong id="chat-web-action">Will search on Send</strong>
+      <bdi id="chat-web-public"></bdi>
+      <small id="chat-web-privacy"></small>
+    </div>
+    <button id="chat-auto-off" type="button" class="quiet">Turn off</button>
+  </div>
   <div id="inbox-draft" hidden><span id="inbox-draft-status" role="status"></span><button id="inbox-detach" type="button" class="quiet">Remove selection</button></div>
   <textarea id="prompt" rows="2" maxlength="8000" placeholder="Message JARVIS…" required></textarea>
   <div class="composer-bottom">
@@ -43,6 +51,8 @@
 <div class="composer-note">
   <button id="chat-inbox" type="button" class="quiet" aria-haspopup="dialog" title="Search your imported text without loading a model">Inbox</button>
   <button id="chat-builds" type="button" class="quiet" aria-haspopup="dialog" title="Find saved apps and source files in your workspace">My builds</button>
+  <button id="chat-auto-web" type="button" class="quiet" aria-pressed="true" hidden>Auto web on</button>
+  <button id="chat-web" type="button" class="quiet" aria-haspopup="dialog" hidden>Web search</button>
   <button id="chat-page" type="button" class="quiet" aria-haspopup="dialog" hidden>Web / LAN</button>
   <button id="chat-think" type="button" class="quiet" aria-pressed="false" title="Ask Qwen to reason on the next reply. Some logic and debugging questions trigger this automatically. Say “answer directly” to skip automatic reasoning." hidden>Think</button>
   <span id="model-power-status" role="status" hidden></span>
@@ -76,6 +86,28 @@
   </div>
   <div id="chat-inbox-results" aria-label="Inbox results" role="region"></div>
   <p class="muted">Pick up to 8 excerpts. Sending rechecks your picks or reruns the first page for a group. Tools stay off.</p>
+</dialog>
+<dialog id="chat-web-dialog" aria-labelledby="chat-web-title">
+  <form id="chat-web-form" novalidate>
+    <h2 id="chat-web-title">Search the web</h2>
+    <p id="chat-web-provider">DuckDuckGo is the only search engine. It sees your search terms and public IP. Leave out private details and keys.</p>
+    <label for="chat-web-query">Public search · up to 12,000 characters</label>
+    <input type="search" id="chat-web-query" maxlength="12000" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="chat-web-provider chat-web-research-note chat-web-feedback" placeholder="Search or public HTTPS link">
+    <div class="web-repeat">
+      <label><input type="checkbox" id="chat-web-research" checked autocomplete="off" aria-describedby="chat-web-research-note">Read pages &amp; cross-check</label>
+      <p id="chat-web-research-note">Sites see the requested URL and your IP. Links alone go directly to the sites. Uncheck for snippets only.</p>
+    </div>
+    <div class="web-repeat">
+      <label><input type="checkbox" id="chat-web-keep" autocomplete="off" aria-describedby="chat-web-consent">Keep web search on for this chat</label>
+      <p id="chat-web-consent">Each new typed message becomes a public search. Use Web search for separate terms. Resets on chat or mode changes and reload.</p>
+    </div>
+    <p class="muted">Your model gets your draft or query and excerpts. No history, Inbox, memory or tools. Chat saves the question, query, answer and sources.</p>
+    <p id="chat-web-feedback" role="alert"></p>
+    <div class="dialog-actions">
+      <button id="chat-web-cancel" type="button" class="quiet">Cancel</button>
+      <button id="chat-web-submit" type="submit" class="primary">Search and send</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="chat-page-dialog" aria-labelledby="chat-page-title">
   <form id="chat-page-form" novalidate>
@@ -324,6 +356,54 @@
   <p role="alert" id="compute-warning" hidden></p>
   <p id="compute-result" role="status" hidden></p>
   <p id="compute-log-warning" role="status" hidden>Compute could not save local history. The activity log may be incomplete.</p>
+  <section id="research-panel" class="compute-card" aria-labelledby="research-heading" hidden>
+    <div class="compute-row">
+      <h3 id="research-heading">Web research</h3>
+      <div class="compute-actions">
+        <select id="research-route" aria-label="Where to run public web research">
+          <option value="auto">Automatic</option>
+          <option value="all">Prefer research PC</option>
+          <option value="local">Laptop only</option>
+        </select>
+        <button type="button" class="quiet" id="research-check">Check connection</button>
+      </div>
+    </div>
+    <p class="muted" id="research-description"></p>
+    <p id="research-status" role="status"></p>
+  </section>
+  <details id="remote-python-panel" class="compute-card" hidden>
+    <summary>Check a Python project on another PC</summary>
+    <p>Choose workspace files to check syntax or run standard Python unit tests. The other PC uses an offline, temporary copy. Files stay here until you approve the preview.</p>
+    <div class="compute-actions">
+      <button id="remote-python-list">Choose files</button>
+      <button id="remote-python-health" class="quiet">Check connection</button>
+    </div>
+    <div id="remote-python-selection" hidden>
+      <p id="remote-python-root"></p>
+      <label>Find a file <input id="remote-python-filter" type="search" autocomplete="off" placeholder="Folder or file name"></label>
+      <fieldset id="remote-python-files"><legend>Python files</legend></fieldset>
+      <div class="compute-row">
+        <label>Check
+          <select id="remote-python-mode">
+            <option value="compile">Syntax only</option>
+            <option value="test">Run unit tests</option>
+          </select>
+        </label>
+        <button id="remote-python-preview" disabled>Preview selection</button>
+      </div>
+    </div>
+    <div id="remote-python-confirm" hidden>
+      <strong id="remote-python-total"></strong>
+      <ul id="remote-python-manifest"></ul>
+      <p>Check the file contents for sensitive information. Only send code you trust. Changing a file requires a new preview.</p>
+      <div class="compute-actions">
+        <button class="primary" id="remote-python-run">Send and run once</button>
+        <button class="quiet" id="remote-python-back">Cancel</button>
+      </div>
+    </div>
+    <p id="remote-python-status" role="status" hidden></p>
+    <pre id="remote-python-output" hidden></pre>
+  </details>
   <details id="utility-panel" class="compute-card">
     <summary>
       <span class="utility-icon" aria-hidden="true"></span>
@@ -476,8 +556,9 @@
 </div></div></div>
 <dialog id="model-chat" aria-labelledby="mc-title" aria-describedby="mc-privacy">
   <header class="mc-head">
-    <h2 id="mc-title">Chat with models</h2>
+    <h2 id="mc-title">Model Chat</h2>
     <div class="mc-actions">
+      <button id="mc-budget" class="quiet" type="button">Laptop tokens</button>
       <button id="mc-save" class="quiet" type="button" hidden>Save text</button>
       <button id="mc-new" class="quiet" type="button" hidden>New chat</button>
       <button id="mc-close" class="quiet" type="button">Close</button>
@@ -488,7 +569,7 @@
       <span>One model</span><small>Laptop only</small>
     </button>
     <button type="button" data-mode="three" aria-pressed="false">
-      <span>All three</span><small>Compare replies</small>
+      <span>Together</span><small>Compare or combine</small>
     </button>
     <button type="button" data-mode="shared" aria-pressed="false">
       <span>Shared model</span><small>3 PCs, 1 answer</small>
@@ -533,4 +614,4 @@
   </section>
 </dialog>
 <dialog id="rename-dialog"><form id="rename-form"><h2>Rename conversation</h2><label for="rename-title">Title</label><input id="rename-title" maxlength="120" required><div class="dialog-actions"><button type="button" id="rename-cancel" class="quiet">Cancel</button><button class="primary" type="submit">Save</button></div></form></dialog>
-<dialog id="record-dialog"><button id="record-close" class="quiet">Close</button><h2 id="record-title"></h2><p id="record-attribution"></p><pre id="record-origins"></pre><pre id="record-text"></pre><form id="proposal-form"><h3>Propose a memory from this record</h3><label for="proposal-key">Memory name</label><input id="proposal-key" maxlength="120" required><label for="proposal-value">Fact to remember</label><textarea id="proposal-value" maxlength="4000" required></textarea><label for="proposal-quote">Exact supporting quote from the record</label><textarea id="proposal-quote" maxlength="2000" required></textarea><button class="primary">Add to review queue</button><p id="proposal-result" role="status"></p></form></dialog><script src="/imports.js" defer></script><script src="/people.js" defer></script><script src="/organizer.js" defer></script><script src="/learning.js" defer></script><script src="/instagram-people.js" defer></script><script src="/computers.js" defer></script><script src="/phone.js" defer></script><script src="/compute_earnings.js" defer></script><script src="/compute_gpu.js" defer></script><script src="/compute_pool.js" defer></script><script src="/compute_spare.js" defer></script><script src="/compute.js" defer></script><script src="/utilities.js" defer></script><script src="/protection.js" defer></script><script src="/protection_devices.js" defer></script><script src="/security_drills.js" defer></script><script src="/defense.js" defer></script><script src="/shell.js" defer></script><script src="/customize.js" defer></script><script src="/prompt_studio.js" defer></script><script src="/remote_chat.js" defer></script><script src="/model_chat.js" defer></script></body></html>
+<dialog id="record-dialog"><button id="record-close" class="quiet">Close</button><h2 id="record-title"></h2><p id="record-attribution"></p><pre id="record-origins"></pre><pre id="record-text"></pre><form id="proposal-form"><h3>Propose a memory from this record</h3><label for="proposal-key">Memory name</label><input id="proposal-key" maxlength="120" required><label for="proposal-value">Fact to remember</label><textarea id="proposal-value" maxlength="4000" required></textarea><label for="proposal-quote">Exact supporting quote from the record</label><textarea id="proposal-quote" maxlength="2000" required></textarea><button class="primary">Add to review queue</button><p id="proposal-result" role="status"></p></form></dialog><script src="/imports.js" defer></script><script src="/people.js" defer></script><script src="/organizer.js" defer></script><script src="/learning.js" defer></script><script src="/instagram-people.js" defer></script><script src="/computers.js" defer></script><script src="/phone.js" defer></script><template id="compute-modules"><script src="/compute_earnings.js" defer></script><script src="/compute_gpu.js" defer></script><script src="/compute_pool.js" defer></script><script src="/compute_spare.js" defer></script></template><script src="/compute.js" defer></script><script src="/utilities.js" defer></script><script src="/protection.js" defer></script><script src="/protection_devices.js" defer></script><script src="/security_drills.js" defer></script><script src="/defense.js" defer></script><script src="/shell.js" defer></script><script src="/customize.js" defer></script><script src="/prompt_studio.js" defer></script><script src="/remote_chat.js" defer></script><script src="/model_chat.js" defer></script><script src="/hub.js" defer></script></body></html>

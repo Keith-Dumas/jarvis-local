@@ -1,11 +1,23 @@
 """Independent, on-demand Compute workspace for the authenticated local operator."""
 
+import os
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from . import compute_dedicated, compute_gpu, compute_metrics, compute_nodes, compute_roles
+from . import (
+    build_remote,
+    compute_dedicated,
+    compute_gpu,
+    compute_metrics,
+    compute_nodes,
+    compute_roles,
+    web_search,
+)
 from .compute_market import Market
 from .compute_pool import Pool
 from .compute_records import Records
@@ -60,6 +72,7 @@ class Monitor:
         self.cache = {}
         self.stop_generation = 0
         self.latched = False
+        self.build_checks = build_remote.Checks(self, app)
 
     def close(self):
         with self.lock:
@@ -285,7 +298,51 @@ class Monitor:
                 log_error=self.records.problem,
                 market=self.market.snapshot(),
                 rates=rates,
+                **({"research": _research(self)} if web_search.research_enabled() else {}),
+                **(
+                    {"build_check": {"blocked": self.build_checks.blocked()}}
+                    if build_remote.enabled() else {}
+                ),
             )
+
+
+def _research(monitor):
+    return {
+        "mode": web_search.research_mode(),
+        "blocked": monitor._stopped() or bool(monitor.team and monitor.team.remote_paused),
+    }
+
+
+def _research_control(monitor, action):
+    from . import research_node
+
+    if not web_search.research_enabled() or action not in ("auto", "all", "local", "check"):
+        raise ValueError("Choose a research setting.")
+    state = _research(monitor)
+    if action != "local" and state["blocked"]:
+        raise PermissionError("Resume access before using the research PC.")
+    if action == "check":
+        if state["mode"] == "local":
+            raise ValueError("Choose a remote research mode first.")
+        return {**state, "online": research_node.health()}
+    root = Path.home() / ".config/jarvis/research"
+    try:
+        parent = root.lstat()
+        if (
+            not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o077
+        ):
+            raise ValueError("Check research directory permissions.")
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+            tmp.write(action.encode("ascii"))
+        try:
+            os.replace(tmp.name, root / "mode")
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    except OSError:
+        raise ValueError("Could not change the research preference.") from None
+    return _research(monitor)
 
 
 def route(handler, method, path):
@@ -294,11 +351,25 @@ def route(handler, method, path):
         "/api/compute/market",
         "/api/compute/pool",
         "/api/compute/role",
+        "/api/compute/research",
+        "/api/compute/build-check",
     ):
         return False
     if "?" in handler.path:
         raise ValueError("Compute does not take URL parameters")
     monitor = handler.server.app.compute
+    if path == "/api/compute/build-check":
+        if method != "POST" or getattr(handler, "agent_client", False):
+            raise PermissionError("Only the local operator can check projects.")
+        handler._json(monitor.build_checks.handle(handler._body(maximum=16384)))
+        return True
+    if path == "/api/compute/research":
+        if method != "POST" or getattr(handler, "agent_client", False):
+            raise PermissionError("Only the local operator can manage public research.")
+        body = handler._body(maximum=64)
+        handler._keys(body, {"action"}, {"action"})
+        handler._json(_research_control(monitor, body["action"]))
+        return True
     if path == "/api/compute/role":
         if method != "POST" or getattr(handler, "agent_client", False):
             raise PermissionError("Only the local operator can switch this PC.")

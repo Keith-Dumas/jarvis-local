@@ -22,6 +22,7 @@
   function open(){
     if(!state.token||$('shell').hidden||$('remote-chat'))return;
     if(state.approval||state.busy){notice('Finish or stop the current turn before opening remote chat.');return;}
+    clearWebSearch();
     const panel=node('dialog');panel.id='remote-chat';panel.setAttribute('aria-labelledby','remote-chat-heading');
     const head=node('header',undefined,'rc-line');
     const title=node('h2','Chat on another PC');title.id='remote-chat-heading';

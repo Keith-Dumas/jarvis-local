@@ -13,6 +13,10 @@ CLARIFICATION = (
     "What would you like me to continue? Name the topic or question; "
     f"I couldn't resolve a topic from this chat's {USER_WINDOW} most recent user messages."
 )
+WEB_CLARIFICATION = (
+    "The previous reply used Web search. To continue online, choose Web search and enter "
+    "a new query. To continue locally, ask a question that includes the topic."
+)
 _FOLLOW_UP = re.compile(
     r"(?:please )?(?:continue|go on|keep going|tell me more|more|what next|"
     r"what's next|what should we do next)(?: please)?\s*[?!.]{0,3}"
@@ -37,7 +41,8 @@ def resolve(database, conversation_id, prompt):
         raise ValueError("Follow-up prompt must be a string")
     with database.connect() as connection:
         connection.execute("BEGIN")
-        return _resolve(connection, conversation_id, prompt)
+        retrieval, _ = _resolve(connection, conversation_id, prompt)
+        return retrieval
 
 
 def _resolve(connection, conversation_id, prompt):
@@ -48,10 +53,12 @@ def _resolve(connection, conversation_id, prompt):
         "origin_prompt": None,
     }
     if not is_follow_up(prompt):
-        return result
+        return result, None
     result.update(query="", mode="follow_up_unresolved")
     rows = connection.execute(
-        "SELECT m.content,m.turn_id,t.status FROM messages m "
+        "SELECT m.content,m.turn_id,t.status, "
+        "CASE WHEN json_valid(t.route) THEN json_extract(t.route,'$.response_mode') END AS mode "
+        "FROM messages m "
         "LEFT JOIN turns t ON t.id=m.turn_id "
         "WHERE m.conversation_id=? AND m.role='user' "
         "ORDER BY m.id DESC LIMIT ?",
@@ -60,6 +67,10 @@ def _resolve(connection, conversation_id, prompt):
     for row in rows:
         if not row["turn_id"] or row["status"] != "complete":
             break
+        # A web turn is isolated from local retrieval. Stop even if its user
+        # text was itself 'continue', so an older topic cannot take its place.
+        if row["mode"] == "web_search":
+            return result, WEB_CLARIFICATION
         anchor = row["content"]
         if is_follow_up(anchor):
             continue
@@ -71,8 +82,8 @@ def _resolve(connection, conversation_id, prompt):
             origin_turn_id=row["turn_id"],
             origin_prompt=anchor,
         )
-        break
-    return result
+        return result, None
+    return result, CLARIFICATION
 
 
 def prepare(database, conversation_id, prompt, cancel, requested):
@@ -93,8 +104,8 @@ def prepare(database, conversation_id, prompt, cancel, requested):
             "SELECT 1 FROM conversations WHERE id=?", (conversation_id,)
         ).fetchone():
             raise ValueError("Conversation not found")
-        retrieval = _resolve(connection, conversation_id, prompt)
-        if retrieval["mode"] != "follow_up_unresolved":
+        retrieval, clarification = _resolve(connection, conversation_id, prompt)
+        if clarification is None:
             return retrieval, None
         route = {
             "model": None,
@@ -119,4 +130,4 @@ def prepare(database, conversation_id, prompt, cancel, requested):
         connection.execute(
             "UPDATE conversations SET updated_at=? WHERE id=?", (now, conversation_id)
         )
-    return retrieval, (turn_id, route, [], CLARIFICATION)
+    return retrieval, (turn_id, route, [], clarification)

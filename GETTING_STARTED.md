@@ -1,4 +1,4 @@
-# Start using JARVIS Local 3.1
+# Start using JARVIS Local 3.2
 
 You can open your library and search imported text before choosing a model.
 Add a local chat model when you want answers based on those records. A second
@@ -34,7 +34,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `3.1.0`. The installer creates a private `.venv` and checks the
+Expect `3.2.0`. The installer creates a private `.venv` and checks the
 dependencies and launcher. It leaves existing environments alone. It does
 not download models, initialize your library, scan files or start the server.
 If Python cannot create the environment, install the matching `venv` package

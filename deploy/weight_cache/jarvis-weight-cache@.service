@@ -1,0 +1,14 @@
+[Unit]
+Description=Warm the active local model's reclaimable embedding pages
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -ISB %h/.local/share/jarvis-weight-cache/warm.py %i
+Nice=19
+IOSchedulingClass=idle
+IOWeight=5
+CPUWeight=5
+MemorySwapMax=0
+TimeoutStartSec=120
+NoNewPrivileges=true
+UMask=0077

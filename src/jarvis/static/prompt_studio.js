@@ -1,12 +1,13 @@
 'use strict';
 
-// A private drafting surface. The only handoff is an explicit postMessage
-// to one local review tab. Never put credentials or draft text in the URL.
+// Drafts and the active render ticket stay in this page. Only the optional
+// editor handoff uses postMessage. Never put prompts or tickets in a URL.
 (()=>{
   const studio='http://127.0.0.1:8177';
   const models={
     anima:['Anima Aesthetic 1.1','Illustration, expressive linework and colour.'],
     klein:['FLUX.2 Klein 4B','Natural photos and precise edits.'],
+    illustration:['Animagine XL 4.0 Opt · 18+ illustration','Anime and illustrated art, including adult themes. Runs locally. Try concise descriptive tags.'],
     lightning:['SDXL Lightning','Fast sketches and short descriptions.'],
     zimage:['Z-Image Base','Detailed textures, lighting and lettering. Supports negative prompts.'],
     qwen21:['Qwen Image 2.1 · evaluation','Research or evaluation only. Describe the layout, lettering and materials.'],
@@ -22,13 +23,13 @@
     wan14:'For a detailed remix try 20 steps, CFG 3.5. Studio starts at 8 steps.',
     wan14fast:'LightX2V v1.1 uses 4 fixed steps. Remix strength selects 1–4 active steps.'
   };
-  const acceptsNegative=new Set(['anima','zimage','wan22','wan21','wan14']);
+  const acceptsNegative=new Set(['anima','illustration','zimage','wan22','wan21','wan14']);
   const modes={
-    image:{title:'Create image',models:['anima','klein','lightning','zimage','qwen21'],
-      hint:'Describe the subject, setting and visual style.',
+    image:{title:'Create image',models:['anima','klein','lightning','illustration','zimage','qwen21'],
+      hint:'Generate directly from your idea or ask the writer to refine it first.',
       example:'A tiny observatory above a sea of clouds, warm windows, midnight blue ink and gold leaf.',
       icon:'M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M15 8a1 1 0 1 0 2 0 1 1 0 0 0-2 0'},
-    photo:{title:'Edit photo',models:['klein','anima','lightning','zimage','qwen21'],
+    photo:{title:'Edit photo',models:['klein','anima','lightning','illustration','zimage','qwen21'],
       hint:'Describe what to change and what to keep. Add your photo later in Frame Studio.',
       example:'Turn the cloudy afternoon into golden hour. Keep the existing skyline, framing and reflections.',
       icon:'M11 4H3v17h17v-8M8 16l1-4 10-10 3 3-10 10zM16 5l3 3'},
@@ -77,8 +78,8 @@
   const dialog=element('dialog','dialog');
   const header=node('header',undefined,'ps-row');
   const headings=node('div');
-  const title=element('h2','title','Prompt Studio');
-  headings.append(title,node('p','Turn an idea into an editable prompt for Frame Studio.'));
+  const title=element('h2','title','Create');
+  headings.append(title,node('p','Generate images here or prepare a project for Frame Studio.'));
   const close=button('close');
   close.setAttribute('aria-label','Close Prompt Studio');
   close.append(uiIcon('close',20));
@@ -110,19 +111,37 @@
   devices.prepend(uiIcon('refresh',14));
   const privacy=element('p','privacy');
   writer.setAttribute('aria-describedby',privacy.id);
-  const quick=button('quick','Instant draft','primary');
+  const quick=button('quick','Instant draft');
   quick.prepend(uiIcon('spark',16));
   const start=button('start','Ask Qwen 4');
   const cancel=button('cancel','Stop writing');
   const actions=node('div',undefined,'ps-actions');
   actions.append(quick,start,cancel);
+  const renderBox=element('div','image-options');
+  const options=node('div',undefined,'ps-image-options');
+  const size=element('select','size'),amount=element('select','amount');
+  for(const [name,key] of [['Square · 1024','1024x1024'],['Portrait · 768 × 1152','768x1152'],
+    ['Landscape · 1152 × 768','1152x768'],['Small · 768','768x768']])size.add(new Option(name,key));
+  for(let i=1;i<=8;i++)amount.add(new Option(String(i),String(i)));
+  for(const [field,text] of [[size,'Size'],[amount,'Images']]){
+    const group=node('label',text);group.append(field);options.append(group);
+  }
+  const source=element('select','source');
+  source.add(new Option('My idea','idea'));source.add(new Option('Edited prompt','prompt'));
+  const use=node('label','Generate from');use.append(source);
+  const render=button('render','Generate image','primary');
+  const stopRender=button('render-stop','Stop generating');
+  const renderNote=element('p','render-note');
+  const progress=element('progress','progress');
+  progress.max=1;progress.setAttribute('aria-label','Image generation');
+  renderBox.append(options,use,render,progress,stopRender,renderNote);
   const ideaLabel=label(idea,'Your idea',example);
   ideaLabel.firstChild.append(count);
-  left.append(label(model,'Frame Studio model'),model,modelHint,ideaLabel,idea,ideaHint,
+  left.append(label(model,'Model'),model,modelHint,ideaLabel,idea,ideaHint,renderBox,
     label(writer,'AI writer',devices),writer,privacy,actions);
 
   const output=area('prompt',7,2000);
-  output.placeholder='Your draft will appear here. You can also paste or write your own.';
+  output.placeholder='Paste your own prompt or edit a draft from the writer.';
   const avoid=area('negative',2,2000);
   avoid.placeholder='Details to avoid, if any';
   const copy=button('copy','Copy','ps-link');
@@ -132,24 +151,39 @@
   const negativeGroup=node('div',undefined,'ps-negative');
   negativeGroup.append(label(avoid,'Negative prompt',copyNegative),avoid);
   const guide=element('p','guide');
-  const send=button('send','Open in Frame Studio','primary');
+  const send=button('send','Open in Frame Studio');
   send.append(uiIcon('out',16));
   const review=node('p','Only the draft text and model settings go to the local preview. Review before rendering.');
-  right.append(label(output,'Prompt',copy),output,negativeGroup,guide,send,review);
+  const gallery=element('div','gallery');gallery.hidden=true;
+  const picture=element('div','picture');
+  const downloads=node('div',undefined,'ps-row');
+  const prev=button('prev','Previous','ps-link'),next=button('next','Next','ps-link');
+  const number=element('span','number');
+  const save=element('a','save','Save PNG');
+  downloads.append(prev,number,next,save);gallery.append(picture,downloads);
+  const promptLabel=label(output,'Prompt',copy);
+  right.append(gallery,promptLabel,output,negativeGroup,guide,send,review);
   panels.append(left,right);
   const footer=node('footer',undefined,'ps-row');
   const status=element('p','status');
   status.setAttribute('role','status');status.setAttribute('aria-live','polite');
   const clear=button('clear','Clear draft','ps-link');
   footer.append(status,clear);
-  dialog.append(header,tabs,panels,footer);
+  const edit=button('edit-here','Video, photo & comic editor');
+  edit.prepend(icon('studio',16));
+  const recover=button('recover','Last image job','ps-link');
+  const editorActions=node('div',undefined,'ps-work');
+  editorActions.append(edit,recover);
+  dialog.append(header,editorActions,tabs,panels,footer);
   document.body.append(dialog);
 
   let mode='image',task=null,transfer=null,session=null,lookup=null;
+  let imageJob=null,previewId=0,imageIndex=0;
   const drafts=new Map();
   const pcs=new Map();
   const current=()=>!!(session&&state.token&&dialog.open&&!$('shell').hidden);
-  const busy=()=>!!(task||transfer);
+  const rendering=()=>!!imageJob?.active;
+  const busy=()=>!!(task||transfer||rendering());
   const supportsNegative=()=>!negativeGroup.hidden;
   const valid=(value,limit)=>typeof value==='string'&&value.length<=limit&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(value);
   function say(text,problem=false){
@@ -158,7 +192,7 @@
   }
   function remember(){
     drafts.set(mode,{model:model.value,idea:idea.value,prompt:output.value,
-      negative:avoid.value,guide:guide.textContent});
+      negative:avoid.value,guide:guide.textContent,source:source.value});
   }
   function update(){
     const locked=busy(),ready=!!idea.value.trim()&&valid(idea.value,1200);
@@ -176,7 +210,27 @@
     copyNegative.disabled=!avoid.value.trim();
     send.disabled=locked||!output.value.trim()||!valid(output.value,2000)||
       (supportsNegative()&&!valid(avoid.value,2000));
-    clear.disabled=locked||!(idea.value||output.value||avoid.value);
+    const hasPrompt=!!output.value.trim();
+    renderBox.hidden=mode!=='image';
+    gallery.hidden=mode!=='image'||!imageJob?.completed;
+    size.disabled=amount.disabled=source.disabled=locked;
+    use.hidden=!hasPrompt||!ready;
+    if(!ready||!hasPrompt)source.value=hasPrompt?'prompt':'idea';
+    render.textContent=amount.value==='1'?'Generate image':'Generate '+amount.value+' images';
+    render.disabled=locked||state.readOnlyTools||(source.value==='idea'?!ready:!valid(output.value,2000)||!hasPrompt)||
+      (supportsNegative()&&!valid(avoid.value,2000));
+    render.hidden=rendering();
+    stopRender.hidden=progress.hidden=!rendering();
+    stopRender.disabled=!imageJob?.id||!!imageJob?.stopping;
+    renderNote.textContent=state.readOnlyTools?'Image creation is disabled in read-only mode.':
+      rendering()?'You can close this window. The render will continue.':
+      'Renders locally and saves to ~/FrameStudio/Outputs. The GPU switches automatically.';
+    clear.disabled=locked||!(idea.value||output.value||avoid.value||imageJob);
+    send.classList.toggle('primary',mode!=='image');
+    edit.disabled=!!(task||transfer||state.readOnlyTools);
+    edit.lastChild.textContent=mode==='image'?'Video, photo & comic editor':'Edit here · '+modes[mode].title;
+    recover.hidden=mode!=='image'||!!imageJob||state.readOnlyTools;
+    recover.disabled=locked;
   }
   function changeModel(){
     const editing=mode==='photo'||mode==='remix';
@@ -195,7 +249,9 @@
     model.replaceChildren(...info.models.map(id=>new Option(models[id][0],id)));
     model.value=saved?.model||info.models[0];
     idea.value=saved?.idea||'';output.value=saved?.prompt||'';avoid.value=saved?.negative||'';
+    source.value=saved?.source||'idea';
     idea.placeholder=info.example;ideaHint.textContent=info.hint;
+    promptLabel.firstChild.textContent=mode==='image'?'Edited prompt (optional)':'Prompt';
     changeModel();
     guide.textContent=saved?.guide||'';
     say('Closing this window clears all drafts.');
@@ -205,17 +261,20 @@
     say(output.value?'Review your draft for the new model or generate another.':'');
   };
   for(const field of [idea,output,avoid])field.oninput=()=>{
+    if(field===idea||field===output)source.value=field===idea?'idea':'prompt';
     say(field===idea&&output.value?'Your previous prompt is still editable. Draft again to replace it.':'');
     update();
   };
+  source.onchange=amount.onchange=update;
   example.onclick=()=>{
     if(!busy()&&!idea.value.trim()){
-      idea.value=modes[mode].example;update();idea.focus();
+      idea.value=modes[mode].example;source.value='idea';update();idea.focus();
     }
   };
   clear.onclick=()=>{
     if(busy())return;
     drafts.delete(mode);
+    if(mode==='image'){imageJob=null;hidePreview();}
     writer.value='local';selectWriter();
     idea.value=output.value=avoid.value=guide.textContent='';
     say('Draft cleared.');update();idea.focus();
@@ -306,6 +365,7 @@
       if(!valid(result.prompt,2000)||!result.prompt.trim()||!valid(result.negative??'',2000))
         throw Error('The draft could not be used. Try a shorter idea.');
       output.value=result.prompt;
+      source.value='prompt';
       avoid.value=supportsNegative()?result.negative||'':'';
       guide.textContent=typeof result.guide==='string'?result.guide:'';
       const took=Number.isFinite(result.seconds)?' in '+result.seconds+' s':'';
@@ -326,6 +386,206 @@
   }
   quick.onclick=()=>generate(true);
   start.onclick=()=>generate(false);
+
+  function hidePreview(){
+    previewId++;imageIndex=0;picture.replaceChildren();
+    save.removeAttribute('href');save.hidden=true;gallery.hidden=true;
+  }
+  function pageNumbers(){
+    const total=imageJob?.completed||0;
+    number.textContent='Image '+(imageIndex+1)+' of '+total;
+    prev.hidden=next.hidden=total<=1;
+    prev.disabled=imageIndex<=0;next.disabled=imageIndex+1>=total;
+  }
+  async function preview(index){
+    const job=imageJob;
+    if(!current()||!job||job.owner!==state.token||index<0||index>=job.completed)return;
+    const ticket=++previewId;
+    imageIndex=index;pageNumbers();
+    picture.textContent='Loading preview…';save.hidden=true;save.removeAttribute('href');
+    const valid=()=>ticket===previewId&&imageJob===job&&current()&&job.owner===state.token;
+    try{
+      const response=await fetch('/api/prompt-studio/render-image',{
+        method:'POST',headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json'},
+        body:JSON.stringify({id:job.id,index}),cache:'no-store',redirect:'error'
+      });
+      if(!response.ok||response.headers.get('content-type')!=='image/png')throw Error();
+      const blob=await response.blob();
+      if(!valid())return;
+      const url=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);
+        reader.onerror=reject;
+        reader.readAsDataURL(blob);
+      });
+      if(!valid())return;
+      const img=new Image();img.alt='Generated image '+(index+1);img.src=url;
+      await img.decode();
+      if(!valid())return;
+      picture.replaceChildren(img);
+      save.href=url;save.download='Jarvis-image-'+(index+1)+'.png';save.hidden=false;
+    }catch{
+      if(valid())picture.textContent='Preview unavailable. Check ~/FrameStudio/Outputs.';
+    }
+  }
+  prev.onclick=()=>preview(imageIndex-1);
+  next.onclick=()=>preview(imageIndex+1);
+  function showImageStatus(job){
+    if(!current()||imageJob!==job||job.owner!==state.token)return;
+    const row=job.row;
+    if(!row)return;
+    if(Number.isFinite(row.progress))progress.value=row.progress;
+    else progress.removeAttribute('value');
+    const pct=Number.isFinite(row.progress)?' · '+Math.round(100*row.progress)+'%':'';
+    say(row.message+' '+row.completed+'/'+row.total+pct,row.status==='error');
+    update();
+    if(job.completed){
+      if(!picture.childNodes.length){
+        void preview(0);
+        gallery.scrollIntoView({block:'nearest'});
+      }else pageNumbers();
+    }
+  }
+  async function followImage(job){
+    if(job.polling||!job.id||!job.active)return;
+    job.polling=true;
+    try{
+      while(current()&&imageJob===job&&job.owner===state.token){
+        const row=await api('prompt-studio/render-status',{id:job.id});
+        if(imageJob!==job)return;
+        job.row=row;job.completed=row.completed;
+        job.active=row.status==='running'||row.status==='queued';
+        showImageStatus(job);
+        if(!job.active){void refreshModelPower();return;}
+        await new Promise(resolve=>setTimeout(resolve,900));
+      }
+    }catch(error){
+      if(imageJob===job&&current()){
+        say('Could not check progress. Reopen Create to reconnect.',true);
+        update();
+      }
+    }finally{job.polling=false;}
+  }
+  render.onclick=async()=>{
+    if(!current()||mode!=='image'||busy()||render.disabled)return;
+    cancelSelectionLoad();
+    const [width,height]=size.value.split('x').map(Number);
+    const payload={model:model.value,prompt:(source.value==='idea'?idea:output).value.trim(),
+      negative:supportsNegative()?avoid.value.trim():'',width,height,count:Number(amount.value)};
+    const job=imageJob={owner:state.token,active:true,completed:0};
+    hidePreview();lookup=null;
+    progress.removeAttribute('value');say('Starting Frame Studio…');update();
+    try{
+      const ticket=await api('prompt-studio/render',payload);
+      if(imageJob!==job||state.token!==job.owner)return;
+      job.id=ticket.id;update();
+      void followImage(job);
+    }catch(error){
+      if(imageJob!==job)return;
+      imageJob=null;
+      if(current()){say(error.message||'Could not start the render.',true);update();}
+    }
+  };
+  stopRender.onclick=async()=>{
+    const job=imageJob;
+    if(!current()||!job?.id||!job.active||job.stopping||job.owner!==state.token)return;
+    job.stopping=true;update();say('Stopping…');
+    try{
+      await api('prompt-studio/render-cancel',{id:job.id});
+      if(job===imageJob)void followImage(job);
+    }catch{
+      if(job===imageJob&&current()){
+        job.stopping=false;update();say('Could not confirm cancellation. Check Frame Studio.',true);
+      }
+    }
+  };
+  recover.onclick=async()=>{
+    const owner=session;
+    recover.disabled=true;
+    try{
+      const {id}=await api('prompt-studio/render-current',{});
+      if(owner!==session||!current()||imageJob||busy())return;
+      if(!id){say('No recent image job in this JARVIS session. Check ~/FrameStudio/Outputs for saved files.');return;}
+      const row=await api('prompt-studio/render-status',{id});
+      if(owner!==session||!current()||imageJob||busy())return;
+      imageJob={owner:state.token,id,row,completed:row.completed,active:['queued','running'].includes(row.status)};
+      showImageStatus(imageJob);
+      void followImage(imageJob);
+    }catch(error){
+      if(current()&&owner===session)say(error.message||'Unable to reopen the last render.',true);
+    }finally{if(current()&&owner===session)update();}
+  };
+  const workspace=element('dialog','editor');
+  const toolbar=node('div',undefined,'ps-editor-bar');
+  const back=button('editor-back','Back to Create');
+  const note=node('span','Connecting to Frame Studio…');note.setAttribute('role','status');
+  const done=button('editor-done','Close');
+  workspace.setAttribute('aria-label','Frame Studio editor');
+  toolbar.append(back,note,done);workspace.append(toolbar);
+  document.body.append(workspace);
+  let pane;
+  function detachEditor(){
+    if(!pane)return;
+    const old=pane;pane=null;
+    clearTimeout(old.timer);
+    window.removeEventListener('message',old.receive);
+    old.frame.remove();
+    if(workspace.open)workspace.close();
+  }
+  back.onclick=()=>detachEditor();
+  done.onclick=()=>{detachEditor();dialog.close();};
+  workspace.onclose=()=>{if(!workspace.open)detachEditor();};
+  async function startEditor(desired){
+    if(!current()||pane||task||transfer||state.readOnlyTools)return;
+    if(location.origin!=='http://127.0.0.1:8765'){
+      say('Open the editor from the local JARVIS desktop application.',true);return;
+    }
+    cancelSelectionLoad();
+    const frame=node('iframe');
+    frame.title='Frame Studio · local editor';
+    frame.referrerPolicy='no-referrer';
+    const own=pane={frame,owner:session};
+    const connected=()=>current()&&workspace.open&&pane===own&&session===own.owner;
+    function fail(reason){
+      if(connected()){detachEditor();say(reason,true);}
+    }
+    note.textContent='Connecting to Frame Studio…';
+    workspace.showModal();
+    try{
+      let {grant}=await api('prompt-studio/editor',{});
+      if(!connected())return;
+      const next=desired||mode;
+      const sourceText=(output.value.trim()||idea.value.trim());
+      let draft=!desired&&sourceText?{mode,model:model.value,prompt:sourceText,
+        negative:supportsNegative()?avoid.value.trim():''}:null;
+      if(draft&&(!valid(draft.prompt,2000)||!valid(draft.negative,2000)))throw Error('Check the prompt length before opening the editor.');
+      own.receive=e=>{
+        if(!connected()||e.origin!==studio||e.source!==frame.contentWindow||e.ports.length)return;
+        const data=e.data;
+        if(data?.type==='studio:waiting'&&grant){
+          frame.contentWindow.postMessage({type:'jarvis:editor',grant,mode:next,draft},studio);
+          grant=null;draft=null;
+        }else if(data?.type==='studio:connected'&&!grant){
+          clearTimeout(own.timer);own.ready=true;note.textContent='Local editor';
+        }else if(data?.type==='studio:error'){
+          fail('The editor could not connect. Reopen it to retry.');
+        }else if(data?.type==='studio:job'&&own.ready){
+          const percent=Number.isFinite(data.progress)?' · '+Math.round(100*Math.max(0,Math.min(1,data.progress)))+'%':'';
+          const msg=data.active?'Rendering'+percent+' · You can close this window':data.phase==='done'?'Saved to Outputs':'Local editor';
+          if(note.textContent!==msg)note.textContent=msg;
+        }
+      };
+      own.timer=setTimeout(()=>fail('Editor connection expired. Reopen it to retry.'),15000);
+      window.addEventListener('message',own.receive);
+      frame.src=studio+'/jarvis-panel';
+      workspace.append(frame);
+    }catch(error){fail(error.message||'The editor is unavailable.');}
+  }
+  edit.onclick=()=>startEditor();
+  window.openFrameEditor=(key)=>{
+    if(!dialog.open)open.click();
+    if(current())void startEditor(key);
+  };
   function copyText(field){
     const owner=session;
     return navigator.clipboard.writeText(field.value).then(()=>{
@@ -424,7 +684,9 @@
   };
 
   function dispose(){
-    session=null;lookup=null;stop();detach();
+    detachEditor();session=null;lookup=null;stop();detach();
+    hidePreview();
+    if(imageJob?.owner!==state.token)imageJob=null;
     drafts.clear();pcs.clear();writer.replaceChildren();model.replaceChildren();
     idea.value=output.value=avoid.value=guide.textContent=privacy.textContent=status.textContent='';
     start.textContent='Ask Qwen 4';
@@ -437,8 +699,9 @@
       if($('sidebar').classList.contains('open')){
         setWorkspaceMenu(false);$('menu').focus();
       }
-      dispose();session={};resetWriter();selectMode('image');
+      cancelSelectionLoad();dispose();session={};resetWriter();selectMode('image');
       dialog.showModal();dialog.scrollTop=0;
+      if(imageJob){showImageStatus(imageJob);void followImage(imageJob);}
     };
   }
   dialog.onclose=()=>{if(!dialog.open)dispose();};

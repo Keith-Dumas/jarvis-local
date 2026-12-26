@@ -1,0 +1,8 @@
+#connecting { padding:24px; }
+#jarvis-timeline:not([hidden]) { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px 14px; padding:12px 16px; border:1px solid #ffffff28; border-radius:14px; background:#ffffff08; }
+#jarvis-timeline label,#jarvis-timeline output { font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; }
+#jarvis-timeline input { min-width:0; width:100%; accent-color:#ffa673; }
+#jarvis-timeline button { padding:6px 9px; color:#ffb490; background:#ffa67312; border-radius:9px; font-size:12px; }
+#jarvis-timeline p { grid-column:1/-1; margin:0; }
+#preferences a, #stop, #compareModels { display:none!important; }
+@media (max-width:560px) { #jarvis-timeline:not([hidden]) {padding:9px;gap:6px;} }

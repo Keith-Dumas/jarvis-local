@@ -77,7 +77,12 @@ def generation_stats(chunk):
 
 
 class MessageAccumulator:
-    def __init__(self):
+    def __init__(self, *, long_reply=False):
+        # Long local answers may exceed 4 bytes per token and include
+        # template/end frames. Never expand the metadata or tools allowance.
+        self._max_frames = 131072 if long_reply else 65536
+        self._max_bytes = (1024 if long_reply else 256) * 1024
+        self._metadata_bytes = 0
         self._content = StringIO()
         self._thinking = StringIO()
         self.calls = {}
@@ -102,15 +107,19 @@ class MessageAccumulator:
         # Charge actual UTF-8 text, not one JSON envelope for every token.
         # Metadata and tool fragments remain bounded, including empty frames.
         self.fragments += 1
-        if self.fragments > 65536:
+        if self.fragments > self._max_frames:
             raise StreamError("Too many model stream fragments")
         self.size += len(content.encode()) + len(thinking.encode())
         if message.keys() - {"content", "thinking", "role"}:
             extra = {k: v for k, v in message.items() if k not in {"content", "thinking", "role"}}
             if extra:
-                self.size += len(json.dumps(extra))
-        if self.size > 262144:
-            raise StreamError("Model response exceeds 256 KiB")
+                length = len(json.dumps(extra))
+                self.size += length
+                self._metadata_bytes += length
+        if self._metadata_bytes > 262144:
+            raise StreamError("Model metadata exceeds 256 KiB")
+        if self.size > self._max_bytes:
+            raise StreamError(f"Model response exceeds {self._max_bytes // 1024} KiB")
         self._content.write(content)
         self._thinking.write(thinking)
         calls = message.get("tool_calls") or []

@@ -76,6 +76,29 @@ class RetrievalLimitsTests(LibraryFixture):
         self.assertEqual(len(files), 2)
         self.assertTrue(all(hit["platform"] == "files" for hit in files))
 
+    @patch("jarvis.knowledge.RANK_WINDOW", 2)
+    def test_dense_text_pass_checks_origins_only_for_eligible_kinds(self):
+        target = self.record(1, kind="message")
+        hidden = self.record(2, kind="message")
+        for i in range(3, 15):
+            self.record(i, kind=("media", "attachment", "file")[i % 3])
+        checked = []
+
+        def visibility(connection):
+            def allowed(ident):
+                checked.append(ident)
+                return ident != hidden
+
+            connection.create_function("check_private_origin", 1, allowed)
+            return "check_private_origin(r.id)"
+
+        with patch("jarvis.knowledge.visible_origins_sql", side_effect=visibility):
+            [result] = lexical(self.db, "Cedar")
+            self.assertEqual(result["record_id"], target)
+            self.assertEqual(set(checked), {target, hidden})
+            # Explicit filtered searches for file records still work.
+            self.assertTrue(lexical(self.db, "Cedar", filters={"platform": "github"}))
+
     def test_busy_and_deadline_keep_generation_alive_and_tools_report_failure(self):
         for i in range(1, 25):
             self.record(i)

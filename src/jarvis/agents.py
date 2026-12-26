@@ -22,7 +22,7 @@ from . import (
     qwen4,
     subscription_lead,
 )
-from .agent_nodes import LEGACY_DRAFT_TOKENS, PROFILES, ContextLimit, Registry
+from .agent_nodes import LEGACY_DRAFT_TOKENS, PROFILES, ContextLimit, Registry, WorkerTimeout
 from .agent_nodes import ResponseLimit as WorkerResponseLimit
 from .agent_requests import Requests, parse_proposal, proposal_guide
 from .ollama import OllamaClient, new_qwen_turn
@@ -33,11 +33,23 @@ SCOPES = {
     ("GET", "/api/agents"),
     ("GET", "/api/agents/job"),
     ("GET", "/api/agents/inspection"),
+    ("GET", "/api/agents/availability"),
     ("POST", "/api/agents/run"),
     ("POST", "/api/agents/cancel"),
 }
 MODEL = qwen4.ABLITERATED_MODEL
 MAX_TASK_SECONDS = 4 * 60 * 60
+# The scoped guest relay polls once a second. A lost submit response or
+# disconnected relay must not leave an unclaimed answer or model running.
+EPHEMERAL_IDLE_S = 15
+# Temporary Model Chat only. Leave 3K inside the worker's 20K character
+# request for local instructions and any assigned role. The runners still
+# count actual tokens and reserve space for the response.
+GUEST_LOCAL = 48_000
+GUEST_PEER = 17_000
+GUEST_BODY_BYTES = 4 * (2 * GUEST_LOCAL + GUEST_PEER) + 4096
+GUEST_REPLY = 48_000
+GUEST_LIMIT_REVIEW = "A draft reached its limit. Verify each claim and fill gaps."
 LOCAL_CAPABILITIES = ("coding", "reasoning", "review", "synthesis")
 EXTERNAL_MODES = ("openai", "subscription")
 SHORT_TEAM_MODES = ("parallel", "review", "lead", *EXTERNAL_MODES)
@@ -161,6 +173,64 @@ def _reply_limit(seconds, rate):
     return max(64, int((seconds - min(5, seconds * 0.2)) * rate))
 
 
+def _guest_limit(exc):
+    if isinstance(exc, (qwen4.ResponseTimeout, WorkerTimeout)):
+        return "time"
+    if isinstance(
+        exc, (qwen4.ResponseLimit, qwen4.ContextLimit, WorkerResponseLimit, ContextLimit)
+    ):
+        return "context"
+    return None
+
+
+def _guest_partial(job, reason=None):
+    """Called under the team lock only for a still-claimed, text-only guest job."""
+    rows = job["results"]
+    reason = reason or next(
+        (row["limit_reason"] for row in reversed(rows) if row.get("limit_reason")),
+        job.get("_check_limit"),
+    )
+    if reason not in ("context", "time"):
+        return False
+    # An unrelated transport error, credential or workspace rejection cannot
+    # become a partial success just because another draft ran out of tokens.
+    if any(row.get("error") and not row.get("limit_reason") for row in rows):
+        return False
+    visible = [row for row in rows if row.get("answer") and not row.get("error")]
+    by_name = {row["agent"]: row for row in visible if not row.get("planning")}
+    # Lead's independent check is private. Only Parallel has a visible local
+    # draft. Prefer a partial review, then a complete draft, then a fragment.
+    order = ("worker1",) if job.get("mode") == "lead" else ("local", "worker1")
+    best = by_name.get("synthesis") or next(
+        (by_name[name] for name in order if name in by_name and not by_name[name].get("partial")),
+        None,
+    )
+    if not best:
+        best = next((by_name[name] for name in order if name in by_name), None)
+    job["limit_reason"] = reason
+    if not best:
+        if job.get("_timed_out"):
+            return False
+        job.update(
+            status="error",
+            stage="Stopped",
+            answer="",
+            error="The model reached its limit before returning usable text.",
+            results=[],
+        )
+        return True
+    job.update(
+        status="done",
+        stage="Partial answer",
+        error="",
+        partial=True,
+        partial_source=best["agent"],
+        answer=best["answer"],
+        results=visible,
+    )
+    return True
+
+
 def _worker_error(name, exc):
     # A peer can control parts of the exception. Only expose fixed descriptions.
     if isinstance(exc, (qwen4.ResponseLimit, WorkerResponseLimit)):
@@ -206,7 +276,7 @@ def _call_budget(turn, planning, limit, deadline):
 
 
 @contextmanager
-def coordinator(app, job_id, cancel, *, park=True):
+def coordinator(app, job_id, cancel, *, park=True, clear_after=False):
     """Hold the normal JARVIS model lease, clearing the prior chat before reuse."""
     agent = app.agent
     with open(str(agent.settings.database) + ".agent.lock", "a") as lock:
@@ -253,10 +323,12 @@ def coordinator(app, job_id, cancel, *, park=True):
             brief=False,
             fast=False,
             recover_empty=False,
+            guest_answer=False,
             guide="",
             progress=None,
         ):
             nonlocal recovered
+            guest_answer = guest_answer and clear_after and not planning
             started = time.monotonic()
             with _call_budget(turn, planning, limit, deadline):
                 verify = final and turn.response_tokens >= qwen4.MIN_REASONING_REPLY
@@ -271,6 +343,7 @@ def coordinator(app, job_id, cancel, *, park=True):
                         started,
                         reason=not planning and not direct,
                         allow_partial=draft and not planning and not final,
+                        guest_answer=guest_answer,
                         progress=progress,
                     )
                 except _EmptyCoordinatorResponse as empty:
@@ -293,7 +366,9 @@ def coordinator(app, job_id, cancel, *, park=True):
                     )
                     reminder = "\n\nReturn the final answer now in the requested format."
                     retry = [messages[0], dict(role="user", content=prompt + reminder)]
-                    row = consume(retry, started, reason=False, allow_partial=False)
+                    row = consume(
+                        retry, started, reason=False, allow_partial=False, guest_answer=guest_answer
+                    )
                     row["recovered_empty"] = True
                     if empty.used:
                         # Keep the successful decode rate paired with its own token count.
@@ -305,11 +380,11 @@ def coordinator(app, job_id, cancel, *, park=True):
                     )
                 return row
 
-        def consume(messages, started, *, reason, allow_partial, progress=None):
-            transcript = MessageAccumulator()
+        def consume(messages, started, *, reason, allow_partial, guest_answer, progress=None):
+            transcript = MessageAccumulator(long_reply=turn.response_tokens > qwen4.AUTO_FIT_ABOVE)
             characters = next_update = 0
             first_text_s = None
-            partial = False
+            limited = None
             try:
                 for chunk in turn.chat_stream(messages, greedy=True, reason=reason):
                     if first_text_s is None and chunk["message"].get("content"):
@@ -327,19 +402,24 @@ def coordinator(app, job_id, cancel, *, park=True):
                         break
                 else:
                     raise StreamError("Coordinator stream interrupted")
-            except qwen4.ResponseLimit as exc:
-                count = (exc.timings or {}).get("predicted_n")
+            except (qwen4.ResponseLimit, qwen4.ResponseTimeout) as exc:
+                timed_out = isinstance(exc, qwen4.ResponseTimeout)
+                timings = None if timed_out else exc.timings
+                count = (timings or {}).get("predicted_n")
                 if (
-                    not allow_partial
+                    not (guest_answer or (allow_partial and not timed_out))
                     or cancel.is_set()
-                    or type(count) is not int
-                    or not 0 < count == turn.last_reply_limit
+                    or (
+                        not timed_out
+                        and (type(count) is not int or not 0 < count == turn.last_reply_limit)
+                    )
                     or not transcript.content.strip()
+                    or transcript.calls
                     or re.search(r"</?(?:tool_call|think)\b", transcript.content, re.I)
                 ):
                     raise
-                partial = True
-                chunk = {"timings": exc.timings}
+                limited = _guest_limit(exc)
+                chunk = {"timings": timings}
             message = transcript.finish()
             if message.get("tool_calls"):
                 raise StreamError("Invalid coordinator response")
@@ -350,14 +430,19 @@ def coordinator(app, job_id, cancel, *, park=True):
                 first_text_s=first_text_s,
                 **(generation_stats(chunk) or {}),
             )
-            if partial:
+            if limited:
                 row["partial"] = True
+                if guest_answer:
+                    row["limit_reason"] = limited
             return row
 
         try:
             yield ask
             if park and not cancel.is_set():
-                app.warm.park(slot, turn)
+                # For transient turns only reuse weights after a confirmed KV
+                # reset. The finally block unloads an unverified runner.
+                if not clear_after or turn.clear_prompt():
+                    app.warm.park(None if clear_after else slot, turn)
         finally:
             if not getattr(turn, "parked", False):
                 turn.resources.close()
@@ -373,6 +458,8 @@ class Team:
         self._receipt = None
         self.lock = threading.RLock()
         self.jobs = {}
+        # Separate from both discoverable job slots, including during a run.
+        self._ephemeral = None
         # In-memory throughput, keyed by the current device registration. No task text.
         self._rates = {}
         self.waiting = set()
@@ -403,6 +490,7 @@ class Team:
                 self._receipt = None
                 if cancelling:
                     self.cancel.set()
+                self._forget_ephemeral()
                 for job in self.jobs.values():
                     self.requests.discard(job["id"])
             elif self.remote_paused:
@@ -421,6 +509,7 @@ class Team:
             if self.running:
                 self.running["_finished"].set()
             self.cancel.set()
+            self._forget_ephemeral()
             for job in self.jobs.values():
                 self.requests.discard(job["id"])
 
@@ -504,6 +593,8 @@ class Team:
         cloud_peers,
         cloud_session=None,
         cloud_model=None,
+        *,
+        prompt_limit=12000,
     ):
         cloud = mode in EXTERNAL_MODES
         if type(deadline_s) is not int or not 10 <= deadline_s <= MAX_TASK_SECONDS:
@@ -511,7 +602,7 @@ class Team:
         if (
             type(prompt) is not str
             or not prompt.strip()
-            or len(prompt) > 12000
+            or len(prompt) > prompt_limit
             or mode not in ("solo", "delegate", *SHORT_TEAM_MODES)
             or type(allow_tools) is not bool
             or type(agents) is not list
@@ -523,7 +614,7 @@ class Team:
             or (mode == "delegate" and len(agents) != 1)
         ):
             raise ValueError(
-                "Choose a valid task of up to 12,000 characters and one to four workers for collaboration"
+                f"Choose a valid task of up to {prompt_limit:,} characters and one to four workers for collaboration"
             )
         if allow_tools and (client or not agents):
             raise ValueError(
@@ -643,6 +734,8 @@ class Team:
         allow_tools=False,
         *,
         client=False,
+        ephemeral=False,
+        guest_prompts=None,
         deadline_s=900,
         cloud_session=None,
         cloud_model=None,
@@ -654,6 +747,53 @@ class Team:
         lead_style=None,
         checked_pcs=None,
     ):
+        if type(ephemeral) is not bool or (
+            ephemeral
+            and (
+                client is not True
+                or allow_tools is not False
+                or mode not in ("solo", "delegate", "parallel", "lead")
+                or type(agents) is not list
+                or "iphone" in agents
+                or (mode == "lead" and (lead_style != "thorough" or agents != ["worker1"]))
+            )
+        ):
+            raise ValueError("Temporary tasks require a scoped, text-only local or PC task.")
+        if guest_prompts is not None:
+            if (
+                not ephemeral
+                or mode not in ("lead", "parallel")
+                or agents != ["worker1"]
+                or type(guest_prompts) is not dict
+                or guest_prompts.keys() != {"local", "worker1"}
+            ):
+                raise ValueError("Separate evidence requires both temporary guest computers.")
+            # The explicit scoped relay supplies text, never model names or
+            # worker actions. Validate every copy before even checking a peer.
+            guest_prompts = guest_prompts.copy()
+        prompt_limit = 12000
+        if ephemeral:
+            # Only the laptop receives the all-sources task on split runs.
+            if mode == "solo" or guest_prompts is not None:
+                prompt_limit = GUEST_LOCAL
+            elif agents == ["worker1"]:
+                prompt_limit = GUEST_PEER
+            copies = [(prompt, prompt_limit)]
+            if guest_prompts:
+                copies.extend(
+                    [(guest_prompts["local"], GUEST_LOCAL), (guest_prompts["worker1"], GUEST_PEER)]
+                )
+            for text, maximum in copies:
+                if (
+                    type(text) is not str
+                    or not text.strip()
+                    or len(text) > maximum
+                    or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", text)
+                ):
+                    raise ValueError(f"Provide the guest task as 1–{maximum:,} characters of text.")
+                if any(key and key in text for key in (self.app.token, self.app.agent_token)):
+                    raise ValueError("Remove authentication tokens from this task")
+                self.openai.reject_key(text)
         # Side panels pass an explicit list of enrolled PCs, empty for solo.
         # Guard pending decisions when replacing a task outside the Agents UI.
         if checked_pcs is not None and (
@@ -704,6 +844,7 @@ class Team:
             cloud_peers,
             cloud_session,
             cloud_model,
+            prompt_limit=prompt_limit,
         )
         if checked_pcs is not None and peers_at_start != checked_pcs:
             raise ValueError("PC registration changed. Refresh the exercise list.")
@@ -721,7 +862,15 @@ class Team:
         with self.app.lock, self.lock:
             if access is not None:
                 self.remote_access(access)
-            if self.closed or self.running or self.app.loading or self.app.active:
+            if ephemeral and self._ephemeral and self._ephemeral["_lease"] <= time.monotonic():
+                self._forget_ephemeral()
+            if (
+                self.closed
+                or self.running
+                or self.app.loading
+                or self.app.active
+                or (ephemeral and self._ephemeral)
+            ):
                 raise ValueError("A task, chat or load is already running")
             if checked_pcs is not None:
                 previous = self.jobs.get(False)
@@ -745,7 +894,7 @@ class Team:
                 receipt.verify(ticket, provider, prompt, roles, peers_at_start, role_codes)
             if not client:
                 self._receipt = None
-            previous = self.jobs.get(client)
+            previous = None if ephemeral else self.jobs.get(client)
             job = dict(
                 id=secrets.token_hex(16),
                 stage="Queued",
@@ -807,21 +956,86 @@ class Team:
                 )
             cancel = threading.Event()
             try:
-                self.app.executor.submit(self._run, job, prompt, mode, agents, allow_tools, cancel)
+                if ephemeral:
+                    job.update(
+                        mode=mode,
+                        _ephemeral=True,
+                        _lease=time.monotonic() + EPHEMERAL_IDLE_S,
+                        _released=threading.Event(),
+                    )
+                    threading.Thread(
+                        target=self._watch_ephemeral,
+                        args=(job["id"], job["_released"]),
+                        daemon=True,
+                    ).start()
+                # Prompts belong to the active callable only, never the job snapshot.
+                self.app.executor.submit(
+                    self._run, job, prompt, mode, agents, allow_tools, cancel, guest_prompts
+                )
             except (OSError, RuntimeError):
                 cancel.set()
+                if ephemeral:
+                    job["_released"].set()
                 raise ValueError("Agent executor unavailable") from None
             self.cancel = cancel
-            self.running = self.jobs[client] = job
+            self.running = job
+            if ephemeral:
+                self._ephemeral = job
+            else:
+                self.jobs[client] = job
             if previous:
                 self.requests.discard(previous["id"])
             return {"id": job["id"]}
 
+    def _forget_ephemeral(self):
+        """Called under the team lock. Never cancel another task's lease."""
+        job = self._ephemeral
+        if job is None:
+            return
+        self._ephemeral = None
+        if self.running is job and job["status"] == "running":
+            self.cancel.set()
+        job.update(results=[], answer="", error="")
+        job["_released"].set()
+        job["_finished"].set()
+
+    def _watch_ephemeral(self, key, released):
+        # No job, prompt or reply is captured by this thread.
+        delay = EPHEMERAL_IDLE_S
+        while not released.wait(delay):
+            with self.lock:
+                if not self._ephemeral or self._ephemeral["id"] != key:
+                    return
+                delay = self._ephemeral["_lease"] - time.monotonic()
+                if delay <= 0:
+                    self._forget_ephemeral()
+                    return
+
+    def _delivery_failed(self, key, client):
+        with self.lock:
+            if client and self._ephemeral and self._ephemeral["id"] == key:
+                self._forget_ephemeral()
+
+    def _lookup(self, key, client):
+        if client and self._ephemeral and self._ephemeral["id"] == key:
+            now = time.monotonic()
+            if self._ephemeral["_lease"] <= now:
+                self._forget_ephemeral()
+            else:
+                self._ephemeral["_lease"] = now + EPHEMERAL_IDLE_S
+                return self._ephemeral
+        job = self.jobs.get(client)
+        if not job or job["id"] != key:
+            raise ValueError("Unknown or superseded agent task")
+        return job
+
     def get(self, key, client=False, *, known=None):
         with self.lock:
-            job = self.jobs.get(client)
-            if not job or job["id"] != key:
-                raise ValueError("Unknown or superseded agent task")
+            job = self._lookup(key, client)
+            if job.get("_ephemeral") and not job["_finished"].is_set():
+                # Never expose intermediate answers, even during synthesis or
+                # while the coordinator is clearing the private model slot.
+                return dict(id=key, stage=job["stage"], status="running", requests=[], results=[])
             public = {k: v for k, v in job.items() if not k.startswith("_")}
             # Finished rows are append-only for a single authenticated job ID.
             # Always include all replies on completion and on any count mismatch.
@@ -842,28 +1056,35 @@ class Team:
                             phase = "working" if name in job["_started"] else "queued"
                         view["participants"].append(dict(agent=name, phase=phase))
             view["requests"] = [] if client else self.requests.list(key)
+            if job.get("_ephemeral"):
+                # Atomic single read, including a terminal error or timeout.
+                self._forget_ephemeral()
             return view
 
     def wait(self, key, client=False, *, known=None):
         # One bounded waiter per authentication scope. Never hold a team lock
         # over the sleep or return a replacement job to an older request.
         with self.lock:
-            job = self.jobs.get(client)
-            if not job or job["id"] != key:
-                raise ValueError("Unknown or superseded agent task")
-            if job["status"] != "running" or client in self.waiting:
+            job = self._lookup(key, client)
+            temporary = job.get("_ephemeral")
+            waiter = key if temporary else client
+            ready = job["_finished"].is_set() if temporary else job["status"] != "running"
+            if ready or waiter in self.waiting:
                 return self.get(key, client, known=known)
-            self.waiting.add(client)
+            self.waiting.add(waiter)
         try:
             job["_finished"].wait(1.0)
             return self.get(key, client, known=known)
         finally:
             with self.lock:
-                self.waiting.discard(client)
+                self.waiting.discard(waiter)
 
     def interrupt(self, key, client=False):
         with self.lock:
-            if self.get(key, client)["status"] == "running":
+            job = self._lookup(key, client)
+            if job.get("_ephemeral"):
+                self._forget_ephemeral()
+            elif job["status"] == "running":
                 self.cancel.set()
                 self.requests.discard(key)
         return dict(ok=True)
@@ -898,7 +1119,7 @@ class Team:
                 return dict(ok=True)
         raise ValueError("Choose a registered PC")
 
-    def _run(self, job, prompt, mode, agents, allow_tools, cancel):
+    def _run(self, job, prompt, mode, agents, allow_tools, cancel, guest_prompts=None):
         # Thread creation can fail after queueing a callable. Wait for start()
         # to publish the accepted task before using a model or contacting a PC.
         with self.lock:
@@ -909,10 +1130,13 @@ class Team:
         offered = {}
         proposed = set()
         compact = job["deadline_s"] <= 120 and mode in SHORT_TEAM_MODES
+        guest = bool(job.get("_ephemeral")) and (not agents or agents == ["worker1"])
+        laptop_task = guest_prompts["local"] if guest_prompts else prompt
+        peer_task = guest_prompts["worker1"] if guest_prompts else prompt
         # Only augment user tasks in Agents. Appearance and other side panels
         # supply their own exact protocols, including JSON-only responses.
         local_guide = worker_guide = ""
-        if mode not in EXTERNAL_MODES and not job.get("_side_panel"):
+        if mode not in EXTERNAL_MODES and not job.get("_side_panel") and not guest_prompts:
             local_guide = agent_lead.task_guide(prompt, proposals=allow_tools)
             worker_guide = agent_lead.worker_guide(
                 prompt, proposals=allow_tools, lead=mode == "lead"
@@ -927,12 +1151,16 @@ class Team:
         # selects recipients, grants tools, or changes side-panel protocols.
         structured = (
             agent_lead.output_format(prompt)
-            if mode == "lead" and not allow_tools and not job.get("_side_panel")
+            if mode == "lead"
+            and not allow_tools
+            and not job.get("_side_panel")
+            and not guest_prompts
             else ""
         )
         inspect_python = (
             mode in ("lead", "parallel")
             and not allow_tools
+            and not guest_prompts
             and not job.get("_side_panel")
             and agent_lead.python_implementation(prompt)
             and not agent_lead.output_format(prompt)
@@ -942,6 +1170,10 @@ class Team:
             # Share wall time across serial stages. Concurrent drafts share the same span.
             now = time.monotonic()
             seconds = max(0, job["_end"] - now)
+            if guest:
+                # Give the generators a soft deadline before the hard cancel
+                # so the relay can consume the final verified text once.
+                seconds -= min(4, seconds * 0.1)
             if not final and mode in SHORT_TEAM_MODES:
                 if compact:
                     seconds *= 0.3 if mode == "review" and name == "local" else 0.6
@@ -979,6 +1211,13 @@ class Team:
         def update(**values):
             with self.lock:
                 job.update(values)
+
+        def publish_limit():
+            if not guest:
+                return False
+            with self.lock:
+                require_active()
+                return self._ephemeral is job and _guest_partial(job)
 
         def parses(text):
             if not inspect_python or not text or job["_end"] - time.monotonic() < 1:
@@ -1043,7 +1282,14 @@ class Team:
             t = time.monotonic()
             try:
                 row = dict(**call(), error="")
-                if row.get("partial") and (not peer or mode not in EXTERNAL_MODES or allow_tools):
+                if guest and row.get("partial") and peer:
+                    # Registry.ask verifies the token count and window before
+                    # admitting a response_limit draft, and tags timeouts.
+                    row.setdefault("limit_reason", "context")
+                if row.get("partial") and not (
+                    (guest and row.get("limit_reason") in ("time", "context"))
+                    or (peer and mode in EXTERNAL_MODES and not allow_tools)
+                ):
                     raise StreamError("Incomplete worker reply")
             except Cancelled:
                 raise
@@ -1052,6 +1298,8 @@ class Team:
                     error="Worker time budget reached before final review. The device may still be finishing.",
                     answer="",
                 )
+                if guest:
+                    row["limit_reason"] = "time"
             except _EmptyCoordinatorResponse as exc:
                 if peer:
                     row = dict(error=_worker_error(name, exc), answer="")
@@ -1063,25 +1311,50 @@ class Team:
                     require_active()
                     raise
             except Exception as exc:
-                if not peer and not (
-                    mode == "parallel" and name == "local" and isinstance(exc, qwen4.ResponseLimit)
+                limit_reason = _guest_limit(exc) if guest else None
+                if (
+                    not limit_reason
+                    and not peer
+                    and not (
+                        mode == "parallel"
+                        and name == "local"
+                        and isinstance(exc, qwen4.ResponseLimit)
+                    )
                 ):
                     # A socket timeout can arrive before the watchdog thread.
                     require_active()
                     raise
                 row = dict(error=_worker_error(name, exc), answer="")
+                if limit_reason:
+                    row["limit_reason"] = limit_reason
             else:
                 separate_proposal(name, row, peer)
-                if mode in EXTERNAL_MODES and row["answer"]:
+                if guest and row.get("error"):
+                    raise StreamError("Invalid guest answer.")
+                if (guest or mode in EXTERNAL_MODES) and row["answer"]:
                     try:
                         self.openai.reject_key(row["answer"])
-                        subscription_lead.checked_text(self.app, row["answer"])
+                        subscription_lead.checked_text(self.app, row["answer"], guest_reply=guest)
+                        if guest and re.search(
+                            r"<(?:\||/?(?:think|tool_call|tool_response|analysis)\b)",
+                            row["answer"],
+                            re.I,
+                        ):
+                            raise ValueError("Unexpected control tag.")
                     except ValueError:
+                        if guest:
+                            raise StreamError("Invalid guest answer.") from None
                         if not peer:
                             raise StreamError(
                                 "External answer blocked for possible credentials."
                             ) from None
                         row.update(answer="", error="Reply withheld for possible credentials.")
+                if guest and len(row["answer"]) > GUEST_REPLY:
+                    row["answer"] = row["answer"][:GUEST_REPLY].rstrip()
+                    row["partial"] = True
+                    row.setdefault("limit_reason", "context")
+                    if not row["answer"]:
+                        raise StreamError("Invalid guest answer.")
             row.update(agent=name, elapsed_s=round(time.monotonic() - t, 3))
             row.setdefault("tokens_per_second", None)
             with self.lock:
@@ -1090,7 +1363,8 @@ class Team:
                 speed = row.get("tokens_per_second")
                 count = row.get("generated_tokens")
                 if (
-                    not row["error"]
+                    not job.get("_ephemeral")
+                    and not row["error"]
                     and not row.get("planning")
                     and (
                         name == "local"
@@ -1178,7 +1452,7 @@ class Team:
         def remote(name, task):
             expected = job["_peers"][name]
             limit, end = budget(name)
-            stop = _PeerBudget(cancel, end) if mode in SHORT_TEAM_MODES else cancel
+            stop = _PeerBudget(cancel, end) if guest or mode in SHORT_TEAM_MODES else cancel
             names = self.requests.available(name) if allow_tools else None
             if names is not None:
                 with self.lock:
@@ -1194,9 +1468,10 @@ class Team:
                     options = {"expected_revision": expected} if expected is not None else {}
                     if (
                         mode == "lead"
+                        and not guest
                         and not allow_tools
                         and (
-                            agent_lead.capability_question(prompt)
+                            agent_lead.capability_question(peer_task)
                             or (
                                 job.get("lead_style") == "fast"
                                 and agent_lead.short_verdict(prompt, structured)
@@ -1209,6 +1484,8 @@ class Team:
                     if allow_tools:
                         # Preserve the independently approved workspace proposal policy.
                         limit = 1024
+                    elif guest:
+                        options.update(allow_partial=True, deadline=end)
                     elif mode in EXTERNAL_MODES:
                         options["allow_partial"] = True
                     reply = self.registry.ask(name, task, stop, limit=limit, **options)
@@ -1232,6 +1509,8 @@ class Team:
             require_active()
             limit, end = budget("local", final=final)
             options = dict(limit=limit, deadline=end, final=final, recover_empty=not allow_tools)
+            if guest:
+                options["guest_answer"] = True
             if local_guide:
                 options["guide"] = local_guide
             if final and job.get("lead_style") == "fast":
@@ -1247,9 +1526,13 @@ class Team:
             remaining = job["_end"] - time.monotonic()
             # For source attribution, give the laptop an independent read
             # before exposing it to a worker's interpretation of the text.
-            evidence = agent_lead.focus_order(prompt).startswith("S")
+            evidence = agent_lead.focus_order(laptop_task).startswith("S")
             minimum = 45 if style in ("thorough", "recheck") or evidence else 90
-            if style not in ("auto", "thorough", "recheck") or allow_tools or remaining < minimum:
+            if (
+                style not in ("auto", "thorough", "recheck")
+                or allow_tools
+                or (remaining < minimum and not guest_prompts)
+            ):
                 if style:
                     reason = "workspace" if allow_tools else "fast" if style == "fast" else "time"
                     update(laptop_check_reason=reason)
@@ -1260,22 +1543,28 @@ class Team:
             # Parallel answers. Still leave room for a full final answer.
             # For short exact answers a 192-token cap turns reasoning off.
             # Let the time/rate budget decide if a reasoning pass will fit.
-            cap = 768 if remaining >= 180 or (structured and remaining >= 90) else 192
-            coding = not structured and agent_lead.implementation_task(prompt)
+            cap = (
+                768
+                if guest_prompts or remaining >= 180 or (structured and remaining >= 90)
+                else 192
+            )
+            coding = not structured and agent_lead.implementation_task(laptop_task)
             if coding and remaining >= 90:
                 cap = 2048 if remaining >= 180 else 1024
-            limit = min(limit, cap * (2 if style in ("thorough", "recheck") else 1))
+            if not guest:
+                limit = min(limit, cap * (2 if style in ("thorough", "recheck") else 1))
             start_check = time.monotonic()
             update(laptop_check="running")
             reason = "unavailable"
             details = {}
             try:
                 candidate = ask(
-                    prompt,
+                    laptop_task,
                     limit=limit,
                     deadline=end,
                     draft=True,
                     reason_draft=limit >= qwen4.MIN_REASONING_REPLY,
+                    **({"guest_answer": True} if guest else {}),
                     **({"guide": local_guide} if coding and local_guide else {}),
                 )
                 require_active()
@@ -1285,9 +1574,13 @@ class Team:
                         details["laptop_check_" + key] = candidate[key]
                 if candidate.get("partial"):
                     reason = "limit"
-                    return ""
+                    if not guest or candidate.get("limit_reason") not in ("context", "time"):
+                        return ""
+                    # A limited private draft may still help the reviewer.
+                    # Only the review or a peer's answer can leave this job.
+                    update(_check_limit=candidate["limit_reason"])
                 # Synthesis already marks longer local excerpts with omitted text.
-                if not text or len(text) > (20000 if coding else 6000):
+                if not text or (not guest and len(text) > (20000 if coding else 6000)):
                     reason = "size" if text else "empty"
                     return ""
                 reason = "proposal"
@@ -1303,8 +1596,12 @@ class Team:
                 return text
             except Cancelled:
                 raise
-            except qwen4.ResponseLimit:
+            except (qwen4.ResponseLimit, qwen4.ResponseTimeout, qwen4.ContextLimit) as exc:
                 require_active()
+                if guest:
+                    update(_check_limit=_guest_limit(exc))
+                elif not isinstance(exc, qwen4.ResponseLimit):
+                    return ""
                 reason = "limit"
                 return ""
             except StreamError:
@@ -1321,6 +1618,8 @@ class Team:
                 )
 
         def finish(answer, stage, error=""):
+            if publish_limit():
+                return
             syntax = parses(answer)
             with self.lock:
                 require_active()
@@ -1456,28 +1755,42 @@ class Team:
                 )
                 return
             update(_phase="planning" if mode == "lead" else "local")
-            with coordinator(self.app, job["id"], cancel) as ask:
+            options = {"clear_after": True} if job.get("_ephemeral") else {}
+            with coordinator(self.app, job["id"], cancel, **options) as ask:
                 if mode == "lead":
                     choices = job["_roles"]
                     update(stage="Laptop assigning roles")
 
                     def plan():
                         style = job.get("lead_style")
-                        if style == "fast" or (
-                            style == "auto" and (len(choices) == 1 or structured)
+                        if (
+                            guest_prompts
+                            or (guest and compact)
+                            or style == "fast"
+                            or (style == "auto" and (len(choices) == 1 or structured))
                         ):
+                            # Leave short guest windows for the answer itself.
+                            # Split searches already identify the evidence role.
+                            # No untrusted page is needed in a separate planner.
+                            task = "Extract evidence from sources" if guest_prompts else prompt
                             return record_plan(
-                                dict(answer=agent_lead.local_plan(prompt, choices)), "local_rules"
+                                dict(answer=agent_lead.local_plan(task, choices)), "local_rules"
                             )
                         try:
                             result = ask(
-                                agent_lead.planner_prompt(prompt, choices),
+                                agent_lead.planner_prompt(laptop_task, choices),
                                 planning=True,
                                 deadline=job["_end"],
                             )
-                        except qwen4.ResponseLimit:
+                        except (
+                            qwen4.ResponseLimit,
+                            qwen4.ContextLimit,
+                            qwen4.ResponseTimeout,
+                        ) as exc:
                             # Discard cut-off role codes and use the same capability
                             # fallback as a malformed plan. Never add a worker.
+                            if not guest and not isinstance(exc, qwen4.ResponseLimit):
+                                raise
                             require_active()
                             result = dict(answer="")
                         return record_plan(result, "laptop")
@@ -1490,7 +1803,9 @@ class Team:
                         max_workers=len(agents), thread_name_prefix="agent"
                     ) as pool:
                         futures = [
-                            pool.submit(worker, name, agent_lead.worker_prompt(prompt, roles[name]))
+                            pool.submit(
+                                worker, name, agent_lead.worker_prompt(peer_task, roles[name])
+                            )
                             for name in agents
                         ]
                         try:
@@ -1502,11 +1817,16 @@ class Team:
                     require_active()
                     useful = [r for r in rows if r["answer"]]
                     own, useful, syntax_note = screen_drafts(own, useful)
+                    if guest and (not useful or (guest_prompts and not own)) and publish_limit():
+                        return
+                    if guest_prompts and (not own or not useful):
+                        raise StreamError("Both guest drafts are required.")
                     compare_own = bool(own and (useful or syntax_note))
                     checks = None
                     review = ""
                     if not job.get("_side_panel"):
-                        expected = agent_lead.output_format(prompt)
+                        # Quoted web snippets cannot impose a task-level format.
+                        expected = "" if guest_prompts else agent_lead.output_format(prompt)
                         received = len(useful)
                         if expected:
                             useful = [
@@ -1532,6 +1852,10 @@ class Team:
                             checks.update(agent_lead.comparison(structured, own, useful))
                         update(lead_checks=checks)
                         review = agent_lead.review_guide(prompt, roles, offered, checks)
+                        if guest and (
+                            job.get("_check_limit") or any(r.get("partial") for r in useful)
+                        ):
+                            review = (review + " " + GUEST_LIMIT_REVIEW).strip()
                         if syntax_note:
                             review = (review + " " + syntax_note).strip()
                         # Keep the private draft's exact system and user prefix
@@ -1617,12 +1941,12 @@ class Team:
                 )
                 with ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent") as pool:
                     pending = (
-                        [pool.submit(worker, a, prompt) for a in agents]
+                        [pool.submit(worker, a, peer_task) for a in agents]
                         if mode == "parallel"
                         else []
                     )
                     try:
-                        local = attempt("local", lambda: local_answer(prompt))
+                        local = attempt("local", lambda: local_answer(laptop_task))
                     except Exception:
                         cancel.set()
                         raise
@@ -1645,6 +1969,10 @@ class Team:
                     raise Cancelled("Task cancelled")
                 useful = [r for r in rows if r["answer"]]
                 draft, useful, syntax_note = screen_drafts(local["answer"], useful)
+                if guest and (not draft or not useful) and publish_limit():
+                    return
+                if guest_prompts and (not draft or not useful):
+                    raise StreamError("Both guest drafts are required.")
                 if not useful and (draft or not syntax_note):
                     if local["error"]:
                         raise StreamError(local["error"])
@@ -1658,13 +1986,16 @@ class Team:
                     )
                 else:
                     update(stage="Comparing solutions on the laptop", _phase="synthesis")
-                    combined = _synthesis_prompt(prompt, draft, useful, review=syntax_note)
+                    review = syntax_note
+                    if guest and (local.get("partial") or any(r.get("partial") for r in useful)):
+                        review = (review + " " + GUEST_LIMIT_REVIEW).strip()
+                    combined = _synthesis_prompt(prompt, draft, useful, review=review)
                     try:
                         final = attempt("synthesis", lambda: local_answer(combined, final=True))
                     except Cancelled:
                         raise
                     except (StreamError, ValueError):
-                        if not draft:
+                        if not draft or guest:
                             raise
                         finish(draft, "Laptop answer · synthesis incomplete")
                     else:
@@ -1694,7 +2025,9 @@ class Team:
         finally:
             with self.lock:
                 timer.cancel()
-                if job.get("_timed_out"):
+                if job.get("_timed_out") and not (
+                    guest and self._ephemeral is job and _guest_partial(job, "time")
+                ):
                     job.update(
                         status="cancelled",
                         stage="Time limit reached",
@@ -1707,7 +2040,10 @@ class Team:
                 job["elapsed_s"] = round(time.monotonic() - start, 3)
                 self.running = None
                 job["_finished"].set()
-                if job["status"] != "done":
+                if job.get("_ephemeral"):
+                    if self._ephemeral is not job:
+                        job.update(results=[], answer="", error="")
+                elif job["status"] != "done":
                     self.requests.discard(job["id"])
 
 
@@ -1721,6 +2057,9 @@ def route(handler, method, path):
         raise PermissionError("Browser approval required")
     if method == "GET" and path == "/api/agents" and not query:
         handler._json(team.status(client))
+    elif path == "/api/agents/availability" and not query and method == "GET":
+        # An authenticated pause check should not probe devices or disclose jobs.
+        handler._json({"remote_paused": team.remote_paused})
     elif path == "/api/agents/inspection" and not query and method == "GET":
         from .agent_inspection import snapshot
 
@@ -1749,12 +2088,28 @@ def route(handler, method, path):
                 "Provide the task ID, optional wait=1 and optional known=1–7 with wait"
             )
         fetch = team.wait if "wait" in params else team.get
-        handler._json(fetch(params["id"][0], client, known=int(known[0]) if known else None))
+        key = params["id"][0]
+        snapshot = fetch(key, client, known=int(known[0]) if known else None)
+        try:
+            handler._json(snapshot)
+        except OSError:
+            team._delivery_failed(key, client)
+            raise
     elif method == "POST" and not query:
         if path == "/api/agents/subscription":
             handler._json(team.subscription(handler._body(maximum=208000)))
             return True
-        body = handler._body(maximum=1024 if path == "/api/agents/openai" else 96000)
+        # The scoped relay sends UTF-8 (up to four bytes per character).
+        # Other clients retain their original byte and field limits.
+        scoped_run = client and path == "/api/agents/run"
+        maximum = 1024 if path == "/api/agents/openai" else 96000
+        body = handler._body(maximum=GUEST_BODY_BYTES if scoped_run else maximum)
+        if (
+            scoped_run
+            and body.get("ephemeral") is not True
+            and int(handler.headers.get("Content-Length", 0)) > maximum
+        ):
+            raise ValueError("Request body exceeds limit")
         if path == "/api/agents/openai":
             handler._json(team.openai_settings(body))
         elif path == "/api/agents/build":
@@ -1767,6 +2122,16 @@ def route(handler, method, path):
             handler._json(handler.server.app.start_build(**body), 202)
         elif path == "/api/agents/run":
             fields = {"prompt", "mode", "agents", "allow_tools", "deadline_s"}
+            if client and "ephemeral" in body:
+                if body["ephemeral"] is not True:
+                    raise ValueError("Only explicit temporary jobs are supported.")
+                if body.get("mode") == "lead" and "deadline_s" not in body:
+                    raise ValueError("Choose a deadline for this temporary team.")
+                fields.add("ephemeral")
+                if "guest_prompts" in body:
+                    if type(body["guest_prompts"]) is not dict:
+                        raise ValueError("Provide the selected computers' guest prompts.")
+                    fields.add("guest_prompts")
             if body.get("mode") == "lead":
                 fields.add("lead_style")
                 if "lead_style" in body and body["lead_style"] is None:
@@ -1780,7 +2145,13 @@ def route(handler, method, path):
                 fields,
                 {"prompt", "mode", "agents"},
             )
-            handler._json(team.start(**body, client=client), 202)
+            submitted = team.start(**body, client=client)
+            try:
+                handler._json(submitted, 202)
+            except OSError:
+                if body.get("ephemeral"):
+                    team._delivery_failed(submitted["id"], client)
+                raise
         elif path == "/api/agents/cancel":
             handler._keys(body, {"id"}, {"id"})
             handler._json(team.interrupt(body["id"], client))

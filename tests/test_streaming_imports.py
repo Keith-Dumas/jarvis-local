@@ -180,6 +180,58 @@ class StreamingImportTests(unittest.TestCase):
         source = BoundedRead(raw, chunk_size=3)
         self.assertEqual(len(list(iter_json_records(source, "values.json"))), len(values))
 
+    def test_escaped_quotes_use_block_guard_without_changing_input(self):
+        values = ['a"b', "\\", "\\\\", '\\"', "é", "ends with a slash\\"]
+        raw = json.dumps(values, ensure_ascii=False).encode()
+        reader = _GuardedReader(BoundedRead(raw))
+        with patch.object(reader, "_scan", side_effect=AssertionError("unexpected slow path")):
+            self.assertEqual(reader.read(), raw)
+            self.assertEqual(reader.read(), b"")
+        self.assertEqual(len(list(iter_json_records(io.BytesIO(raw), "values.json"))), len(values))
+
+    def test_escaped_quote_guard_matches_scanner_at_every_boundary(self):
+        class Reference(_GuardedReader):
+            def _simple_block(self, data):
+                return False
+
+        def observe(reader_type, raw, split):
+            reader = reader_type(BoundedRead(raw))
+            steps = []
+            for size in (split, len(raw)):
+                try:
+                    block = reader.read(size)
+                except ValueError as exc:
+                    steps.append(str(exc))
+                    break
+                steps.append(
+                    (
+                        block,
+                        reader.in_string,
+                        # The scanner retains the previous count until the next opening quote.
+                        reader.string_bytes if reader.in_string else 0,
+                        reader.trailing_slashes,
+                        reader.literal_tail,
+                    )
+                )
+            return steps
+
+        # Include odd and even runs of backslashes, UTF-8 and malformed escapes.
+        values = ["é" + "\\" * n + '"' + "\\" * n for n in range(6)]
+        encoded = json.dumps(values, ensure_ascii=False).encode()
+        for raw, limit in (
+            (encoded, 256),
+            (encoded, 18),
+            (b'["a\\"b",' + b"9" * 128 + b"]", 256),
+            (b'["a\\"b",' + b"9" * 129 + b"]", 256),
+            (b'["a\\"b",\\"malformed"]', 256),
+        ):
+            with patch("jarvis.importers.streaming.MAX_TOKEN_BYTES", limit):
+                for split in range(1, len(raw)):
+                    with self.subTest(split=split, length=len(raw), limit=limit):
+                        self.assertEqual(
+                            observe(_GuardedReader, raw, split), observe(Reference, raw, split)
+                        )
+
     def test_string_and_numeric_limits_across_read_boundaries(self):
         encoded = json.dumps('start\\"middle🌟end', ensure_ascii=False).encode()
         for length in (1, 3, 7, 16, 128, 65536):

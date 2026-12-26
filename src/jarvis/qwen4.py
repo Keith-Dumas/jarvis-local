@@ -22,6 +22,8 @@ REASONING_BUDGET = 320
 MIN_REASONING_REPLY = 2 * REASONING_BUDGET
 MIN_RAM_GIB = 20
 MAX_CONTEXT = 1048576
+QWEN_REPLY_MAX = 65536
+AUTO_FIT_ABOVE = 32768
 STANDARD_CONTEXT = 32768
 LONG_WINDOWS = ((131072, 30), (262144, 32), (524288, 34), (MAX_CONTEXT, 38))
 LONG_MIN_FREE_MIB = 5000
@@ -307,6 +309,17 @@ def _verify_adapter(address, path):
 _RESPONSE_LIMIT = "Qwen 4 reached its response limit. Try a shorter request."
 
 
+class ResponseTimeout(StreamError):
+    """The model's own deadline elapsed. User cancellation is still Cancelled."""
+
+    def __init__(self):
+        super().__init__("Qwen 4 timed out while generating an answer")
+
+
+class ContextLimit(StreamError):
+    """The measured input and output cannot fit this runner's context."""
+
+
 class ResponseLimit(StreamError):
     """Confirmed text-only token limit. The streamed text remains an incomplete draft."""
 
@@ -491,6 +504,11 @@ class ModelTurn:
     def __exit__(self, *exc):
         self.resources.close()
 
+    @property
+    def _auto_fit_chat(self):
+        # Agents explicitly opt into a separate, text-only fitting policy.
+        return not self.fit_reply and self.response_tokens > AUTO_FIT_ABOVE
+
     def _validate(self):
         if self.adapter and self.adapter.model != self.model:
             raise StreamError("The adapter belongs to another Qwen 4 checkpoint")
@@ -503,6 +521,8 @@ class ModelTurn:
             raise StreamError(
                 "Choose a positive reply limit below the context size in Settings → Tokens."
             )
+        if self.response_tokens > QWEN_REPLY_MAX:
+            raise StreamError(f"Qwen 4 supports up to {QWEN_REPLY_MAX:,} reply tokens.")
 
     @contextmanager
     def _runner(self, startup_deadline, *, fit=False):
@@ -516,7 +536,8 @@ class ModelTurn:
         # Record headroom before loading weights. A warm runner's own VRAM
         # allocation would make a second hardware check misleading.
         self._launch_capacity = context_capacity(memory, gpu)
-        if fit:
+        # Manual preloads also reach this point before there is a chat payload.
+        if fit or self._auto_fit_chat:
             self.window = window = min(window, self._launch_capacity)
         self.cpu = cpu = gpu["state"] != "observed"
         minimum_ram = CPU_MIN_RAM_GIB if cpu else MIN_RAM_GIB
@@ -732,7 +753,7 @@ class ModelTurn:
                 "Qwen 4 stopped to protect free RAM. Shorten the chat or close other apps."
             )
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            raise StreamError("Qwen 4 timed out while generating an answer")
+            raise ResponseTimeout()
 
     def _grow(self, size, deadline, *, fit=False):
         self._check_runner_allowed()
@@ -768,7 +789,7 @@ class ModelTurn:
                 raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
         if count >= ceiling:
             detail = " with available GPU memory and RAM" if ceiling < self.context else ""
-            raise StreamError(
+            raise ContextLimit(
                 f"The prompt leaves no room for a reply in {ceiling:,} tokens{detail}. "
                 "Shorten the input."
             )
@@ -776,11 +797,11 @@ class ModelTurn:
         return json.dumps(request, ensure_ascii=False).encode(), count
 
     def _prepare_window(self, request, size, deadline, *, payload=None):
-        """Return the wire payload, fitting only opted-in, text-only agent drafts."""
+        """Fit long chat replies or opted-in text-only drafts without pruning input."""
         reply = self.response_tokens
         messages = len(request["messages"])
         needed = request_window(self.context, reply, size, messages)
-        fit = self.fit_reply and "tools" not in request
+        fit = self._auto_fit_chat or (self.fit_reply and "tools" not in request)
         if self.context <= STANDARD_CONTEXT and not fit:
             self._grow(needed, deadline)
             return payload
@@ -793,7 +814,10 @@ class ModelTurn:
         # Plain text, Unicode, and tools often encode to much less than one
         # token per UTF-8 byte. Count with the resident tokenizer before growth.
         if needed > 65536:
-            initial = min(needed, 65536 if size <= 131072 else 131072)
+            # A 65,536-token answer plus any input cannot fit the 65K
+            # tokenizer probe. Start at 131K and clamp to measured capacity.
+            probe = 65536 if size <= 131072 and reply < 65536 else 131072
+            initial = min(needed, probe)
         # Even a 16K resident window may fit a large JSON envelope. Measure
         # before deciding to replace it at any size, including a tool return.
         self._grow(self.window or initial, deadline, fit=fit)
@@ -813,7 +837,7 @@ class ModelTurn:
                 reply = request["max_tokens"]
             required = count + reply
             if required > ceiling:
-                raise StreamError(
+                raise ContextLimit(
                     f"Qwen 4 needs {required:,} tokens including the reply. "
                     "Shorten the input or lower the maximum response in Settings → Tokens."
                 )
@@ -886,7 +910,7 @@ class ModelTurn:
         self._validate()
         payload = json.dumps(request, ensure_ascii=False).encode()
         timeout = self.timeout
-        if self.adaptive_timeout:
+        if self.adaptive_timeout or (self._auto_fit_chat and timeout == 300):
             # Scale only the built-in budget. Keep explicit client deadlines.
             estimate = min(self.context, len(payload) + self.response_tokens)
             timeout = max(timeout, min(43200, estimate / 25 + self.response_tokens / 6))
@@ -933,8 +957,10 @@ class ModelTurn:
                 raise StreamError(
                     "Qwen 4 stopped to protect free RAM. Shorten the chat or close other apps."
                 ) from exc
-            if time.monotonic() >= deadline:
-                raise StreamError("Qwen 4 timed out while generating an answer") from exc
+            if time.monotonic() >= deadline and (
+                not isinstance(exc, StreamError) or self._runner_expired
+            ):
+                raise ResponseTimeout() from exc
             if isinstance(exc, StreamError):
                 raise
             raise StreamError("Lost the local Qwen 4 connection") from exc

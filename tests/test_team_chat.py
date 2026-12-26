@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from test_qwen_warm import WarmWebFixture
 
-from jarvis import agent_inventory, prompt_studio, team_chat
+from jarvis import agent_inventory, prompt_studio, qwen4, team_chat
 
 
 class TeamChatTests(WarmWebFixture):
@@ -76,6 +76,78 @@ class TeamChatTests(WarmWebFixture):
 
         self.enterContext(patch("jarvis.agents.coordinator", coordinator))
 
+    @contextmanager
+    def preloading(self):
+        started, proceed = threading.Event(), threading.Event()
+        original = qwen4._wait_ready
+        launched = []
+
+        def delayed(process, address, cancel, deadline):
+            launched.append(str(address))
+            started.set()
+            self.assertTrue(proceed.wait(5))
+            return original(process, address, cancel, deadline)
+
+        with patch.object(qwen4, "_wait_ready", side_effect=delayed):
+            self.api("model-load", self.model, 202)
+            try:
+                self.assertTrue(started.wait(2))
+                yield launched
+            finally:
+                proceed.set()
+
+    def test_queued_parallel_waits_for_preload_and_reuses_laptop_with_selected_pc(self):
+        with self.preloading() as launched:
+            request = dict(devices=self.pair[:1], message="Which tree?", parallel=True)
+            ticket = self.call("start", request, 202)
+            rows = self.call("status", ticket)["results"]
+            self.assertEqual([row["id"] for row in rows], ["local", "east", "synthesis"])
+            self.assertTrue(all(row["status"] == "waiting" for row in rows))
+            self.assertIn("Waiting for laptop", rows[0]["message"])
+            self.assertTrue(self.chat.busy())
+            self.assertTrue(agent_inventory.chat_reserved(self.app.team, "east"))
+            self.assertFalse(agent_inventory.chat_reserved(self.app.team, "west"))
+            self.call("start", request, 400)
+            self.api("chat", dict(prompt="concurrent"), 400)
+            self.api("model-unload", self.model, 400)
+            self.probe.assert_called_once_with(["east"])
+            self.worker.assert_not_called()
+        rows = self.wait(ticket)
+        self.assertEqual(rows[-1]["answer"], "Cedar")
+        self.worker.assert_called_once()
+        self.assertEqual(self.worker.call_args.args[0], "east")
+        self.assertEqual(
+            self.worker.call_args.kwargs["expected_revision"], self.pair[0]["revision"]
+        )
+        self.assertEqual(
+            (self.root / "request-launches.txt").read_text().splitlines(), launched * 2
+        )
+
+    def test_queued_stop_forget_and_pause_release_only_this_chat(self):
+        with self.preloading():
+            for action in ("cancel", "forget", "pause"):
+                ticket = self.start("Never send this")
+                if action == "pause":
+                    self.app.team.pause_remote(True)
+                    self.app.team.pause_remote(False)
+                else:
+                    self.call(action, ticket)
+                if action == "forget":
+                    self.call("status", ticket, 400)
+                else:
+                    self.assertEqual(self.call("status", ticket)["status"], "cancelled")
+                self.assertFalse(self.chat.busy())
+                self.assertFalse(self.chat.selected)
+                self.assertFalse(self.app.load_cancel.is_set())
+            replacement = self.start("Only this draft", solo=True)
+            self.assertTrue(self.chat.busy())
+        self.wait(replacement)
+        self.worker.assert_not_called()
+        body = (self.root / "incoming.json").read_text()
+        self.assertNotIn("Never send this", body)
+        self.assertIn("Only this draft", body)
+        self.assertEqual(len((self.root / "request-launches.txt").read_text().splitlines()), 1)
+
     def test_browser_only_and_explicit_selection(self):
         self.call("devices", {}, 403, {"Authorization": "Bearer " + self.app.agent_token})
         self.call("devices", None, 403)
@@ -95,7 +167,7 @@ class TeamChatTests(WarmWebFixture):
             dict(messages=[]),
             dict(previous="invalid"),
             dict(devices=1),
-            dict(devices=[self.pair[0]]),
+            dict(devices=[*self.pair, dict(self.pair[0], id="third")]),
             dict(devices=[self.pair[0]] * 2),
             dict(devices=[self.pair[0], "west"]),
             *(
@@ -505,7 +577,20 @@ class TeamChatTests(WarmWebFixture):
             {"east": 8192, "west": 1536},
         )
 
-    def test_parallel_requires_two_real_peers_and_same_mode_on_followup(self):
+    def test_one_worker_and_laptop_can_compare_and_combine_without_a_third_pc(self):
+        self.mock_laptop(lambda *args, **kwargs: dict(answer="Local answer"))
+        for parallel in (False, True):
+            base = dict(devices=self.pair[:1], message="Explain a compiler.", parallel=parallel)
+            ticket = self.call("start", base, 202)
+            rows = self.wait(ticket)
+            self.assertEqual(len(rows), 3 if parallel else 2)
+            self.assertNotIn("west", json.dumps(rows))
+            self.assertEqual(self.worker.call_args.args[0], "east")
+            self.call("start", dict(base, devices=self.pair[1:], previous=ticket["id"]), 400)
+            self.wait(self.call("start", dict(base, previous=ticket["id"]), 202))
+            self.assertTrue(all(call.args[0] == "east" for call in self.worker.call_args_list))
+
+    def test_parallel_requires_at_least_one_real_peer_and_same_mode_on_followup(self):
         base = dict(devices=self.pair, message="hello", parallel=True)
         for change in (
             dict(parallel=1),

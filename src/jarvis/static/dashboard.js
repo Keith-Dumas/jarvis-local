@@ -1,6 +1,7 @@
 'use strict';
 // The fixed vector vocabulary is shared by navigation, Home and the chat starter.
 const uiPaths={
+  share:'M9 11l7-4m-7 6 7 4M9 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   emergency:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M12 7v5 M12 16v.1',
   security:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8.5 12l2.5 2.5 5-5',
   compute:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
@@ -11,6 +12,8 @@ const uiPaths={
   home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   chat:'M21 11.5a9 9 0 0 1-12.8 8.2L3 21l1.3-5.3A9 9 0 1 1 21 11.5ZM8 10h8M8 14h5',
   library:'M3 4h4v16H3zM10 4v16m4-15 4-1 4 15-4 1z',
+  code:'M8 6 2 12l6 6M16 6l6 6-6 6M14 3l-4 18',
+  cube:'M12 2 2.5 7.4v10L12 22l9.5-4.6v-10ZM2.5 7.4 12 13l9.5-5.6M12 13v9',
   projects:'M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18',
   memory:'M12 6a3 3 0 0 0-6-.4A4 4 0 0 0 4 12a4 4 0 0 0 2 6.6A3 3 0 0 0 12 18V6a3 3 0 0 1 6-.4A4 4 0 0 1 20 12a4 4 0 0 1-2 6.6A3 3 0 0 1 12 18M6 6q0 3 2 3m10-3q0 3-2 3m-4 3q-4 0-4 3m4-2q4 0 4 3',
   learning:'M2 9 12 4l10 5-10 5ZM6 11v6q6 5 12 0v-6m4-2v7',
@@ -116,15 +119,15 @@ function launchModelChat(){
 const homeModels=hbutton('',launchModelChat);
 homeModels.id='home-model-chat';
 homeModels.className='home-choice';
-homeModels.setAttribute('aria-label','Chat with models');
+homeModels.setAttribute('aria-label','Model Chat');
 homeModels.setAttribute('aria-haspopup','dialog');
 const modelSummary=node('small');
 modelSummary.id='home-model-summary';
 homeModels.setAttribute('aria-describedby',modelSummary.id);
-const modelTarget=node('span','Open window','model-target');
+const modelTarget=node('span','Start chatting','model-target');
 modelTarget.append(uiIcon('out',15));
-homeModels.append(node('strong','Chat with models'),modelSummary,modelTarget,homeNetwork());
-const homeClose=homeChoice('home-open-chat','Open chat','Use saved chats, files and tools.','chat',()=>{
+homeModels.append(node('strong','Model Chat'),modelSummary,modelTarget,homeNetwork());
+const homeClose=homeChoice('home-open-chat','Personal chat','Use saved chats, files and tools.','chat',()=>{
   if(selectWorkspace('chat',{focus:false}))$('prompt').focus();
 });
 function openHomeSearch(){
@@ -149,7 +152,7 @@ function updateGreeting(firstRun){
   homeSearch.hidden=firstRun;
   modelSummary.textContent=firstRun&&!state.hasChatModel?
     'Set up a local model to chat here. You can also connect other PCs.':
-    'Ask one model, compare three replies or run one model across your PCs.';
+    'Ask one model or compare answers. Chats here are temporary.';
 }
 updateGreeting(false);
 // Navigation stays available while dashboard counts are loading or offline.
@@ -171,8 +174,8 @@ for(const [icon,label,detail,go] of [
   button.append(uiIcon(icon,18),node('span',label));
   homeLaunch.append(button);
 }
-const homeMore=node('section',undefined,'home-more');
-homeMore.append(node('h3','Quick actions'),homeLaunch);
+const homeMore=node('details',undefined,'home-more');
+homeMore.append(node('summary','More actions and settings'),homeLaunch);
 homeContent.append(homeMore);
 homeDialog.append(homeHero,overviewHead,homeContent);
 document.body.append(homeDialog);
@@ -232,9 +235,8 @@ function homeDiagnostics(data){
   details.append(layout);
   return details;
 }
-function homeSetup(){
+function homeSetup(hasModel){
   const guides=node('div',undefined,'home-setup');
-  const hasModel=$('model').options.length>1;
   for(const [icon,title,text,label,go] of [
     ['library','Find an answer','Try the sample note, choose Upload to inbox, then search for “Fernlight” once it’s indexed.',
       'Search library',openHomeSearch],
@@ -253,10 +255,13 @@ function homeSetup(){
   }
   return guides;
 }
-function replaceHomePanels(before,after){
-  // Keep quick actions attached. Moving them during a refresh loses keyboard
-  // focus if the user has already tabbed to a shortcut while counts loaded.
-  for(const child of Array.from(homeContent.children))if(child!==homeMore)child.remove();
+function replaceHomePanels(before,after,guide=null){
+  // Keep active shortcuts and the setup guide attached. Moving their nodes
+  // during a refresh loses keyboard focus and interrupts pending clicks.
+  for(const child of Array.from(homeContent.children)){
+    if(child!==homeMore&&child!==guide)child.remove();
+  }
+  if(guide&&!guide.isConnected)homeMore.before(guide);
   homeContent.prepend(...before);
   homeContent.append(...after);
 }
@@ -273,7 +278,15 @@ function renderHome(data){
     !inbox.scanned&&!Object.values(imports).some(Boolean)&&!Object.values(data.ocr).some(Boolean);
   updateGreeting(firstRun);
   if(firstRun){
-    replaceHomePanels([alerts,homeSetup()],[homeDiagnostics(data)]);
+    const guide=homeContent.querySelector('.home-start')||homeDetails('How to get started');
+    guide.classList.add('home-start');
+    const hasModel=$('model').options.length>1;
+    if(guide.dataset.hasModel!==String(hasModel)){
+      guide.dataset.hasModel=String(hasModel);
+      guide.querySelector('.home-setup')?.remove();
+      guide.append(homeSetup(hasModel));
+    }
+    replaceHomePanels([alerts],[homeDiagnostics(data)],guide);
     return;
   }
   const metrics=node('div',undefined,'home-metrics');
@@ -327,7 +340,7 @@ function renderHome(data){
   const projectRow=project=>homeRow('projects',project.name,
     project.open_items?project.open_items+' open':'Continue',()=>openProjectBrief(project.id),'Continue '+project.name);
   if(active.length)review.append(...active.slice(0,visibleProjects).map(projectRow));
-  else review.append(homeRow('projects','Start a project','',()=>selectWorkspace('projects')));
+  else review.append(homeRow('projects','Create a project space','',()=>selectWorkspace('projects')));
   panels.append(recent,review);
   const after=[];
   if(active.length>visibleProjects){
@@ -369,7 +382,11 @@ async function openProjectBrief(id){
  if(data.open_items>data.items.length)briefDialog.append(node('p','Showing '+data.items.length+' of '+data.open_items+' current open items. Manage the project to see all.','muted'));
  for(const note of data.notes){const card=section('Saved continuity note');card.append(node('pre',note.body));briefDialog.append(card);}
  const evidence=section('Recent linked evidence');for(const record of data.evidence)evidence.append(hbutton(record.title,()=>openRecord(record.id)));if(!data.evidence.length)evidence.append(node('p','No linked evidence yet.','muted'));briefDialog.append(evidence);
- const actions=node('div',undefined,'dialog-actions');const start=hbutton('Start a scoped chat',()=>{if(state.busy)throw new Error('Finish or stop the current chat first.');newConversation(data.project);$('prompt').value='Show my project decisions and next steps';briefDialog.close();homeDialog.close();$('prompt').focus();});start.disabled=data.project.status!=='active';actions.append(start,hbutton('Manage this project',async()=>{briefDialog.close();homeDialog.close();await window.jarvisProjects.open();await openProject(id);}));briefDialog.append(actions);if(!briefDialog.open)briefDialog.showModal();
+ const actions=node('div',undefined,'dialog-actions');const warning=node('p','','conflict');warning.setAttribute('role','alert');briefDialog.append(warning);
+ const start=hbutton('Start a scoped chat',()=>{
+   try{startProjectChat(data.project);}catch(error){warning.textContent=error.message;return;}
+   briefDialog.close();homeDialog.close();$('prompt').focus();
+ });start.disabled=data.project.status!=='active';actions.append(start,hbutton('Manage this project',async()=>{briefDialog.close();homeDialog.close();await window.jarvisProjects.open();await openProject(id);}));briefDialog.append(actions);if(!briefDialog.open)briefDialog.showModal();
 }
 const evidenceDialog=node('dialog');evidenceDialog.id='answer-evidence-dialog';document.body.append(evidenceDialog);
 // One inline model controller owns its form and unsaved policy choice.

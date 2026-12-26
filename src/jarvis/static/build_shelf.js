@@ -380,7 +380,25 @@ function openBuildShelf(paths=[]){
     show.hidden=!data.reveal;
     actions.append(label,preview,copy,show);
     const how=node('p',undefined,'muted');
-    if(item.language==='AI app'){
+    if(/^Mod-[a-z][a-z0-9_]{1,63}-[a-f0-9]{8}\/PrivateMod\.java$/.test(item.entry)){
+      name.textContent=item.entry.split('/')[0].slice(4,-9).replaceAll('_',' ');
+      const edit=button('Edit mod',()=>{
+        dialog.close();
+        window.openModWorkshop(item.entry.split('/')[0]);
+      },'projects');
+      edit.className='primary shelf-edit-mod';label.replaceWith(edit);
+      how.textContent='Edit recipes and rebuild a copy. Show in folder opens the JAR and source.';
+    }else if(/^Dusk-Grove-[0-9a-f]{8}\/Grove\.obj$/.test(item.entry)){
+      const edit=button('Export 3D model',()=>{
+        dialog.close();
+        window.openSceneExport(item.entry.split('/')[0]);
+      },'projects');
+      edit.className='primary';label.replaceWith(edit);
+      how.textContent='Export from Grove.blend or the OBJ mesh. Each export saves a fresh file.';
+    }else if(['GLB model','STL model'].includes(item.language)){
+      label.remove();preview.remove();
+      how.textContent=item.language==='GLB model'?'Open this model in a game engine or 3D viewer.':'Check the size and mesh in your slicer before printing.';
+    }else if(item.language==='AI app'){
       const launch=button('Open app',()=>openAIApp({id:item.id,onSaved:load}),'projects');
       launch.className='primary';
       launch.setAttribute('aria-haspopup','dialog');
@@ -390,6 +408,8 @@ function openBuildShelf(paths=[]){
       how.append('If you trust this project, choose Import in Godot 4 and select ',
         node('code','project.godot'),'. Open the project and press ',node('kbd','F5'),' to play.');
     }else if(item.language==='HTML')how.textContent='Open the HTML file in a browser.';
+    else if(item.language==='3D mesh')how.textContent='Open Blender and choose File → Import → Wavefront (.obj). For the starter scene, open Grove.blend in this folder.';
+    else if(item.entry.endsWith('/HelloMod.java'))how.textContent='Edit this file, then follow README.md in the same folder to rebuild the Fabric mod.';
     else if(item.language==='Python')how.textContent='Open the script in your editor and choose Run with Python 3.';
     else if(item.binary){
       how.append('A program named ',node('code',item.binary),' is in this folder. Check it separately. To run a trusted program, drag it into a terminal and press Enter.');

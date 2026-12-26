@@ -1,4 +1,4 @@
-"""Private, temporary chat with the laptop alone or two explicit SSH peers too."""
+"""Private, temporary chat with the laptop and up to two selected SSH peers."""
 
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ _FINAL_GUIDE = (
 
 
 def _selection(devices):
-    if type(devices) is not list or len(devices) not in (0, 2):
-        raise ValueError("Choose the laptop alone or the laptop and two other PCs.")
+    if type(devices) is not list or len(devices) > 2:
+        raise ValueError("Choose up to two PCs to join the laptop.")
     peers = {}
     for item in devices:
         if (
@@ -43,7 +43,7 @@ def _selection(devices):
             or type(item["revision"]) is not str
             or not re.fullmatch("[a-f0-9]{64}", item["revision"])
         ):
-            raise ValueError("Choose two different registered PCs.")
+            raise ValueError("Select distinct registered PCs.")
         peers[item["id"]] = item["revision"]
     return peers
 
@@ -112,6 +112,7 @@ class _Turn:
     history: dict
     counts: dict
     parallel: bool
+    queued: bool = False
     abort: threading.Event = field(default_factory=threading.Event)
     status: str = "running"
     deadline: float = field(default_factory=lambda: time.monotonic() + TURN_SECONDS)
@@ -155,11 +156,10 @@ class TeamChat:
             self._closed
             or app.team.closed
             or app.active
-            or app.loading
             or app.team.running
             or (shared and shared.busy())
         ):
-            raise ValueError("Finish the current chat, load or task first.")
+            raise ValueError("Finish the current chat or task first.")
         with app.approvals.lock:
             if app.approvals.pending:
                 raise ValueError("Finish the pending approval first.")
@@ -175,7 +175,7 @@ class TeamChat:
         app = self.app
         peers = _selection(devices)
         if type(parallel) is not bool or (parallel and not peers):
-            raise ValueError("Parallel chat needs the laptop and two selected PCs.")
+            raise ValueError("Parallel chat needs at least one other PC.")
         text = prompt_studio._text(message, MAX_TEXT)
         subscription_lead.checked_text(app, text)
         with app.lock, app.team.lock:
@@ -183,7 +183,7 @@ class TeamChat:
             gate = app.team.remote_access() if peers else None
         if not agents.qwen4.assets(agents.MODEL):
             raise ValueError("Laptop Qwen unavailable. Check Models first.")
-        # Only these two registered IDs can be probed when sending. Recheck
+        # Only the selected registered IDs can be probed when sending. Recheck
         # their revisions at dispatch, including on every follow-up.
         results = {"local": dict(_LAPTOP, status="loading")}
         limits = {}
@@ -237,11 +237,17 @@ class TeamChat:
                 old.history.copy() if old else {},
                 old.counts.copy() if old else {},
                 parallel,
+                queued=bool(app.loading),
             )
-            # The executor must own the laptop process for warm reuse. Its
-            # callback waits for this lock and cannot start on a failed submit.
+            # The same single worker owns preloading and chat. Reserve the
+            # exact roster now but send nothing until preloading finishes.
+            if turn.queued:
+                for name in ("local", *peers):
+                    results[name].update(status="waiting", message="Waiting for laptop model…")
+            # Enqueue only an opaque ID. Stopping or forgetting a queued
+            # turn releases the reservation without leaving text in the queue.
             try:
-                app.executor.submit(self._run, turn)
+                app.executor.submit(self._run, turn.key)
             except (OSError, RuntimeError):
                 turn.abort.set()
                 raise ValueError("Chat unavailable. Try again shortly.") from None
@@ -335,11 +341,18 @@ class TeamChat:
             result.pop("message", None)
             result.update(update, seconds=round(time.monotonic() - started, 2))
 
-    def _run(self, turn):
+    def _run(self, key):
         app = self.app
         with app.lock:
-            if self._running is not turn:
+            turn = self._running
+            if not turn or turn.key != key:
                 return
+            if turn.queued:
+                turn.queued = False
+                turn.deadline = time.monotonic() + TURN_SECONDS
+                for name in ("local", *turn.peers):
+                    turn.results[name].pop("message", None)
+                    turn.results[name]["status"] = "loading"
         try:
             if turn.is_set():
                 return
@@ -363,14 +376,22 @@ class TeamChat:
                                     status="error", message=agents._worker_error("local", exc)
                                 )
         finally:
-            with app.lock, app.team.lock:
-                try:
-                    if self._turn is turn:
-                        self._finish(turn)
-                finally:
-                    self._running = None
-                    self.selected = frozenset()
-                    app.active = None
+            with app.lock:
+                self._settle(turn)
+
+    def _settle(self, turn):
+        """Release this reservation while holding the application lock."""
+        if self._running is not turn:
+            return
+        with self.app.team.lock:
+            turn.queued = False
+            try:
+                if self._turn is turn:
+                    self._finish(turn)
+            finally:
+                self._running = None
+                self.selected = frozenset()
+                self.app.active = None
 
     def _finish(self, turn):
         completed = 0
@@ -410,8 +431,10 @@ class TeamChat:
             self._timer.cancel()
             self._timer = None
         if self._turn:
-            self._turn.abort.set()
-            self._turn = None
+            turn, self._turn = self._turn, None
+            turn.abort.set()
+            if turn.queued:
+                self._settle(turn)
 
     def status(self, key, action="status"):
         with self.app.lock:
@@ -423,7 +446,11 @@ class TeamChat:
                 return {"status": "forgotten"}
             if action == "cancel" and turn.status == "running":
                 turn.abort.set()
+                if turn.queued:
+                    self._settle(turn)
                 return {"status": "cancelled"}
+            if turn.queued and turn.cancelled():
+                self._settle(turn)
             return dict(
                 id=key, status=turn.status, results=[r.copy() for r in turn.results.values()]
             )

@@ -120,6 +120,46 @@ class FollowUpTests(test_release.Fixture):
         self.user_turn("continue", "error")
         self.assertEqual(resolve(self.db, self.cid, "more")["mode"], "follow_up_unresolved")
 
+    def test_web_turn_stops_local_followup_even_when_web_question_is_continue(self):
+        for earlier, question in ((False, "Compare the two results."), (True, "continue")):
+            with self.subTest(earlier=earlier):
+                cid = self.agent.new_conversation()
+                if earlier:
+                    self.user_turn("Cedar recovery", cid=cid)
+                route = {
+                    "response_mode": "web_search",
+                    "retrieval": {"mode": "web", "query": "weather"},
+                }
+                turn = self.db.start_turn(cid, route, [])
+                self.db.add_message(cid, "user", question, turn_id=turn)
+                self.db.add_message(cid, "assistant", "Weather answer", {"web_search": True}, turn)
+                self.db.finish_turn(turn, "complete")
+                for prompt in ("continue", "tell me more"):
+                    self.assertEqual(
+                        resolve(self.db, cid, prompt),
+                        {
+                            "mode": "follow_up_unresolved",
+                            "query": "",
+                            "origin_turn_id": None,
+                            "origin_prompt": None,
+                        },
+                    )
+                    with (
+                        patch("jarvis.web_search.search", side_effect=AssertionError),
+                        patch.object(self.agent, "_context", side_effect=AssertionError),
+                    ):
+                        answer = self.agent.ask(prompt, cid, lambda *_: False)
+                    self.assertIn("Web search", answer)
+                    self.assertIn("new query", answer)
+                    saved = self.db.transcript(cid)["turns"][-1]
+                    self.assertEqual(saved["route"]["response_mode"], "continuation_clarification")
+                    self.assertIsNone(saved["route"]["model"])
+                    self.assertFalse(saved["sources"])
+                self.assertFalse(self.provider.received)
+                self.assertEqual(resolve(self.db, cid, "Explain maple")["mode"], "prompt")
+                self.user_turn("Explain maple", cid=cid)
+                self.assertEqual(resolve(self.db, cid, "more")["query"], "Explain maple")
+
     def test_legacy_user_row_blocks_inheritance(self):
         self.user_turn("Cedar recovery")
         self.db.add_message(self.cid, "user", "Maple holiday")

@@ -1,0 +1,87 @@
+#home-dialog .workspace-launch {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px}
+#home-dialog #home-builds {display:flex; align-items:center; gap:7px; background:var(--panel); color:var(--accent); border:1px solid var(--line); border-radius:10px; padding:8px 12px}
+#home-dialog #home-builds:hover {background:var(--hover); border-color:var(--accent)}
+#home-dialog .hub-actions #home-mods > svg:first-child {color:var(--mint)}
+#home-dialog .hub-actions .home-choice > svg:first-child {flex:none}
+#home-dialog .hub-actions {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px;
+}
+#home-dialog .hub-actions .home-choice {
+  display:flex; align-items:center; flex-direction:row; padding:14px;
+  gap:14px; position:relative; border-radius:14px; min-width:0; overflow-wrap:anywhere;
+}
+#home-dialog .hub-actions .home-choice > .ui-icon:first-child {
+  box-sizing:content-box; padding:9px; border-radius:11px;
+  background:color-mix(in srgb,currentColor 11%,transparent);
+}
+#home-dialog .hub-actions .home-choice > .ui-icon:last-child { display:none; }
+#home-dialog .hub-actions #home-create > svg:first-child { color:var(--iris); }
+#home-dialog .hub-actions #home-kits > svg:first-child { color:var(--mint); }
+#home-dialog .hub-actions #home-server > svg:first-child { color:var(--attention); }
+#home-dialog .home-more { margin-block:12px; }
+#home-dialog .home-more summary { font-weight:600; color:var(--muted); cursor:pointer; }
+#home-dialog .home-launch { margin-top:9px; }
+@container (max-width:820px){
+  #home-dialog .hub-actions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:10px; }
+  #home-dialog .hub-actions .home-choice { flex-direction:row; align-items:center; gap:10px; padding:12px; }
+  #home-dialog .hub-actions .home-choice > svg:last-child { display:none; }
+}
+@container (max-width:500px){
+  #home-dialog .hub-actions .home-choice { flex-direction:column; align-items:flex-start; gap:7px; padding:12px; }
+  #home-dialog .hub-actions .home-choice > svg:first-child { padding:5px; }
+  #home-dialog .hub-actions strong { font-size:15px; }
+  #home-dialog .hub-actions small { font-size:13px; }
+}
+#desktop-hub {
+  background:var(--bg); color:var(--text); padding:0; width:min(580px,96vw);
+  max-height:min(92dvh,880px); border:1px solid var(--line); border-radius:18px;
+  box-shadow:var(--shadow); overflow:auto; overscroll-behavior:contain;
+}
+#desktop-hub header,.hub-line { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+#desktop-hub header { background:var(--bg); padding:16px 20px; position:sticky; top:0; z-index:2; border-bottom:1px solid var(--line); }
+#desktop-hub header h2 { margin:0; flex:1; font-size:21px; letter-spacing:-.025em; }
+#desktop-hub header > svg { color:var(--accent); }
+#desktop-hub main { display:grid; gap:16px; padding:20px; min-width:0; }
+#desktop-hub section { background:var(--panel); border:1px solid var(--line); border-radius:13px; display:grid; gap:12px; padding:17px; min-width:0; }
+#desktop-hub section :is(p,h3),#desktop-hub p { margin:0; }
+#desktop-hub p,#desktop-hub li { color:var(--muted); line-height:1.5; font-size:14px; overflow-wrap:anywhere; }
+#desktop-hub h3 { font-size:17px; letter-spacing:-.01em; }
+#desktop-hub ol { display:grid; gap:12px; padding-left:22px; margin:0; }
+#desktop-hub :is(button,input) { min-height:40px; max-width:100%; font:inherit; }
+#desktop-hub button { font-size:14px; padding:9px 14px; border-radius:10px; font-weight:650; }
+#desktop-hub input { display:block; width:100%; margin-top:5px; }
+#desktop-hub label { font-size:14px; }
+#desktop-hub .hub-space { flex:1; min-width:8em; }
+#desktop-hub .hub-value { font-size:14px; border-radius:8px; color:var(--accent); overflow-wrap:anywhere; user-select:all; white-space:pre-wrap; }
+#desktop-hub .hub-message { white-space:pre-wrap; color:var(--text); user-select:text; }
+#desktop-hub .hub-sessions { display:grid; gap:12px; min-width:0; }
+#desktop-hub .hub-sessions section { max-height:340px; overflow:auto; }
+#desktop-hub .hub-status:not(:empty) { position:sticky; bottom:0; margin:0; padding:14px 20px; background:var(--selected); color:var(--text); }
+#desktop-hub .hub-status.error:not(:empty) { color:var(--error); background:var(--panel); }
+#desktop-hub .hub-on { color:var(--mint); }
+#desktop-hub .hub-danger { color:var(--error); }
+@media(max-width:540px){
+  #desktop-hub main,#desktop-hub header,#desktop-hub section { padding:14px; }
+  #desktop-hub header h2 { font-size:18px; }
+  #desktop-hub button { min-height:44px; }
+  #desktop-hub .hub-line { gap:8px; }
+}
+#desktop-hub .mod-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;}
+#desktop-hub .mod-recipe .mod-grid {grid-template-columns:minmax(0,1fr) 74px;}
+#desktop-hub :is(.mod-recipe,.mod-list,.mod-report:not([hidden])) {display:grid; min-width:0; gap:12px;}
+#desktop-hub .mod-recipe,#desktop-hub .mod-report:not([hidden]) {border:1px solid var(--line); padding:12px; border-radius:12px; background:var(--bg);}
+#desktop-hub .mod-report strong,#mod-result h3 {overflow-wrap:anywhere;}
+#desktop-hub select {display:block; margin-top:5px; width:100%; max-width:100%; min-height:40px;}
+#desktop-hub :is(label,select,input) {min-width:0; overflow-wrap:anywhere;}
+#desktop-hub .mod-list:empty {display:none;}
+#mod-archive::file-selector-button {background:var(--selected); color:var(--accent); border:none; padding:7px; border-radius:6px;}
+@media (max-width:500px){#desktop-hub .mod-grid {grid-template-columns:minmax(0,1fr);}}
+
+#desktop-hub .mod-addon {padding:15px;border:1px solid var(--line);border-radius:12px;min-width:0;}
+#desktop-hub .mod-addon > summary {color:var(--accent);font-weight:650;cursor:pointer;}
+#desktop-hub .mod-addon > :not(summary) {margin-top:12px;}
+#desktop-hub .mod-addon > label {display:block;}
+#desktop-hub .mod-actions {position:sticky;bottom:0;padding:10px 0;background:var(--bg);border-top:1px solid var(--line);z-index:1;}
+#desktop-hub .mod-actions p {flex:1 0 100%;color:var(--text);font-weight:600;}
+#desktop-hub:has(.hub-status:not(:empty)) .mod-actions {position:static;}
+#desktop-hub .mod-recipe :is(input,button) {scroll-margin-block:100px;}

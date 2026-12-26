@@ -149,6 +149,35 @@ class BuildShelf(test_release.Fixture):
                 self.assertTrue(data["limited"])
                 self.assertEqual(len(data["builds"]), count)
 
+    def test_scan_skips_asset_validation_but_still_counts_assets_and_checks_directories(self):
+        assets = self.workspace / "assets"
+        assets.mkdir()
+        for n in range(40):
+            (assets / f"image_{n}.png").touch()
+        # An extension must not stop a real directory from being checked.
+        for directory in ("folder.png", "excluded"):
+            folder = self.workspace / directory
+            folder.mkdir()
+            (folder / "app.py").touch()
+        (self.workspace / "Demo.JARVIS.JSON").touch()
+        checked = set()
+
+        def include(path):
+            checked.add(str(path))
+            return path.name != "excluded"
+
+        items, _, limited = build_shelf._scan(self.tools.files, set(), include=include)
+        self.assertFalse(limited)
+        self.assertEqual(
+            {path: language for _, path, language in items},
+            {"folder.png/app.py": "Python", "Demo.JARVIS.JSON": "AI app"},
+        )
+        self.assertEqual(
+            checked, {"assets", "folder.png", "folder.png/app.py", "excluded", "Demo.JARVIS.JSON"}
+        )
+        with patch.object(build_shelf, "_SCAN_LIMIT", 12):
+            self.assertTrue(build_shelf._scan(self.tools.files, set(), include=include)[2])
+
     def test_preview_reopens_only_the_selected_source_inside_the_display_limit(self):
         for n in range(100):
             (self.workspace / f"{n}.py").write_text("print(1)")

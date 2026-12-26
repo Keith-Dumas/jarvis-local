@@ -434,7 +434,9 @@ class OllamaClient:
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        accumulator = MessageAccumulator()
+        accumulator = MessageAccumulator(
+            long_reply=qwen4.canonical_model(model) and self.response_tokens > qwen4.AUTO_FIT_ABOVE
+        )
         for chunk in self.chat_stream(model, messages, tools):
             accumulator.add(chunk.get("message", {}))
         return accumulator.finish()

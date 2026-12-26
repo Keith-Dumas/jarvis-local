@@ -67,7 +67,8 @@ class SecurityRoutes(test_cloud_team.TeamFixture):
         return [json.loads(line) for line in self.audit.read_text().splitlines()]
 
     def prompt(self):
-        _, _, prompt, mode, peers, tools, _ = self.submit.call_args.args
+        _, _, prompt, mode, peers, tools, _, guest_prompts = self.submit.call_args.args
+        self.assertIsNone(guest_prompts)
         self.assertEqual((mode, peers, tools), ("solo", [], False))
         return prompt
 

@@ -40,9 +40,15 @@ FIXTURE = r"""() => {
         return Response.json({});
       case '/api/events/mock': return new Response(fixture.stream);
       case '/api/conversations':
+        if (fixture.holdList) {
+          fixture.holdList=false;
+          return new Promise((resolve,reject)=>{fixture.list={resolve,reject};});
+        }
         if (fixture.failChats) throw Error('Chat list unavailable');
         return Response.json({items:[],has_more:false});
-      case '/api/conversations/1': return Response.json({
+      case '/api/conversations/1':
+        if(fixture.failSaved)throw Error('Saved turn unavailable');
+        return Response.json({
         id:1,title:'Demo',page:{has_older:false},
         messages:[{id:1,turn_id:'t',role:'assistant',content:fixture.expected,metadata:{}}],
         turns:[{id:'t',status:fixture.status,route:{},sources:[]}]
@@ -209,11 +215,39 @@ FIXTURE = r"""() => {
     await decide(false).catch(error=>check(error.message==='Approval request failed',error));
     check(state.approval===second && !$('deny').disabled && !$('allow').disabled,
           'Approval left disabled after failed POST');
-    fixture.failChats=true;
-    const saved = start(lines([turn,{type:'delta',text:'Saved'},end]),'Saved');
-    await saved.catch(error=>check(error.message==='Chat list unavailable',error));
-    check(!state.busy && document.querySelector('.response-feedback') &&
-          state.transcript?.messages[0]?.content==='Saved','Side panel error lost saved reply');
+    const saved=()=>start(lines([turn,{type:'delta',text:'Saved'},end]),'Saved');
+    // Keep the list pending until the saved reply is interactive. Use frames
+    // only as a deadlock guard, not as a machine-dependent latency target.
+    fixture.holdList=true;
+    const pendingSave=saved();
+    for(let i=0; i<30 && state.busy; i++)await frame();
+    check(!state.busy && !$('prompt').disabled && fixture.list &&
+          conversationList.getAttribute('aria-busy')==='true' &&
+          document.querySelector('.response-feedback') &&
+          state.transcript?.messages[0]?.content==='Saved','Slow list blocked the saved reply');
+    fixture.list.reject(Error('Chat list unavailable'));
+    await pendingSave; await frame();
+    check(conversationListStatus.textContent.includes('Find chats') && !$('notice').textContent,
+          'List error missing from sidebar or obscured the reply');
+    fixture.holdList=true;
+    await saved();
+    await conversations();
+    fixture.list.resolve(Response.json({items:[{id:2,title:'Stale'}],has_more:true}));
+    await frame();
+    check(!conversationList.querySelector('[data-conversation="2"]') && conversationMore.hidden,
+          'Delayed list replaced a newer search');
+    fixture.holdList=true;
+    await saved();
+    newConversation();
+    const label=conversationListStatus.textContent;
+    fixture.list.reject(Error('Previous chat failed'));
+    await frame();
+    check(state.conversation===null && !state.transcript && !$('notice').textContent &&
+          conversationListStatus.textContent===label,'Late list error affected a new chat');
+    fixture.failSaved=fixture.failChats=true;
+    const error=await saved().then(()=>null,e=>e);
+    check(!state.busy && error?.message==='Saved turn unavailable',
+          'List error masked the save failure');
   };
 }"""
 

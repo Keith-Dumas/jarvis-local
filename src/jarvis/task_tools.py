@@ -194,7 +194,7 @@ _FRAME_REQUEST = re.compile(
     r"improve|give me|help me (?:write|draft))\b"
 )
 _FRAME_MEDIA = re.compile(
-    r"\b(?:frame studio|anima|klein|sdxl lightning|z[- ]?image|qwen21|"
+    r"\b(?:frame studio|anima|animagine|klein|sdxl lightning|z[- ]?image|qwen21|"
     r"wan ?(?:2[.]?[12]|14(?:fast)?)|a14b|lightx2v|image|photo|animation|animated|video|remix)\b"
 )
 

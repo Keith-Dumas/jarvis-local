@@ -73,8 +73,13 @@ function renderChatBudget(){
   const context=available?budget.context_tokens.toLocaleString():'';
   const reply=available?budget.response_tokens.toLocaleString():'';
   $('chat-reply-cap').textContent=available?reply+' max reply':'';
-  button.title=available?'Tokens · '+context+' context · '+reply+' maximum reply. Open token settings.':'Open token settings';
+  button.title=available?'Tokens · '+context+' context · '+reply+' maximum reply. Adjust here.':'Adjust token limits';
   button.setAttribute('aria-label',button.title);
+  const teamButton=$('mc-budget'), native=state.chatQwenBudget;
+  if(teamButton&&Number.isSafeInteger(native?.response_tokens)&&Number.isSafeInteger(native.context_tokens)){
+    teamButton.title='Laptop tokens · '+native.context_tokens.toLocaleString()+' context · '+native.response_tokens.toLocaleString()+' maximum reply';
+    teamButton.setAttribute('aria-label',teamButton.title);
+  }
 }
 function syncChatStart(){
   const starter=$('messages').querySelector('.welcome');
@@ -105,16 +110,98 @@ function refreshPromptLimit(){
     if(!hint.hidden)hint.textContent=field.value.length.toLocaleString()+' / '+limit.toLocaleString()+' characters';
   }
 }
-$('prompt').addEventListener('input',refreshPromptLimit);
+// Only a trusted edit to an empty composer can start a new public query.
+// Never infer search terms from history, attachments or restored drafts.
+let repeatWeb=false, repeatResearch=false, webDraft='', typingWeb=false, pastedLink='';
+const autoWebSetting='jarvis-chat-auto-web';
+let autoWeb=true;
+try{autoWeb=localStorage.getItem(autoWebSetting)!=='off';}catch{}
+function autoWebQuery(){
+  const text=$('prompt').value;
+  if(!autoWeb||repeatWeb||!state.token||state.readOnlyTools||state.busy||state.approval||
+      state.project||state.transcriptLoading||$('chat-web').hidden||$('chat-web').disabled||
+      !text||(text!==webDraft&&text!==pastedLink)||text.includes(state.token)||
+      conflictsWithWeb(text)||typeof window.jarvisAutoWeb!=='function')return '';
+  const query=window.jarvisAutoWeb(text);
+  if(!query||query.includes(state.token)||conflictsWithWeb(query))return '';
+  if((text===pastedLink||/^https:/i.test(query))&&(!safeWebLink(query)||query!==text.trim()))return '';
+  return query;
+}
+function refreshAutoWeb(){
+  const button=$('chat-auto-web'),preview=$('chat-web-preview');
+  button.hidden=repeatWeb||!!state.project||$('chat-web').hidden||typeof window.jarvisAutoWeb!=='function';
+  button.disabled=state.busy||state.transcriptLoading;
+  if(button.getAttribute('aria-pressed')!==String(autoWeb)||!button.title){
+    button.setAttribute('aria-pressed',String(autoWeb));
+    button.textContent=autoWeb?'Auto web on':'Auto web off';
+    button.title=autoWeb?'Preview DuckDuckGo searches and page reads. Click to keep messages local.':'Click to preview and search public questions on Send.';
+  }
+  const query=autoWebQuery();
+  if($('chat-web-public').textContent===query&&preview.hidden===!query)return;
+  preview.hidden=!query;
+  $('chat-web-public').textContent=query;
+  if(query){
+    const direct=/^https:\/\//i.test(query);
+    $('chat-web-action').textContent=direct?'Read directly on Send':'Search DuckDuckGo on Send';
+    $('chat-web-privacy').textContent=direct?'The site sees this URL and your IP. No search.':'DuckDuckGo sees these terms and your IP. Sites see requested URLs and your IP.';
+    $('prompt').setAttribute('aria-describedby','chat-web-preview');
+  }else if(!repeatWeb)$('prompt').removeAttribute('aria-describedby');
+}
+function setAutoWeb(enabled){
+  autoWeb=enabled;
+  try{localStorage.setItem(autoWebSetting,enabled?'on':'off');}catch{}
+  refreshAutoWeb();
+}
+$('chat-auto-web').onclick=()=>{setAutoWeb(!autoWeb);$('prompt').focus();};
+window.addEventListener('storage',event=>{
+  if(event.key===autoWebSetting&&event.newValue==='off'){autoWeb=false;refreshAutoWeb();}
+});
+function setRepeatWeb(on,research=false){
+  repeatWeb=on;
+  repeatResearch=on&&research;
+  webDraft='';typingWeb=false;pastedLink='';
+  $('chat-web-active').hidden=!on;
+  $('chat-web-scope').textContent=repeatResearch?'DuckDuckGo · Read pages':'DuckDuckGo · Snippets only';
+  $('chat-web-keep').checked=on;
+  $('chat-web-research').checked=!on||repeatResearch;
+  $('prompt').placeholder=on?'Type a public search…':'Message JARVIS…';
+  if(on)$('prompt').setAttribute('aria-describedby','chat-web-active');
+  else $('prompt').removeAttribute('aria-describedby');
+  refreshAutoWeb();
+}
+function clearWebSearch(){
+  if($('chat-web-dialog').open)$('chat-web-dialog').close();
+  setRepeatWeb(false);
+}
+$('chat-web-off').onclick=$('chat-auto-off').onclick=()=>{
+  setAutoWeb(false);clearWebSearch();notice();$('prompt').focus();
+};
+for(const id of ['lock','chat-inbox','chat-page','chat-builds'])
+  $(id).addEventListener('click',clearWebSearch,true);
+window.addEventListener('pagehide',clearWebSearch);
+// Only a whole public URL pasted into an empty field can be previewed.
+// Editing it, adding a draft or pasting ordinary text keeps that input local.
+$('prompt').addEventListener('beforeinput',event=>{
+  typingWeb=event.isTrusted&&event.target.value===webDraft&&
+    /^(insertText|insertCompositionText|delete\w+)$/.test(event.inputType);
+  if(!event.isTrusted||event.inputType!=='insertFromPaste'||event.target.value)pastedLink='';
+});
+$('prompt').addEventListener('input',event=>{
+  webDraft=typingWeb&&event.isTrusted?event.target.value:'';
+  if(!event.isTrusted||event.inputType!=='insertFromPaste'||event.target.value!==pastedLink)pastedLink='';
+  typingWeb=false;
+  refreshPromptLimit();
+});
 $('prompt').addEventListener('paste',event=>{
   const text=event.clipboardData?.getData('text/plain');
   const field=event.currentTarget;
+  pastedLink=event.isTrusted&&!repeatWeb&&!field.value&&safeWebLink(text)?text:'';
   if(text&&text.length+field.value.length-(field.selectionEnd-field.selectionStart)>field.maxLength){
     event.preventDefault();
     notice('Paste exceeds the '+field.maxLength.toLocaleString()+' character limit. Use a larger context or add the file to your inbox.');
   }
 });
-$('model').addEventListener('change',()=>{setThink(false);refreshPromptLimit();renderChatBudget();});
+$('model').addEventListener('change',()=>{clearWebSearch();setThink(false);refreshPromptLimit();renderChatBudget();});
 // Local Qwen weights are independent of the JARVIS service and the library.
 const modelPower=$('model-power'),powerStatus=$('model-power-status');
 let powerRequest=0,powerTimer,powerChanging=false;
@@ -144,7 +231,7 @@ function renderPower(info){
     loading?'Loading Qwen 4…':info.active?'Model in use':
     loaded&&idle.same_chat_only?idle.context_tokens.toLocaleString()+' active · same chat only · '+idle.idle_seconds_left+' s left':
     loaded?'Ready · '+idle.context_tokens.toLocaleString()+' active · expands as needed':
-    idle?'Another Qwen model is ready':'Loads on send');
+    idle?'Switches automatically on send':'Loads on send');
   if(!state.busy&&(loading||info.active||teamBusy||idle)){
     const delay=loading?600:info.active||teamBusy?2000:Math.min(15000,1000*(idle.idle_seconds_left+1));
     powerTimer=setTimeout(refreshModelPower,delay);
@@ -165,14 +252,47 @@ async function refreshModelPower(){
     powerStatus.textContent='Model controls unavailable';
   }
 }
+// Only preheat a deliberately selected native model. Navigating, refreshing,
+// and opening a remote or media panel must never start a second runner.
+let selectionLoadTimer,selectionLoadVersion=0;
+function cancelSelectionLoad(){
+  clearTimeout(selectionLoadTimer);++selectionLoadVersion;
+}
+function prepareSelection(){
+  cancelSelectionLoad();
+  const key=selectionLoadVersion,choice=$('model').value;
+  const current=()=>key===selectionLoadVersion&&!!state.token&&!state.busy&&!powerChanging&&
+    !state.project&&!state.approval&&!state.transcriptLoading&&!repeatWeb&&!autoWebQuery()&&
+    !document.hidden&&!$('shell').hidden&&$('shell').dataset.view==='chat'&&
+    !document.querySelector('dialog:modal')&&$('model').value===choice&&chatUsesQwen();
+  if(!current())return;
+  selectionLoadTimer=setTimeout(async()=>{
+    if(!current())return;
+    let info;
+    try{info=await api('model-state');}catch(_){return;}
+    const selected=choice||info.default_model;
+    if(!current()||info.agent_running||info.active||info.loading||info.idle?.name===selected||
+        !['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(selected)||
+        !Array.from($('model').options).some(o=>o.value===selected))return;
+    powerChanging=true;modelPower.disabled=true;++powerRequest;
+    try{await api('model-load',{model:selected});}
+    catch(_){/* A concurrent send or guest job wins. Send still loads on demand. */}
+    finally{powerChanging=false;await refreshModelPower();}
+  },450);
+}
 modelPower.onclick=safely(async()=>{
+  cancelSelectionLoad();
   if(powerChanging||state.busy)return;
   powerChanging=true;modelPower.disabled=true;
   ++powerRequest;
   try{await api(modelPower.dataset.action,{model:modelPower.dataset.model});}
   finally{powerChanging=false;await refreshModelPower();}
 });
-$('model').addEventListener('change',()=>{modelPower.disabled=true;void refreshModelPower();});
+$('model').addEventListener('change',event=>{
+  modelPower.disabled=true;void refreshModelPower();
+  if(event.isTrusted)prepareSelection();
+});
+window.addEventListener('pagehide',cancelSelectionLoad);
 window.addEventListener('focus',refreshModelPower);
 document.addEventListener('visibilitychange',refreshModelPower);
 
@@ -190,6 +310,7 @@ function refreshModelPicker(models,policy='classic') {
   for(const name of ordered){const option=node('option',labels[name]?labels[name]+' · '+name:name);option.value=name;(nativeDefault&&name!==nativeDefault?alternatives:$('model')).append(option);}
   if(alternatives.childElementCount)$('model').append(alternatives);
   if(ordered.includes(previous))$('model').value=previous;
+  if(previous!==$('model').value)clearWebSearch();
   state.nativeDefault=Boolean(nativeDefault);
   state.hasChatModel=ordered.length>0;
   syncChatStart();
@@ -343,7 +464,7 @@ function clearLiveStats(body) {
   body.parentElement?.querySelector('.generation-stats[data-final="false"]')?.remove();
 }
 function setBusy(value) {
-  if(value){clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
+  if(value){cancelSelectionLoad();clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
   state.busy=value;
   $('chat-tokens').disabled=value;
   $('chat-builds').disabled=value;
@@ -372,19 +493,29 @@ const conversationListStatus=node('p','Newest created chats first.','muted');con
 const conversationMore=node('button','Older conversations','quiet');conversationMore.id='conversation-more';conversationMore.type='button';conversationMore.hidden=true;
 conversationSearchForm.append(conversationSearchLabel,conversationQuery,conversationFind);
 $('conversations').replaceChildren(conversationSearchForm,conversationListStatus,conversationList,conversationMore);
-async function conversations({append=false}={}) {
+async function conversations({append=false,background=false}={}) {
   const request=++conversationListRequest,query=conversationSearch,before=append?conversationCursor:null;
+  const session=state.token,chat=conversationRequest;
+  const current=()=>request===conversationListRequest&&session===state.token;
   conversationMore.disabled=true;conversationList.setAttribute('aria-busy','true');
   try {
     const data=await api('conversations?limit=40&q='+encodeURIComponent(query)+(before?'&before='+before:''));
-    if(request!==conversationListRequest)return;
+    if(!current())return;
     if(!append)conversationList.replaceChildren();
     const existing=new Set([...conversationList.querySelectorAll('[data-conversation]')].map(button=>Number(button.dataset.conversation)));
     for(const item of data.items){if(existing.has(item.id))continue;const button=node('button',item.title,item.id===state.conversation?'selected':'');button.type='button';button.dataset.conversation=String(item.id);button.title=item.title;button.onclick=safely(()=>openConversation(item.id));conversationList.append(button);}
     if(!conversationList.children.length)conversationList.append(node('p',query?'No chats match this title or your messages.':'Your conversations will appear here.','muted'));
     conversationCursor=data.next_before;conversationMore.hidden=!data.has_more;
     conversationListStatus.textContent=(query?'Matching titles and your messages. ':'')+'Newest created chats first.';
-  } catch(error){if(request===conversationListRequest)throw error;} finally {if(request===conversationListRequest){conversationMore.disabled=false;conversationList.setAttribute('aria-busy','false');}}
+  } catch(error){
+    if(!current())return;
+    if(!background)throw error;
+    // A late sidebar error must not replace a save error or interrupt a new chat.
+    if(chat===conversationRequest)
+      conversationListStatus.textContent='Chat list unavailable. Use Find chats to retry.';
+  } finally {
+    if(current()){conversationMore.disabled=false;conversationList.setAttribute('aria-busy','false');}
+  }
 }
 // Opening a chat or a blank draft doesn't change history. Preserve pages,
 // scroll position and search results. Home can open chat before its first list.
@@ -422,7 +553,7 @@ function renderTurnSources() {
   for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} $('turn-sources').append(card); }
 }
 function showTranscriptPage(data) {
-  if(state.conversation!==data.id)setThink(false);
+  if(state.conversation!==data.id){clearWebSearch();setThink(false);}
   state.conversation=data.id;state.transcript=data;state.project=data.project||null;showProjectScope();
   $('title').textContent=data.title;$('messages').replaceChildren();olderLoading=false;
   renderTranscriptMessages(data);updateOlderControl();
@@ -454,8 +585,78 @@ function renderTranscriptMessages(data,target=$('messages')) {
     }
   }
 }
+// Repeat the provider's URL constraints for historical or restored chats.
+const webReservedHosts=new Set('alt arpa corp example home i2p internal intranet invalid lan local localdomain localhost onion private test example.org example.net example.com nip.io sslip.io xip.io localtest.me lvh.me localhost.direct local.gd traefik.me vcap.me'.split(' '));
+function safeWebLink(value){
+  if(typeof value!=='string'||value.length>2048||
+     !/^https:\/\/[a-zA-Z0-9.-]+(?::443)?(?:[/?#][a-zA-Z0-9._~:/?#&=+,%()!-]*)?$/.test(value)||
+     /\s/.test(value))return null;
+  let url,decoded;
+  try { url=new URL(value); decoded=decodeURIComponent(value); } catch { return null; }
+  const host=url.hostname,labels=host.split('.');
+  if(url.protocol!=='https:'||url.username||url.password||url.port||host.length>253||
+     labels.length<2||!/^[a-z]{2,63}$/.test(labels.at(-1))||
+     labels.some((label,i)=>label==='localhost'||label.startsWith('xn--')||
+       !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)||webReservedHosts.has(labels.slice(i).join('.')))||
+     /[\p{C}\p{Zl}\p{Zp}\\<>"\x60]|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)|[?&#](?:api[_-]?key|(?:access[_-]?)?token|password|secret|signature)=/iu.test(decoded))return null;
+  return url;
+}
+// Only provider-validated, persisted results can become links. Keep answer
+// text, snippets and labels inert, including on a transcript reopened later.
+function renderWebLinks(article, route) {
+  if (!Array.isArray(route.web_sources) || article.querySelector('.web-sources')) return;
+  const list=node('section',undefined,'web-sources');
+  const query=route.retrieval?.query;
+  const links=node('div',undefined,'web-links');
+  const stats=route.web_stats;
+  list.setAttribute('aria-label','Web sources');
+  const heading=node('strong');
+  list.append(heading);
+  if(typeof query==='string'&&query.length>160){
+    const full=node('details');
+    full.append(node('summary','View search text'),node('p',query));
+    list.append(full);
+  }
+  if(stats&&['queries','pages','domains','checks'].every(k=>Number.isSafeInteger(stats[k])&&stats[k]>=0)){
+    const count=(n,one,many)=>n+' '+(n===1?one:many);
+    list.append(node('div',[
+      count(stats.queries,'search','searches'),count(stats.pages,'page read','pages read'),
+      count(stats.domains,'domain','domains'),count(stats.checks,'possible match','possible matches')
+    ].join(' · '),'web-stats'));
+    if(stats.checks)list.append(node('div','Similar passages across sites suggest what to compare. They do not verify a claim.','web-check-note'));
+  }
+  for (const [index,source] of route.web_sources.entries()) {
+    if (typeof source?.title!=='string'||!source.title.trim()||Array.from(source.title).length>240) continue;
+    const url=safeWebLink(source.url);
+    if (!url) continue;
+    const link=node('a','['+(index+1)+'] '+source.title);
+    link.href=url.href;
+    link.target='_blank';
+    link.rel='noopener noreferrer';
+    link.referrerPolicy='no-referrer';
+    link.dataset.read=String(source.read===true);
+    link.append(node('small',url.hostname+' · '+(source.read===true?'Page read':'Snippet only')));
+    links.append(link);
+  }
+  if(links.childElementCount){
+    heading.textContent='Web sources ('+links.childElementCount+')'+(typeof query==='string'&&query.length<=160?' · '+query:'');
+    if(links.childElementCount>3){
+      links.tabIndex=0;
+      links.setAttribute('role','region');
+      links.setAttribute('aria-label',links.childElementCount+' numbered source links');
+    }
+    list.append(links);
+    article.append(list);
+  }
+}
 function attachReplyDetails(article, body, answer, turn) {
   const mode = turn?.route?.response_mode;
+  if (mode==='web_search') {
+    if (turn.status==='complete'&&!answer.metadata?.partial&&!answer.metadata?.tool_calls?.length)
+      renderWebLinks(article,turn.route);
+    attachResponseFeedback(article,answer,turn);
+    return;
+  }
   const checks=answer.metadata?.build_checks;
   if(turn?.status==='complete'&&Array.isArray(checks)&&!answer.metadata?.partial&&
       !answer.metadata?.tool_calls?.length&&!article.querySelector('.view-saved-builds')){
@@ -562,9 +763,11 @@ function showProjectScope(){
   document.querySelector('.topbar .subtitle').textContent=state.project?'Project: '+state.project.name+' · Project evidence + shared personal memory':'';
   $('chat-inbox').hidden=!!state.project;
   if($('chat-inbox-dialog').open)$('chat-inbox-dialog').close();
+  if($('chat-web-dialog').open)$('chat-web-dialog').close();
   if(state.project&&inboxHeader($('prompt').value))detachInbox();
+  refreshAutoWeb();
 }
-function newConversation(project=null) { if(state.busy)return; setThink(false); ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; syncConversationSelection(); $('prompt').focus(); $('sidebar').classList.remove('open'); }
+function newConversation(project=null) { if(state.busy)return; clearWebSearch(); setThink(false); ++conversationRequest;state.transcriptLoading=false;olderLoading=false;$('send').disabled=false;if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});state.project=typeof project?.id==='string'?project:null;showProjectScope();state.conversation=null; state.transcript=null; $('title').textContent=state.project?state.project.name:'New conversation'; $('messages').replaceChildren(welcome.cloneNode(true)); syncChatStart(); showSources([]); notice(); $('route').textContent='Enter to send · Shift + Enter for a new line'; syncConversationSelection(); $('prompt').focus(); $('sidebar').classList.remove('open'); }
 let libraryRequest=0;
 async function library() {
   const request=++libraryRequest;
@@ -718,10 +921,25 @@ async function* jobEvents(id){
     }
   }finally{reader.releaseLock();}
 }
-async function send(event) {
+async function send(event, webQuery=null, research=false) {
   event.preventDefault(); if(state.busy||state.transcriptLoading)return;
-  if(!modelPower.hidden&&modelPower.textContent==='Cancel load'){notice('Qwen is loading. Your draft will stay here until you send it.');return;}
   const prompt=$('prompt').value.trim();if(!prompt)return;
+  if(repeatWeb&&webQuery===null){
+    if(webDraft!==$('prompt').value||conflictsWithWeb(prompt)||/[\r\n]/.test(prompt)||
+        prompt.length>$('chat-web-query').maxLength||prompt.includes(state.token)){
+      notice('Nothing sent. Type a new public query on one line, use Web search for a separate query, or turn it off to chat locally.');
+      return;
+    }
+    webQuery=prompt;
+    research=repeatResearch;
+  }else if(webQuery===null){
+    // Only submit the same public text already displayed beside the composer.
+    const query=autoWebQuery();
+    if(query&&$('chat-web-public').textContent===query&&$('chat-web-preview').checkVisibility()){
+      webQuery=query;
+      research=true;
+    }
+  }
   if(/^\/inbox\b/i.test(prompt)){
     if(state.project){notice('Use Inbox in a personal chat.');return;}
     const header=inboxHeader(prompt);
@@ -739,6 +957,7 @@ async function send(event) {
     box.setSelectionRange(box.value.length,box.value.length);
     return;
   }
+  webDraft='';typingWeb=false;pastedLink='';
   const think=!chatThink.hidden&&chatThink.getAttribute('aria-pressed')==='true';
   setBusy(true);notice();if(!state.conversation)$('messages').replaceChildren();const submitted=message('user',prompt);let output=message('assistant','');$('prompt').value='';
   refreshPromptLimit();
@@ -757,12 +976,15 @@ async function send(event) {
   state.stopRequested=false;
   let completed=false,startedTurn=null,streamFailed=false;
   try {
-    const job=await api('chat',{prompt,conversation_id:state.conversation,model:$('model').value||null,...(think?{think:true}:{}),...(state.project?{project_id:state.project.id}:{})});
+    const job=await api('chat',{prompt,conversation_id:state.conversation,model:$('model').value||null,
+      ...(webQuery?{web_query:webQuery}:{}),...(webQuery&&research?{research:true}:{}),
+      ...(think?{think:true}:{}),...(state.project?{project_id:state.project.id}:{})});
     setThink(false);
     state.job=job.id;state.conversation=job.conversation_id;
     state.requestingJob=false;
     if (state.stopRequested) await api('cancel',{id:job.id});
     for await(const item of jobEvents(job.id)){
+        if(item.type==='waiting'&&item.reason==='Loading model'){stage=item.reason;showPhase();continue;}
         if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'');}
         if(item.type==='inference'){
           stage=(item.phase==='loading'?'Loading Qwen 4':item.warm?'Reading with Qwen 4 ready':'Reading context')+' · '+item.window.toLocaleString()+' token window';
@@ -778,9 +1000,10 @@ async function send(event) {
           continue;
         }
         if(item.type!=='heartbeat')display.flush();
-        if(item.type==='route'){stage='Checking local context';showPhase();state.waiting=null;notice();$('route').textContent=routeText(item);}
+        if(item.type==='route'){stage=item.response_mode==='web_search'?'Searching the web':'Checking local context';showPhase();state.waiting=null;notice();$('route').textContent=routeText(item);}
+        if(item.type==='research'&&item.phase==='reading'&&research){stage='Reading public pages';showPhase();}
         if(item.type==='turn')startedTurn=item.id;
-        if(item.type==='sources')showSources(item.sources);
+        if(item.type==='sources'){showSources(item.sources);if(webQuery){stage=research?'Comparing sources':'Reading search results';showPhase();}}
         if(item.type==='tool'){$('chat-live').textContent='Using a tool';progress.remove();clearLiveStats(output);if(!output.textContent)output.parentElement.remove();message('tool',item.name+'\n'+JSON.stringify(item.arguments,null,2));output=message('assistant','');display.scroll();}
         if(item.type==='tool_result'){$('chat-live').textContent='Writing reply';message('tool',item.name+'\n'+JSON.stringify(item.result,null,2));output.parentElement.remove();output=message('assistant','');display.scroll();}
         if(item.type==='approval'){$('chat-live').textContent='Waiting for approval';approval(item);}
@@ -814,15 +1037,14 @@ async function send(event) {
       const listed=state.transcript?.id===state.conversation &&
         conversationList.getAttribute('aria-busy')==='false' &&
         conversationList.querySelector('.selected')?.dataset.conversation===String(state.conversation);
-      const [chats, saved] = await Promise.allSettled([
-        listed ? null : conversations(),
-        state.conversation ? api('conversations/'+state.conversation+'?limit=80'+delta) : null
-      ]);
-      if (saved.status === 'rejected') throw saved.reason;
-      if (saved.value) {
-        mergeSavedTurn(saved.value, startedTurn, submitted, output);
+      // A slow title search can finish after the reader has started their next
+      // prompt. Only the canonical saved turn is needed to unlock the composer.
+      if(!listed)void conversations({background:true});
+      if (state.conversation) {
+        const saved=await api('conversations/'+state.conversation+'?limit=80'+delta);
+        mergeSavedTurn(saved, startedTurn, submitted, output);
         if (streamFailed && startedTurn) {
-          const recovered=saved.value.turns.find(turn=>turn.id===startedTurn);
+          const recovered=saved.turns.find(turn=>turn.id===startedTurn);
           if (recovered?.status==='complete') {
             showSources(recovered.sources);
             notice('The connection closed early. Showing the complete reply saved by JARVIS.');
@@ -830,7 +1052,6 @@ async function send(event) {
         }
         if(listed)syncConversationSelection();
       }
-      if (chats.status === 'rejected') throw chats.reason;
     } finally {
       if (!startedTurn) submitted.closest('.message')?.remove();
       if (!output.textContent) output.closest('.message')?.remove();
@@ -848,6 +1069,8 @@ async function boot() {
     if(status.ollama_error)warnings.push(status.ollama_error);
     state.readOnlyTools=status.policy==='read-only';
     $('chat-page').hidden=state.readOnlyTools;
+    $('chat-web').hidden=state.readOnlyTools;
+    refreshAutoWeb();
     if(state.readOnlyTools)warnings.push('Read-only tools are enabled. Writes, commands, and model memory updates are blocked.');
     window.dispatchEvent(new Event('jarvis-ready'));
     window.jarvisProtection?.initial(status.protection);
@@ -862,6 +1085,9 @@ $('chat-builds').onclick=()=>openBuildShelf();
 function inboxHeader(text){
   return text.match(/^\/inbox (?:all|instagram|chatgpt|github) (?:mine|all) (?:matches|K[0-9a-f]{16}(?:,K[0-9a-f]{16}){0,7}): [^\n]+(?:\n|$)/)?.[0]||'';
 }
+function conflictsWithWeb(text){
+  return /^\s*(?:\/|(?:please\s+)?(?:use|call)\s+\x60?\w+_\w+\b)/im.test(text);
+}
 function updateInboxDraft(){
   const text=$('prompt').value,header=inboxHeader(text);
   const missing=!!header&&!text.slice(header.length).trim();
@@ -872,7 +1098,9 @@ function updateInboxDraft(){
   $('inbox-draft').hidden=!header;
   $('inbox-draft-status').textContent=header?summary+(missing?' · Add a question below.':' · Tools off'):'';
   $('chat-page').disabled=state.busy||!!header;
+  $('chat-web').disabled=state.busy||state.transcriptLoading||conflictsWithWeb(text);
   $('send').disabled=state.busy||state.transcriptLoading||missing;
+  refreshAutoWeb();
 }
 function detachInbox(){
   const draft=$('prompt');
@@ -1089,6 +1317,65 @@ $('inbox-detach').onclick=()=>{detachInbox();$('prompt').focus();};
     more.onclick=loadPage;
     await loadPage();
   };
+})();
+(()=>{
+  const dialog=$('chat-web-dialog'),field=$('chat-web-query'),feedback=$('chat-web-feedback');
+  const available=()=>state.token&&!state.busy&&!state.approval&&!state.transcriptLoading&&
+    !state.readOnlyTools&&!$('chat-web').disabled;
+  function problem(text){
+    feedback.textContent=text;
+    field.setAttribute('aria-invalid','true');
+    field.focus();
+  }
+  field.oninput=()=>{feedback.textContent='';field.removeAttribute('aria-invalid');};
+  function describeSearch(){
+    const pages=$('chat-web-research').checked;
+    $('chat-web-research-note').textContent=pages?
+      'Sites see the requested URL and your IP. Links alone go directly to the sites. Uncheck for snippets only.':
+      'DuckDuckGo receives the entire query, including any links. No pages are opened.';
+    field.placeholder=pages?'Search or public HTTPS link':'Search DuckDuckGo';
+  }
+  $('chat-web-research').onchange=describeSearch;
+  field.onpaste=event=>{
+    const paste=event.clipboardData?.getData('text/plain')||'';
+    const size=field.value.length-(field.selectionEnd-field.selectionStart)+paste.length;
+    if(/[\r\n]/.test(paste)||size>field.maxLength){
+      event.preventDefault();
+      problem('Paste one line of up to 12,000 characters.');
+    }
+  };
+  $('chat-web').onclick=()=>{
+    if(!available()||dialog.open)return;
+    // Never seed the public query from a draft, model output or history.
+    field.value='';
+    $('chat-web-keep').checked=repeatWeb;
+    $('chat-web-research').checked=!repeatWeb||repeatResearch;
+    describeSearch();
+    field.oninput();
+    dialog.showModal();
+    field.focus();
+  };
+  $('chat-web-cancel').onclick=()=>dialog.close();
+  dialog.onclose=()=>{field.value='';};
+  $('chat-web-form').onsubmit=safely(async event=>{
+    event.preventDefault();
+    if(!available()||!dialog.open)return;
+    const query=field.value.trim();
+    if(!query||query.length>field.maxLength)return problem('Enter a search of up to 12,000 characters.');
+    if(query.includes(state.token))return problem('Remove JARVIS credentials from your search.');
+    if(conflictsWithWeb(query))return problem('Send local commands separately from web search.');
+    if(!$('prompt').value.trim()){
+      if(query.length>$('prompt').maxLength)return problem('This search exceeds the model’s message limit. Add a shorter question in Chat, then use this search separately.');
+      $('prompt').value=query;
+      $('prompt').dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    if(!available())return problem('Send local commands separately from web search.');
+    const research=$('chat-web-research').checked;
+    if(repeatWeb&&!$('chat-web-keep').checked)setAutoWeb(false);
+    setRepeatWeb($('chat-web-keep').checked,research);
+    dialog.close();
+    await send(event,query,research);
+  });
 })();
 (()=>{
   const dialog=$('chat-page-dialog'),form=$('chat-page-form'),field=$('chat-page-url');

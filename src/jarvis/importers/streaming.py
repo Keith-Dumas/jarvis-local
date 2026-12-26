@@ -53,25 +53,32 @@ class _GuardedReader:
         return data
 
     def _simple_block(self, data):
-        # With no escaped quotes the alternating split runs are exact.
         # Check the entire block against the remaining string allowance and
         # use the full scanner if any outside run could hold a long number.
         if (
             self.trailing_slashes
             or self.string_bytes + len(data) > MAX_TOKEN_BYTES
-            or b'\\"' in data
             or data.count(b'"') > 8192
         ):
             return False
-        runs = data.split(b'"')
-        if max(map(len, runs[int(self.in_string) :: 2]), default=0) > 128:
+        # Mask slash pairs first. Only an odd run can escape the next quote.
+        # Keep byte offsets intact and always pass the original bytes to ijson.
+        masked = data
+        if b'\\"' in data:
+            masked = data.replace(b"\\\\", b"__").replace(b'\\"', b"\0_")
+        runs = masked.split(b'"')
+        outside = runs[int(self.in_string) :: 2]
+        if max(map(len, outside), default=0) > 128:
+            return False
+        if masked is not data and b"\0" in b"".join(outside):
+            # An escape outside a string is malformed. Preserve scanner behavior.
             return False
         if len(runs) % 2 == 0:
             self.in_string = not self.in_string
         if self.in_string:
             tail = runs[-1]
             self.string_bytes = len(tail) + (self.string_bytes if len(runs) == 1 else 0)
-            self.trailing_slashes = len(tail) - len(tail.rstrip(b"\\"))
+            self.trailing_slashes = len(data) - len(data.rstrip(b"\\"))
         else:
             self.string_bytes = 0
         return True

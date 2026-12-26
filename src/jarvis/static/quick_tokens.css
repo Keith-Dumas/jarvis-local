@@ -1,0 +1,22 @@
+/* A compact allocation editor shared by Chat and Model Chat. */
+#quick-tokens {
+  width: min(430px, 94vw);
+  max-height: calc(100dvh - 24px);
+  padding: clamp(15px, 4vw, 24px);
+}
+#quick-tokens form { display: grid; gap: 14px; margin: 0; }
+#quick-tokens :is(h2, p, label) { margin: 0; }
+#quick-tokens h2 { font-size: 20px; line-height: 1.25; }
+#quick-tokens p { font-size: 14px; line-height: 1.45; }
+#quick-tokens .qt-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#quick-tokens label { color: var(--text); font-size: 14px; font-weight: 600; }
+#quick-tokens input { margin-top: 6px; padding: 9px; font-size: 16px; font-variant-numeric: tabular-nums; }
+#quick-tokens :is(.qt-choices, .qt-actions) { display: flex; gap: 8px; flex-wrap: wrap; }
+#quick-tokens .qt-choices button { flex: 1; padding: 6px; font-size: 13px; white-space: nowrap; }
+#quick-tokens .qt-actions { justify-content: flex-end; }
+#quick-tokens .qt-room { color: var(--muted); font-variant-numeric: tabular-nums; }
+#quick-tokens .qt-error { color: var(--error); }
+#quick-tokens :is(.qt-error, .qt-room, .qt-choices):empty { display: none; }
+@media (pointer: coarse) {
+  #quick-tokens button { min-height: 44px; }
+}

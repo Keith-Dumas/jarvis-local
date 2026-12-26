@@ -37,6 +37,7 @@ EXTENDED_CONTEXT = {
 CONTEXT_RESERVE = 32
 MAX_RESPONSE_CHARS = 65536
 MAX_GENERATION_SECONDS = 1800
+MAX_GUEST_MS = 4 * 60 * 60 * 1000
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,25}")
 PROFILES = {
     "qwen4-35-iq4-cpu": "Qwen 4 35B A3B SC117 UD-IQ4_XS CPU",
@@ -48,7 +49,7 @@ PROFILES = {
     "qwen4-35-iq3": "Qwen 4 35B A3B GSQ-RCO IQ3_S",
     "nine": "Qwen3.5 9B Q4",
     "coder": "Qwen3-Coder 30B A3B",
-    "dell": "Qwen3-Coder 30B A3B CPU",
+    "worker2": "Qwen3-Coder 30B A3B CPU",
     "cpu": "Qwen3.5 9B Q4 CPU",
     "tiny2": "Qwen3.5 2B Heretic Q4_K_M CPU",
     "tiny4": "Qwen3.5 4B Heretic Q4_K_M CPU",
@@ -78,6 +79,10 @@ class ContextLimit(ValueError):
 
     def __init__(self):
         super().__init__("Worker needs a shorter task to fit its context window.")
+
+
+class WorkerTimeout(TimeoutError):
+    """A negotiated worker deadline elapsed before any usable text arrived."""
 
 
 def _context(profile, health):
@@ -122,15 +127,20 @@ def _token_limit(value, requested, context=CONTEXT_TOKENS):
     return limit
 
 
-def _draft(value, limit, context=CONTEXT_TOKENS):
+def _draft(value, limit, context=CONTEXT_TOKENS, *, timed_out=False):
     """An untrusted draft may be reviewed as text. Never admit tool requests."""
     text = value.get("draft")
     prompt_tokens = value.get("prompt_tokens")
+    fields = {"error", "draft", "prompt_tokens", "token_limit"}
+    if timed_out:
+        if value.keys() != fields:
+            raise ResponseLimit
+    else:
+        fields.update(("tokens", "tokens_per_second"))
+        if type(value.get("tokens")) is not int or value["tokens"] != limit:
+            raise ResponseLimit
     if (
-        value.keys()
-        - {"error", "draft", "tokens", "prompt_tokens", "tokens_per_second", "token_limit"}
-        or type(value.get("tokens")) is not int
-        or value["tokens"] != limit
+        value.keys() - fields
         or (
             prompt_tokens is not None
             and (type(prompt_tokens) is not int or not 0 <= prompt_tokens < context - limit)
@@ -310,7 +320,11 @@ def exchange(root, item, request, cancel, timeout):
         if not isinstance(value, dict) or (
             value.get("error")
             and not (
-                request["type"] == "ask" and value["error"] in ("response_limit", "context_limit")
+                request["type"] == "ask"
+                and (
+                    value["error"] in ("response_limit", "context_limit")
+                    or ("guest_ms" in request and value["error"] == "time_limit")
+                )
             )
         ):
             raise ValueError("Worker unavailable or response incomplete")
@@ -413,6 +427,8 @@ class Registry:
                 and result["draft_tokens"] == MAX_DRAFT_TOKENS
             ):
                 row["draft_tokens"] = MAX_DRAFT_TOKENS
+                if result.get("guest_deadline") is True:
+                    row["guest_deadline"] = True
             if context != CONTEXT_TOKENS:
                 row["context_tokens"] = context
         except MiningOnly:
@@ -592,9 +608,23 @@ class Registry:
             raise MiningOnly(MINING_ONLY)
         return rows
 
-    def ask(self, name, prompt, cancel, limit=1024, *, expected_revision=None, allow_partial=False):
+    def ask(
+        self,
+        name,
+        prompt,
+        cancel,
+        limit=1024,
+        *,
+        expected_revision=None,
+        allow_partial=False,
+        deadline=None,
+    ):
         if type(allow_partial) is not bool:
             raise ValueError("Choose whether to allow a partial draft.")
+        if deadline is not None and (
+            not allow_partial or type(deadline) not in (int, float) or not math.isfinite(deadline)
+        ):
+            raise ValueError("A guest deadline requires text-only partial replies.")
         if cancel.is_set():
             raise Cancelled("Agent task stopped")
         item, stamp = self._read(name, with_stamp=True)
@@ -617,8 +647,25 @@ class Registry:
             request = dict(type="ask", prompt=prompt, limit=limit)
             if context != CONTEXT_TOKENS:
                 request["context_tokens"] = context
+            if deadline is not None and row.get("guest_deadline") is True:
+                # Do not send a clock reading across machines. Reserve time for
+                # the SSH handshake and for returning the bounded JSON response.
+                sent = time.monotonic()
+                remaining = deadline - sent
+                if remaining <= 0:
+                    raise WorkerTimeout
+                duration = min(MAX_GUEST_MS, int((remaining - min(5, remaining * 0.15)) * 1000))
+                if duration < 1:
+                    raise WorkerTimeout
+                request["guest_ms"] = duration
+                timeout = min(remaining, duration / 1000 + 20)
             value, tx, rx = exchange(self.root, item, request, cancel, timeout)
             _require_agent(self.root, item)
+            if deadline is not None:
+                if cancel.is_set():
+                    raise Cancelled("Agent task stopped")
+                if time.monotonic() >= deadline:
+                    raise WorkerTimeout
             # Do not let a stale worker or a response field increase the
             # negotiated window. Keep the original draft schema unchanged.
             if context != CONTEXT_TOKENS:
@@ -633,12 +680,19 @@ class Registry:
                 raise ValueError
             if value.get("error") == "context_limit":
                 raise ContextLimit
-            partial = value.get("error") == "response_limit"
+            timed_out = value.get("error") == "time_limit"
+            if timed_out and (
+                "guest_ms" not in request or time.monotonic() < sent + request["guest_ms"] / 1000
+            ):
+                raise ValueError
+            partial = timed_out or value.get("error") == "response_limit"
             limit = _token_limit(value, limit, context)
             if partial:
                 if not allow_partial:
                     raise ResponseLimit
-                text = _draft(value, limit, context)
+                if timed_out and not value.get("draft"):
+                    raise WorkerTimeout
+                text = _draft(value, limit, context, timed_out=timed_out)
             else:
                 if value.get("error") or "draft" in value or "partial" in value:
                     raise ValueError
@@ -659,6 +713,8 @@ class Registry:
                 result["token_limit"] = limit
             if partial:
                 result["partial"] = True
+                if timed_out:
+                    result["limit_reason"] = "time"
             for source, field, cap in (
                 ("tokens", "generated_tokens", limit),
                 ("prompt_tokens", "prompt_tokens", context),
@@ -670,7 +726,7 @@ class Registry:
         except MiningOnly:
             self._invalidate_health(name)
             raise
-        except (Cancelled, ResponseLimit, ContextLimit):
+        except (Cancelled, ResponseLimit, ContextLimit, WorkerTimeout):
             raise
         except (
             ValueError,

@@ -1,27 +1,34 @@
 # JARVIS Local
 
-**Search your own archives, build software with a local model and ask a second PC to check its work.**
+**Find the message where an idea started. Build it with a local model. Reopen the files and check what changed.**
 
-JARVIS keeps the library on your computer, so you can switch models without
-losing the evidence behind an answer. Ask *“Where did we agree to meet?”*
-and follow the citation to a message. Turn the plan into a packing app,
-inspect its source and come back to the same build tomorrow.
+JARVIS runs on your own Linux computer. Search a conversation with citations,
+draft a tool in **Build software** or build a Minecraft recipe from a form.
+A second computer can check the work. Your library stays available when
+you switch models.
 
-**3.1.0 · Working prototype · Linux · Single user · Personal use license**
+**3.2.0 · Working prototype · Linux · Single user · Personal use license**
 
-[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_1.md) · [Licensing](#licensing-and-acquisition-inquiries)
+[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_2.md) · [Licensing](#licensing-and-acquisition-inquiries)
 
-![JARVIS Home with a hiking project, a searchable library and a shortcut to model chat](docs/home-31.png)
+## Build a first mod
 
-*The screenshots use a fictional hiking archive, simulated devices and sample model replies. The [earlier video tour](docs/tour.webm) shows an older interface.*
+Open **Home → Minecraft mods**, pick the game and loader, then choose
+**Build example**. **Show in folder** opens the project with the JAR
+and profile ZIP. Return through **Home → My builds** to edit a recipe.
+[Check supported versions and setup](MINECRAFT_MODS.md).
 
-## Three ways to try it
+![The Minecraft workshop with a loader selector, example recipe and private build controls](docs/workshop-32.png)
+
+*The screenshots use sample projects, simulated devices and sample model replies. The [earlier video tour](docs/tour.webm) shows an older interface.*
+
+## Three more ways to try it
 
 | What you want to do | Start here | What you need |
 | --- | --- | --- |
 | Look up a message and its sender | [Import a conversation](EXPORT_GUIDE.md) and open **Chat → Inbox** | Linux and Python. Search works with every model unloaded. |
-| Turn a request into a working file | [Build a small program](AI_APPS.md) in **Agents → Build here**, then reopen it in **My builds** | A compatible local Qwen setup. Checks also require a working sandbox and the matching tools. |
-| Check an answer on other hardware | [Compare three replies](USER_GUIDE.md#chat-with-models) under **Home → Chat with models** | A laptop model and two configured [workers](deploy/agents/README.md). The rest of the app works without workers. |
+| Turn a request into a working file | [Build a small program](AI_APPS.md) in **Home → Build software → Build here**, then reopen it in **My builds** | A compatible local Qwen setup. Checks also require a working sandbox and the matching tools. |
+| Check an answer on other hardware | [Compare three replies](USER_GUIDE.md#chat-with-models) under **Model Chat** | A laptop model and two configured [workers](deploy/agents/README.md). The rest of the app works without workers. |
 
 ## When is an extra computer worth it?
 
@@ -75,6 +82,7 @@ it on a machine that already has JARVIS data.
 | Use another PC, phone or outside assistant | [PC workers](deploy/agents/README.md) · [Phone](PHONE_AGENT.md) · [Agent client](AGENT_CLIENT.md) · [Subscriptions](SUBSCRIPTIONS.md) |
 | Run a bounded utility job or monitor compute | [Utilities](deploy/utilities/README.md) · [Compute](COMPUTE.md) |
 | Review examples and evaluate personal writing | [Learning research](LEARNING_RESEARCH.md) · [Training](TRAINING.md) |
+| Work across apps and creative tools | [Ask from another app](ASK_DESKTOP.md) · [3D scenes](SCENE_EXPORT.md) · [Studio](STUDIO_EDITOR.md) · [Optional setup](OPTIONAL_SETUP.md) |
 | Inspect earlier experiments | [Two PCs](BENCHMARKS.md) · [Model latency](MODEL_PERFORMANCE.md) · [Performance checks](PERFORMANCE_CHECKS.md) · [2.5 notes](RELEASE_2_5.md) |
 
 ## What ships

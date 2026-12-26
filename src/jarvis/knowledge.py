@@ -324,7 +324,10 @@ def _ranked(connection, terms, query, where, args, limit, filters, *, deadline=N
     if dense and not filters:
         # An archive may end with thousands of photo or attachment receipts.
         # Don't let them displace actual messages and documents from a sample.
-        content = where + " AND (r.kind IS NULL OR r.kind NOT IN ('attachment','media','file'))"
+        # Reject metadata-only rows before JSON and per-origin privacy checks.
+        # An export can end in a very long consecutive run of media receipts.
+        # Keep NULLs from the outer join so workspace documents still qualify.
+        content = "(r.kind IS NULL OR r.kind NOT IN ('attachment','media','file')) AND " + where
         preferred = _window(connection, terms, query, content, args, limit)
         if preferred:
             for item in preferred:
@@ -513,7 +516,8 @@ def lexical(db, query, limit=10, filters=None, *, inbox=None, owner_only=False, 
         prefix = str(inbox).rstrip("/") + "/"
         # Bound by the indexed receipt path. The slash excludes similarly
         # named sibling directories, and a range can use the input path index.
-        where += """ AND r.kind NOT IN ('attachment','media','file') AND EXISTS (
+        where = "r.kind NOT IN ('attachment','media','file') AND " + where
+        where += """ AND EXISTS (
             SELECT 1 FROM record_origins o INDEXED BY record_origins_record
             CROSS JOIN imports i ON i.id=o.import_id
             WHERE o.record_id=r.id AND i.status IN ('complete','partial')

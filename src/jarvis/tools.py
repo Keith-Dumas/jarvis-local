@@ -164,7 +164,7 @@ TOOL_DEFINITIONS = [
                     "type": "string",
                     "enum": list(prompt_studio.MODELS),
                     "description": (
-                        "For image or photo use anima, klein, lightning, zimage or qwen21 "
+                        "For image or photo use anima, klein, lightning, illustration (Animagine XL), zimage or qwen21 "
                         "(Qwen Image 2.1 for research or evaluation). For video or remix use "
                         "wan22, wan21, wan14 (A14B full) or wan14fast (A14B LightX2V)."
                     ),

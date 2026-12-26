@@ -479,7 +479,14 @@ def main():
 
                 stage = "imported_answer_evidence"
                 navigate("chat")
+                # This is a local citation check. Auto web interprets "cite the source"
+                # as a request for public research unless the user explicitly turns it off.
+                web = page.locator("#chat-auto-web")
+                expect(web).to_have_attribute("aria-pressed", "true")
+                web.click()
+                expect(web).to_have_attribute("aria-pressed", "false")
                 page.locator("#prompt").fill("What does Cedar use? Cite the source.")
+                expect(page.locator("#chat-web-preview")).to_be_hidden()
                 page.locator("#send").click()
                 expect(page.locator("#send")).to_be_enabled()
                 expect(page.locator("#messages .assistant .message-body").last).to_contain_text(

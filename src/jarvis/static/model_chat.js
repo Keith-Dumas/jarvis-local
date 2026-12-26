@@ -8,8 +8,8 @@
   const icons={one:'computers',three:'agents',shared:'compute'};
   const copy={
     one:['Ask the laptop','Get one answer from Qwen 4. It loads when you send your first message.'],
-    three:['Compare three answers','All three models answer at once. Each sees your messages and its own replies only.'],
-    parallel:['Get a combined answer','All three models answer at once. Only the laptop reads the other replies and combines them into a fourth answer.'],
+    three:['Compare replies','The selected models answer at once. Each sees your messages and its own replies.'],
+    parallel:['Get a combined answer','The selected models answer at once. Only the laptop compares the drafts and writes a summary.'],
     shared:['One answer across three PCs','Experimental. The same Qwen 4 35B runs across the laptop, GPU PC and CPU PC. Startup can take several minutes. Close to release the PCs and restore the GPU PC.']
   };
   $('open-model-chat').prepend(uiIcon('agents',17));
@@ -32,6 +32,8 @@
   function sync(){
     const busy=!!operation, confirming=!!confirmAction;
     const canSend=ready&&!checking&&!busy&&!confirming&&!releasing;
+    $('mc-budget').hidden=shared();
+    $('mc-budget').disabled=busy||confirming||!!releasing||checking;
     send.hidden=busy;
     stop.hidden=!busy;
     stop.disabled=!!operation?.stopping;
@@ -47,7 +49,7 @@
     if(mode==='three'){
       for(const radio of styles)radio.disabled=busy||confirming||!!owner||!!releasing;
       $('mc-style-hint').textContent=busy||owner?'New chat to change style':
-        parallel()?'3 replies + laptop summary':'3 separate replies';
+        !selected.length?'Select a PC':(selected.length+1)+(parallel()?' replies + laptop summary':' separate replies');
     }
     $('mc-refresh').hidden=mode==='one'||busy||confirming||!!owner||checking||!!releasing;
     $('mc-manage').hidden=shared()||busy||confirming||checking||ready||!!owner;
@@ -61,7 +63,7 @@
       b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
       b.disabled=busy||confirming||!!releasing;
     }
-    for(const checkbox of bar.querySelectorAll('input'))checkbox.disabled=busy||confirming||!!owner||checking;
+    for(const checkbox of bar.querySelectorAll('input'))checkbox.disabled=busy||confirming||!!owner||checking||(checkbox.dataset.unavailable==='true'&&!checkbox.checked);
     $('mc-count').textContent=busy?Math.floor((Date.now()-operation.start)/1000)+'s elapsed':
       input.value.length>500?input.value.length.toLocaleString()+' / '+input.maxLength.toLocaleString():'Enter to send';
   }
@@ -76,27 +78,31 @@
   function showPeers(paused){
     bar.replaceChildren(device(laptop,laptop.model||'Qwen 4',laptop.online!==false));
     function update(){
-      ready=!paused&&laptop.online!==false&&selected.length===2&&selected.every(usable);
+      ready=!paused&&laptop.online!==false&&selected.length>0&&selected.length<=2&&!reconfirmPeers&&selected.every(usable);
       const unavailable=selected.find(d=>!usable(d));
       let reason='';
       if(paused)reason='Remote access is paused. Resume it in Agents.';
       else if(laptop.online===false)reason='The laptop model is unavailable. Check Models in Settings.';
-      else if(peers.length<2)reason='Connect two PCs in Agents to use All three.';
+      else if(!peers.length)reason='Connect another PC in Agents to compare replies.';
       else if(unavailable)reason=label(unavailable)+' · '+(unavailable.reason||'Check the PC in Agents, then refresh.');
-      else if(reconfirmPeers&&selected.length!==2)reason='The PC list or a registration changed. Select the PCs for this draft.';
-      else if(selected.length!==2)reason='Select two PCs to join the laptop.';
-      noticeHere(reason,!!reason);
+      else if(reconfirmPeers)reason='The PC list or a registration changed. Select the PCs for this draft.';
+      else if(!selected.length)reason='Select one or two PCs to join the laptop.';
+      else if(peers.length>selected.length&&peers.find(d=>!usable(d)))reason='Offline or busy PCs are left out.';
+      dialog.dataset.peers=String(selected.length);
+      noticeHere(reason,!ready);
       sync();
     }
     for(const d of peers){
       const item=device(d,!d.enabled?'Disabled':d.busy?'Busy':!d.online?'Offline':d.model||'Ready',!!usable(d));
-      if(peers.length>2||reconfirmPeers){
+      if(peers.length>1||reconfirmPeers||!selected.includes(d)){
         const wrap=node('label'), box=node('input');
-        box.type='checkbox';box.checked=selected.includes(d);
+        box.type='checkbox';box.checked=selected.includes(d);box.dataset.unavailable=String(!usable(d));
+        box.setAttribute('aria-label','Include '+label(d));
         box.onchange=()=>{
           if(box.checked&&selected.length===2){
             box.checked=false;noticeHere('Deselect one PC before adding another.');return;
           }
+          reconfirmPeers=false;
           selected=box.checked?[...selected,d]:selected.filter(a=>a!==d);
           update();
         };
@@ -135,8 +141,9 @@
         // A refresh can replace a PC without changing its name. Keep an
         // unsent draft pinned to each registration until explicitly reselected.
         const retained=peers.filter(d=>selected.some(p=>p.id===d.id&&p.revision===d.revision));
-        if(editing&&(retained.length!==selected.length||(peers.length===2&&retained.length<2)))reconfirmPeers=true;
-        selected=reconfirmPeers||editing?retained:peers.length===2?peers.slice():[];
+        if(editing&&retained.length!==selected.length)reconfirmPeers=true;
+        const eligible=peers.filter(usable);
+        selected=reconfirmPeers||editing?retained:eligible.length<=2?eligible:[];
         showPeers(info.paused);
       }
     }catch(e){
@@ -157,9 +164,9 @@
     $('mc-illustration').replaceChildren(uiIcon(icons[mode],34));
     showIntro();
     $('mc-privacy').textContent=mode==='one'?'Temporary · Laptop only · No Inbox or tools':
-      'Temporary · Only this text goes to the three PCs · No Inbox or tools';
+      shared()?'Temporary · Uses three PCs · No Inbox or tools':'Temporary · Selected PCs only · No Inbox or tools';
     input.maxLength=shared()?24000:8000;
-    input.placeholder=mode==='three'?'Ask all three models…':shared()?'Ask the shared model…':'Ask Qwen…';
+    input.placeholder=mode==='three'?'Ask the selected models…':shared()?'Ask the shared model…':'Ask Qwen…';
     dialog.dataset.mode=mode;
     void discover();
   }
@@ -187,7 +194,7 @@
       if(!slot)continue;
       const {card,body,rate}=slot;
       const loading=['running','loading','starting'].includes(r.status);
-      const text=r.answer||r.message||(r.status==='waiting'?'Waiting for the three replies…':
+      const text=r.answer||r.message||(r.status==='waiting'?(selected.length===2?'Waiting for the three replies…':'Waiting for both replies…'):
         loading?'Loading…':r.status==='cancelled'?'Stopped':'No answer returned.');
       if(body.textContent!==text)body.textContent=text;
       card.dataset.status=r.status;
@@ -276,7 +283,9 @@
             'Some models did not reply. You can keep chatting or start a new chat.';
           finish(op,msg,problem,!count);return;
         }
-        noticeHere(op.stopping?'Stopping…':summary?.status==='running'?'The laptop is combining the replies…':
+        const queued=answers.some(r=>r.id==='local'&&r.status==='waiting');
+        noticeHere(op.stopping?'Stopping…':queued?'Loading the laptop model. Your message is queued.':
+          summary?.status==='running'?'The laptop is combining the replies…':
           count?count+' of '+answers.length+' answers ready':'Waiting for the first answer…');
       }
       schedule(op,Date.now()-op.start>20000?1200:500);
@@ -449,6 +458,8 @@
   window.openModelChat=()=>{
     if(!state.token||$('shell').hidden||dialog.open)return;
     if(state.approval||state.busy){notice('Finish or stop the current reply before opening model chat.');return;}
+    if($('sidebar').classList.contains('open')){setWorkspaceMenu(false);$('menu').focus();}
+    clearWebSearch();
     dialog.showModal();
     choose('one');
     if(matchMedia('(pointer:fine)').matches)input.focus();

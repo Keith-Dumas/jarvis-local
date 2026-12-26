@@ -32,6 +32,9 @@ _LANGUAGES = {
     ".cs": "C#",
     ".go": "Go",
     ".java": "Java",
+    ".obj": "3D mesh",
+    ".glb": "GLB model",
+    ".stl": "STL model",
     ".kt": "Kotlin",
     ".swift": "Swift",
     ".rb": "Ruby",
@@ -125,13 +128,18 @@ def _discover(agent, *, versions=None):
 def _language(name):
     if name == "project.godot":
         return "Godot"
-    if name.lower().endswith(".jarvis.json"):
-        return "AI app"
     _, dot, extension = name.rpartition(".")
-    return _LANGUAGES.get(dot + extension.lower())
+    if not dot:
+        return None
+    extension = extension.lower()
+    if extension == "json" and name.lower().endswith(".jarvis.json"):
+        return "AI app"
+    return _LANGUAGES.get("." + extension)
 
 
-def _scan(files, protected, base=Path("."), *, include=None, check=None, versions=None):
+def _scan(
+    files, protected, base=Path("."), *, include=None, check=None, versions=None, suffix=None
+):
     """Bounded breadth-first scan. Never follow workspace links, even to other directories."""
     queue = deque([base])
     items, executables = [], {}
@@ -157,19 +165,26 @@ def _scan(files, protected, base=Path("."), *, include=None, check=None, version
                     if name.startswith(".") or not name.isprintable() or name in _SKIP:
                         continue
                     relative = prefix + name
-                    if relative in excluded or (include and not include(Path(relative))):
+                    if relative in excluded:
                         continue
                     try:
-                        # d_type usually distinguishes directories without a stat.
-                        # Still count skipped assets against the directory budget.
+                        # Reject irrelevant assets before allocating Path objects or
+                        # checking every component. Skips still use the scan budget.
                         directory = entry.is_dir(follow_symlinks=False)
-                        language = None if directory else _language(name)
-                        if (
-                            not directory
-                            and not language
-                            and not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]*", name)
-                        ):
-                            continue
+                    except OSError:
+                        continue
+                    if not directory and suffix is not None and not name.endswith(suffix):
+                        continue
+                    language = None if directory else _language(name)
+                    if (
+                        not directory
+                        and not language
+                        and ("." in name or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]*", name))
+                    ):
+                        continue
+                    if include and not include(Path(relative)):
+                        continue
+                    try:
                         info = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
@@ -396,6 +411,8 @@ def preview(agent, key):
     """Return text only to the local browser after a specific user selection."""
     with _selected(agent, key) as (item, fd, info):
         path = item["entry"]
+        if item["language"] in {"GLB model", "STL model"}:
+            raise ValueError("Open binary models in a 3D viewer.")
         lines, truncated = _source(fd, info.st_size)
         check = None
         if item["language"] != "Godot" and info.st_size <= _CHECK_BYTES:

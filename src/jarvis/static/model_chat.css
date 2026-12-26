@@ -156,3 +156,9 @@
   #mc-modes button {padding-block:6px}
   #mc-log {flex-basis:80px}
 }
+
+@media(min-width:841px){#model-chat[data-mode=three][data-peers="1"] .mc-replies{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:570px){
+  #model-chat .mc-info #mc-devices { flex-basis:min(152px,100%); }
+  #model-chat .mc-device strong { flex-shrink:0; max-width:100%; }
+}

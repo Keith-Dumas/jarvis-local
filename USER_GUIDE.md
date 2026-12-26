@@ -5,6 +5,18 @@ to jump to a page. On a narrow screen open the menu first. For first
 installation use [Getting started](GETTING_STARTED.md). For model providers,
 connections and tool permissions use the [model and tool sheet](MODEL_TOOLS.md).
 
+## Start a project from Home
+
+**Build software** opens the task editor. **My builds** reopens saved work.
+Use [Minecraft mods](MINECRAFT_MODS.md) to build a private recipe.
+**Start a project** includes [3D starter files](SCENE_EXPORT.md).
+[Ask anywhere](ASK_DESKTOP.md) works with text you choose to share.
+See [optional setup](OPTIONAL_SETUP.md) before using **Create image** or **Share with friends**.
+
+Click **Tokens** in Chat to adjust the current model. With local Qwen,
+**Maximum** allows a 65,536-token reply. Large replies can shrink to fit
+available memory. [See how the limits work](RELEASE_3_2.md).
+
 ## Finding a feature
 
 The sidebar opens **Home**, **Chat**, **Agents**, **Library** and **Settings**.

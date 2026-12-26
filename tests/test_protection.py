@@ -691,7 +691,8 @@ class ProtectionAPI(Sensors, test_cloud_team.TeamFixture):
         self.assertNotIn("PRIVATE_DEVICE", json.dumps(report))
         self.submit.assert_not_called()
         self.assertEqual(self.api("emergency", dict(scenario="devices"))["status"], "running")
-        _, _, prompt, mode, peers, tools, _ = self.submit.call_args.args
+        _, _, prompt, mode, peers, tools, _, guest_prompts = self.submit.call_args.args
+        self.assertIsNone(guest_prompts)
         self.assertEqual((mode, peers, tools), ("solo", [], False))
         self.assertIn("recent_PC_checks", prompt)
         for secret in (PC["revision"], PC["label"], "PRIVATE_DEVICE", "44:55", "192.0.2.8"):

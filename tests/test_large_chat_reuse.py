@@ -132,6 +132,14 @@ class LargeChatReuseTests(unittest.TestCase):
                 self.assertIsNone(self.slot.snapshot())
                 turn.resources.close.assert_called_once_with()
 
+    def test_manual_draft_switches_base_model_without_reusing_a_chat(self):
+        turn = self.runner(16384)
+        self.assertTrue(self.slot.park(17, turn))
+        self.assertIsNone(self.slot.take_for_draft("other", self.budget, threading.Event()))
+        self.assertIsNone(self.slot.snapshot())
+        turn.resources.close.assert_called_once_with()
+        turn.clear_prompt.assert_not_called()
+
     def test_park_requires_a_gpu_and_a_real_chat_id(self):
         for chat in (None, True, 1.0, "1", "team-x", 0, -1):
             with self.subTest(chat=chat):

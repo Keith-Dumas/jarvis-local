@@ -44,7 +44,7 @@ class WorkerDisconnectTests(unittest.TestCase):
         proc.stdin.close()  # Normal SSH completion of the request, not a cancellation.
         return proc
 
-    def accept(self, endpoint="/v1/chat/completions"):
+    def accept(self, endpoint="/v1/chat/completions", *, guest=False):
         model = self.enterContext(self.listener.accept()[0])
         model.settimeout(2)
         with model.makefile("rb") as stream:
@@ -56,6 +56,7 @@ class WorkerDisconnectTests(unittest.TestCase):
             self.assertIsNotNone(size)
             payload = json.loads(stream.read(size))
             self.assertEqual(payload["messages"][-1]["content"], ASK["prompt"])
+            self.assertIs(payload["stream"], guest)
         return model
 
     def assert_lock(self, *, held):
@@ -120,6 +121,54 @@ class WorkerDisconnectTests(unittest.TestCase):
                 else:
                     self.finish(proc, model)
                     self.assertEqual(json.loads(client.recv(4096))["answer"], "Ready")
+
+    def guest_stream(self, duration=1500):
+        proc = self.submit(dict(ASK, guest_ms=duration))
+        model = self.accept(guest=True)
+        model.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            b'data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"First fact."}}]}\n\n'
+        )
+        return proc, model
+
+    def test_guest_expiry_unblocks_stalled_socket_and_only_preserves_visible_text(self):
+        proc, model = self.guest_stream(350)
+        self.assertEqual(proc.wait(timeout=2), 0)
+        self.assertEqual(
+            json.loads(proc.stdout.read()),
+            dict(error="time_limit", draft="First fact.", token_limit=612, prompt_tokens=None),
+        )
+        self.assertEqual(model.recv(1), b"")
+        self.assertEqual(proc.stderr.read(), b"")
+        self.assert_lock(held=False)
+
+    def test_guest_disconnect_in_either_direction_must_not_look_like_expiry(self):
+        proc, model = self.guest_stream()
+        proc.stdout.close()
+        self.assert_abandoned(proc, model)
+        proc, model = self.guest_stream()
+        model.close()
+        self.assertEqual(proc.wait(timeout=2), 0)
+        self.assertEqual(
+            json.loads(proc.stdout.read()), dict(error="Worker unavailable or response incomplete")
+        )
+        self.assert_lock(held=False)
+
+    def test_guest_stop_and_token_limit_preserve_their_distinct_results(self):
+        for finish in ("stop", "length"):
+            proc, model = self.guest_stream()
+            event = dict(
+                choices=[dict(delta=dict(content=" Last."), finish_reason=finish)],
+                timings=dict(predicted_n=612),
+            )
+            model.sendall(b"data: " + json.dumps(event).encode() + b"\n\ndata: [DONE]\n\n")
+            self.assertEqual(proc.wait(timeout=2), 0)
+            result = json.loads(proc.stdout.read())
+            self.assertEqual(result["tokens"], 612)
+            self.assertEqual(result["answer" if finish == "stop" else "draft"], "First fact. Last.")
+            self.assertEqual(result.get("error"), None if finish == "stop" else "response_limit")
+            self.assert_lock(held=False)
 
     def test_reply_pipe_already_closed_never_reaches_model(self):
         proc = self.launch()

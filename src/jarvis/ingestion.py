@@ -85,12 +85,34 @@ def _read_document(path: Path, raw: bytes | None = None) -> tuple[str, str]:
 # Preserve str.splitlines() boundaries (including CRLF and Unicode separators)
 # without materializing every line and line number for a multi-MiB export.
 _LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+_LINE_BLOCK = 16 * 1024
 
 
 def _line_pieces(text, max_chars):
     start = 0
     number = 1
-    for match in _LINE_BREAK.finditer(text):
+    # Use the native splitter on small blocks. A cut immediately after LF
+    # never tears a CRLF pair, even when it straddles a block boundary.
+    while start < len(text):
+        end = min(start + _LINE_BLOCK, len(text))
+        if end < len(text):
+            end = text.rfind("\n", start, end) + 1
+            if end <= start:
+                break
+        for line in text[start:end].splitlines():
+            if len(line) <= max_chars:
+                yield number, line
+            else:
+                for pos in range(0, len(line), max_chars):
+                    yield number, line[pos : pos + max_chars]
+            number += 1
+        start = end
+
+    if start == len(text):
+        return
+    # No LF within the block. Stream unusually long lines and files using
+    # only other separators without copying an unbounded suffix.
+    for match in _LINE_BREAK.finditer(text, start):
         end = match.start()
         for pos in range(start, max(start + 1, end), max_chars):
             yield number, text[pos : min(pos + max_chars, end)]

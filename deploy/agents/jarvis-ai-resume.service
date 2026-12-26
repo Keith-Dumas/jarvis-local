@@ -1,0 +1,18 @@
+[Unit]
+Description=Resume the existing JARVIS AI reservation at login
+ConditionPathExists=%h/.local/share/jarvis-compute/run/ai-role.json
+ConditionPathExists=%h/.local/share/jarvis-compute/resume-ai.pin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB %h/.local/share/jarvis-compute/resume_ai.py
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+TimeoutStartSec=25
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

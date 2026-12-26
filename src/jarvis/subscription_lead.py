@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -79,7 +80,17 @@ class Receipt:
             raise ValueError("Paste only the permitted role letters in worker order.")
 
 
-def checked_text(app, text):
+# A Python environment lookup names a variable without including its value.
+# Match a whole statement only. No fallback values, comments or other calls.
+_GUEST_ENV_LOOKUP = re.compile(
+    r"^([ \t]*[a-zA-Z_]\w*[ \t]*)=(?=[ \t]*os\."
+    r"""(?:getenv\((["'])[A-Z_][A-Z0-9_]{0,127}\2\)"""
+    r"""|environ\[(["'])[A-Z_][A-Z0-9_]{0,127}\3\])[ \t]*\r?$)""",
+    re.MULTILINE,
+)
+
+
+def checked_text(app, text, *, guest_reply=False):
     """Guard all text shared outside JARVIS, even a manually copied review."""
     if type(text) is not str or not text.strip() or "\x00" in text:
         raise ValueError("Provide a non-empty text response.")
@@ -89,6 +100,10 @@ def checked_text(app, text):
         raise ValueError("Use valid UTF-8 text.") from None
     if any(token and token in text for token in (app.token, app.agent_token)):
         raise ValueError("Remove authentication tokens before sharing.")
+    if guest_reply:
+        # Only ignore the assignment operator for this scan. Keep checking
+        # both names and the rest of the reply for keys and literal secrets.
+        text = _GUEST_ENV_LOOKUP.sub(r"\1 ", text)
     openai_lead.reject_credentials(text)
 
 

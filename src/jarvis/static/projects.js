@@ -9,6 +9,14 @@ const projectsNotice=node('p','','notice');projectsNotice.id='projects-notice';p
 projectsDialog.append(projectsNotice);
 const projectsGrid=node('div',undefined,'projects-grid');const projectsNav=node('div',undefined,'projects-picker');const projectDetail=node('div');projectDetail.id='project-detail';projectsGrid.append(projectsNav,projectDetail);projectsDialog.append(projectsGrid);document.body.append(projectsDialog);
 function psafe(fn){return async event=>{const id=projectState.id;try{projectsNotice.textContent='';await fn(event);}catch(error){if(id===projectState.id)projectsNotice.textContent=error.message;}};}
+function startProjectChat(project){
+  if(state.busy||state.approval||state.transcriptLoading)throw new Error('Finish or stop the current chat first.');
+  if($('prompt').value)throw new Error('Chat already has a draft. Send or clear it first.');
+  newConversation(project);
+  $('prompt').value='Show my project decisions and next steps';
+  $('prompt').dispatchEvent(new Event('input',{bubbles:true}));
+  $('prompt').focus();
+}
 function pbutton(label,fn){const button=node('button',label,'quiet');button.type='button';button.onclick=psafe(fn);return button;}
 function pfield(form,label,id,multiline=false){const wrap=node('label',label);const input=node(multiline?'textarea':'input');input.id=id;input.maxLength=multiline?2000:120;wrap.append(input);form.append(wrap);return input;}
 function projectDirty(){return !!projectDetail.querySelector('form[data-dirty="true"]');}
@@ -59,7 +67,7 @@ async function renderProject({preserveDirty=false}={}){
   projectDetail.replaceChildren(node('h2',project.name),node('p',project.description),node('small',project.status==='active'?'Active project':'Archived · sources, notes and history are preserved. Restore in Settings before changing this project.'));
   const actions=node('div',undefined,'dialog-actions project-header');
   actions.append(pbutton('Continue project',()=>{selectProjectSection('overview');return refreshProjectOverview();}));
-  const chat=pbutton('Chat with this project',()=>{if(state.busy)throw new Error('Finish or stop the current chat first.');newConversation(project);$('prompt').value='Show my project decisions and next steps';$('prompt').focus();});chat.disabled=project.status!=='active';actions.append(chat);
+  const chat=pbutton('Chat with this project',()=>startProjectChat(project));chat.disabled=project.status!=='active';actions.append(chat);
   const draft=pbutton('Draft project continuity note',async()=>{await api('continuity/enqueue',{kind:'summary',scope:{query:'',filters:{project_id:project.id}}});projectsNotice.textContent='Draft queued. Monitor Activity → Background jobs, then review this project’s Notes.';});draft.disabled=project.status!=='active';actions.append(draft,pbutton('Search / index project',async()=>{await loadProjectChoices();for(const [key,input] of Object.entries(filterFields))input.value=key==='project_id'?project.id:'';semanticToggle.checked=false;selectLibrarySection('search');updateKnowledgeFilters();await refreshContinuity();searchKnowledge.requestSubmit();}),pbutton('Refresh',renderProject));projectDetail.append(actions);
   createProjectSections();renderProjectSettings(project);renderProjectEvidence(project,version);renderProjectItems(project);renderProjectChatsControls(project);renderProjectNotesControls(project);
   for(const form of retained){const replacement=document.getElementById(form.id);if(replacement?.tagName==='FORM'){replacement.replaceWith(form);const details=form.closest('details');if(details)details.open=true;}}

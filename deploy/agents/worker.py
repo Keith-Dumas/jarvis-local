@@ -32,6 +32,7 @@ COUNT_PATH = "/v1/chat/completions/input_tokens"
 _LEGACY_COUNT = object()
 LEGACY_DRAFT_TOKENS = 1536
 MAX_GENERATION_SECONDS = 1800
+MAX_GUEST_MS = 4 * 60 * 60 * 1000
 MAX_RESPONSE_CHARS = 65536
 REASONING_CPU = (
     "qwen4-35-iq4-cpu",
@@ -84,7 +85,7 @@ PROFILES = {
     ),
     "nine": ("Qwen3.5 9B Q4", 99, 6, ["reasoning", "review", "coding"]),
     "coder": ("Qwen3-Coder 30B A3B", 9, 6, ["coding", "review", "reasoning"]),
-    "dell": ("Qwen3-Coder 30B A3B CPU", 0, 4, ["coding", "review"]),
+    "worker2": ("Qwen3-Coder 30B A3B CPU", 0, 4, ["coding", "review"]),
     "cpu": ("Qwen3.5 9B Q4 CPU", 0, 6, ["reasoning", "review"]),
     "tiny2": ("Qwen3.5 2B Heretic Q4_K_M CPU", 0, 4, ["review", "summarize", "text"]),
     "tiny4": ("Qwen3.5 4B Heretic Q4_K_M CPU", 0, 4, ["review", "summarize", "text"]),
@@ -197,6 +198,108 @@ def call(path, body=None):
         client.close()
 
 
+def _read_stream(response, deadline, max_chars):
+    """Collect plain assistant deltas only. Never salvage a broken SSE stream."""
+    parts = []
+    size = 0
+    remaining_bytes = 16 * 1024 * 1024
+    finish = None
+    final = {}
+    while time.monotonic() < deadline:
+        try:
+            line = response.readline(1048577)
+        except (OSError, http.client.HTTPException):
+            if time.monotonic() < deadline:
+                raise
+            break
+        if time.monotonic() >= deadline:
+            break
+        remaining_bytes -= len(line)
+        if not line or len(line) > 1048576 or remaining_bytes < 0:
+            raise ValueError
+        if not line.strip() or line.startswith(b":"):
+            continue
+        if not line.startswith(b"data:"):
+            raise ValueError
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            if finish is None:
+                raise ValueError
+            message = dict(role="assistant", content="".join(parts))
+            return dict(choices=[dict(finish_reason=finish, message=message)], **final)
+        record = json.loads(data)
+        (choice,) = record["choices"]
+        delta = choice["delta"]
+        if (
+            finish is not None
+            or not isinstance(delta, dict)
+            or delta.get("role", "assistant") != "assistant"
+            or delta.get("tool_calls") not in (None, [])
+            or delta.get("function_call") is not None
+            or delta.get("refusal") not in (None, "")
+        ):
+            raise ValueError
+        finish = choice.get("finish_reason")
+        if finish not in (None, "stop", "length"):
+            raise ValueError
+        text = delta.get("content")
+        if text is not None:
+            if not isinstance(text, str) or "\x00" in text:
+                raise ValueError
+            size += len(text)
+            if size > max_chars:
+                raise ValueError
+            if text:
+                parts.append(text)
+        if finish is not None:
+            final = {k: record[k] for k in ("timings", "usage") if k in record}
+    # Only a locally measured deadline permits returning an unfinished prefix.
+    # An interrupted prefix has no trustworthy generated token count.
+    return dict(error="time_limit", draft="".join(parts))
+
+
+def _stream_chat(request, deadline, max_chars):
+    """Unblock even a stalled generation at its negotiated monotonic deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return dict(error="time_limit", draft="")
+    client = Local("localhost", timeout=remaining)
+    try:
+        client.request(
+            "POST",
+            "/v1/chat/completions",
+            json.dumps(request, ensure_ascii=False).encode(),
+            {"Content-Type": "application/json"},
+        )
+        # HTTPConnection can relinquish its socket when the server sends
+        # Connection: close. Retain a handle until the reader has returned.
+        with client.sock.dup() as handle:
+
+            def interrupt():
+                try:
+                    handle.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            timer = threading.Timer(max(0, deadline - time.monotonic()), interrupt)
+            timer.daemon = True
+            timer.start()
+            try:
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        raise ValueError
+                    return _read_stream(response, deadline, max_chars)
+            finally:
+                timer.cancel()
+                timer.join()
+    except (OSError, http.client.HTTPException):
+        if time.monotonic() < deadline:
+            raise
+        return dict(error="time_limit", draft="")
+    finally:
+        client.close()
+
+
 def prompt_tokens(request):
     """Count long inputs using the actual local model and its chat template."""
     try:
@@ -272,6 +375,7 @@ def answer(body):
             capabilities=caps,
             expires=expires,
             draft_tokens=MAX_DRAFT_TOKENS,
+            guest_deadline=True,
             **extended,
         )
     if "context_tokens" in body:
@@ -285,7 +389,15 @@ def answer(body):
     else:
         # Unmodified hubs check reductions against the original 8K window.
         context = CONTEXT_TOKENS
-    if set(body) != {"type", "prompt", "limit", *extended} or body["type"] != "ask":
+    allowed = {"type", "prompt", "limit", *extended}
+    deadline = None
+    if "guest_ms" in body:
+        duration = body["guest_ms"]
+        if type(duration) is not int or not 1 <= duration <= MAX_GUEST_MS:
+            raise ValueError
+        deadline = time.monotonic() + duration / 1000
+        allowed.add("guest_ms")
+    if set(body) != allowed or body["type"] != "ask":
         raise ValueError
     prompt = body["prompt"]
     if (
@@ -304,7 +416,7 @@ def answer(body):
         request = dict(
             model="jarvis-worker",
             temperature=0,
-            stream=False,
+            stream=deadline is not None,
             cache_prompt=False,
             chat_template_kwargs={
                 "enable_thinking": (
@@ -333,7 +445,13 @@ def answer(body):
             if count is None or capacity - count < min(limit, 512):
                 return dict(error="context_limit", **extended)
             limit = min(limit, capacity - count)
-        reply = call("/v1/chat/completions", dict(request, max_tokens=limit))
+        max_chars = MAX_RESPONSE_CHARS if limit > LEGACY_DRAFT_TOKENS else 16000
+        if deadline is None:
+            reply = call("/v1/chat/completions", dict(request, max_tokens=limit))
+        else:
+            reply = _stream_chat(dict(request, max_tokens=limit), deadline, max_chars)
+            if reply.get("error") == "time_limit":
+                return dict(reply, token_limit=limit, prompt_tokens=count, **extended)
     (choice,) = reply["choices"]
     msg = choice["message"]
     reason = choice.get("finish_reason")
@@ -346,7 +464,6 @@ def answer(body):
     ):
         raise ValueError
     text = msg.get("content")
-    max_chars = MAX_RESPONSE_CHARS if limit > LEGACY_DRAFT_TOKENS else 16000
     valid = isinstance(text, str) and text.strip() and len(text) <= max_chars and "\x00" not in text
     timing = reply.get("timings", {})
     stats = dict(
@@ -396,7 +513,7 @@ def serve():
     # Legacy CPU and GPU profiles share files. Other profiles use their own files.
     weights = {
         "cpu": "nine",
-        "dell": "coder",
+        "worker2": "coder",
         **{name: name + "-00001-of-00002" for name in TWO_SHARD},
     }.get(profile, profile)
     SOCKET.unlink(missing_ok=True)
@@ -516,6 +633,13 @@ if __name__ == "__main__":
                 signal.alarm(8)
             if type(request.get("limit")) is int and request["limit"] > LEGACY_DRAFT_TOKENS:
                 signal.alarm(MAX_GENERATION_SECONDS + 15)
+            duration = request.get("guest_ms")
+            if (
+                request.get("type") == "ask"
+                and type(duration) is int
+                and 1 <= duration <= MAX_GUEST_MS
+            ):
+                signal.alarm((duration + 999) // 1000 + 15)
             print(json.dumps(answer(request), ensure_ascii=False, allow_nan=False))
         except Exception:
             print('{"error":"Worker unavailable or response incomplete"}')

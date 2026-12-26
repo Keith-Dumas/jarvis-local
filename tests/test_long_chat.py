@@ -77,6 +77,18 @@ class LongChatTests(test_release.Fixture):
         self.assertEqual(self.db.context_history(conversation, 6, exact), complete[-2:])
         self.assertEqual(self.db.context_history(conversation, 6, exact - 1), [])
 
+    def test_only_native_supports_64k_and_requires_space_for_input(self):
+        native = save_token_budget(self.db, 1048576, 65536, native=True)
+        self.assertEqual(self.agent.chat_budget(qwen4.MODEL, "classic"), native)
+        for context, answer, local in (
+            (131072, 65536, False),
+            (131072, 65537, True),
+            (65536, 65536, True),
+        ):
+            with self.assertRaises(ValueError):
+                save_token_budget(self.db, context, answer, native=local)
+        self.assertEqual(self.agent.chat_budget(qwen4.MODEL, "classic"), native)
+
 
 class LongStreamTests(unittest.TestCase):
     def test_small_chunks_do_not_consume_the_text_budget_with_repeated_headers(self):
@@ -91,6 +103,17 @@ class LongStreamTests(unittest.TestCase):
         ]:
             with self.assertRaisesRegex(StreamError, "256 KiB"):
                 MessageAccumulator().add(chunk)
+
+    def test_full_multibyte_64k_response_and_end_frames_preserve_metadata_bounds(self):
+        acc = MessageAccumulator(long_reply=True)
+        for _ in range(65536):
+            acc.add({"content": "a☀️"})
+        acc.add({})
+        self.assertEqual(acc.finish()["content"], "a☀️" * 65536)
+        with self.assertRaisesRegex(StreamError, "256 KiB"):
+            acc.add({"tool_calls": [{"function": {"arguments": "x" * 262144}}]})
+        with self.assertRaisesRegex(StreamError, "1024 KiB"):
+            MessageAccumulator(long_reply=True).add({"content": "x" * 1048577})
 
     def test_actual_prompt_size_controls_growth(self):
         for tokens, expected in [(3000, 16384), (10000, 32768), (None, 32768)]:

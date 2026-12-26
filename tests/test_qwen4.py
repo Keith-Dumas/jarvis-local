@@ -329,6 +329,94 @@ class Qwen4Tests(unittest.TestCase):
             )
         self.assert_cleanup()
 
+    def test_large_chat_reply_starts_at_131k_without_a_second_launch(self):
+        self.client.context_tokens = qwen4.MAX_CONTEXT
+        self.client.response_tokens = 65536
+        with (
+            patch.object(qwen4, "free_vram_mib", return_value=5700),
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 39}),
+            patch.object(qwen4, "gpu_snapshot", return_value={"state": "observed"}) as observe,
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", side_effect=AssertionError("unneeded count")),
+        ):
+            for tools in (None, [tool.schema() for tool in TOOL_DEFINITIONS]):
+                list(turn.chat_stream([{"role": "user", "content": "Hi"}], tools))
+                self.assertEqual(turn.window, 131072)
+                self.assertEqual(turn.last_reply_limit, 65536)
+                request = json.loads((self.folder / "incoming.json").read_text())
+                self.assertEqual(request["max_tokens"], 65536)
+                self.assertEqual(request.get("tools"), tools)
+            observe.assert_called_once()
+        self.assert_cleanup()
+
+    def test_large_chat_fits_only_output_to_preload_capacity_and_recounts_each_round(self):
+        self.client.context_tokens = 131072
+        self.client.response_tokens = 65536
+        schemas = [tool.schema() for tool in TOOL_DEFINITIONS]
+        with (
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", side_effect=[2048, 3072]) as count,
+        ):
+            turn._grow(131072, time.monotonic() + 4)
+            self.assertEqual(turn.window, 32768)
+            address = turn.address
+            for suffix, expected in (("", 30720), (" again", 29696)):
+                messages = [{"role": "user", "content": "Save the cedar fixture" + suffix}]
+                result = list(turn.chat_stream(messages, schemas))
+                self.assertEqual(
+                    result[-1]["message"]["tool_calls"][0]["function"]["name"], "write_file"
+                )
+                measured = json.loads(count.call_args.args[0])
+                request = json.loads((self.folder / "incoming.json").read_text())
+                self.assertEqual(measured["tools"], schemas)
+                self.assertEqual(measured["messages"], messages)
+                self.assertEqual(request, {**measured, "max_tokens": expected})
+                self.assertEqual(turn.last_reply_limit, expected)
+                self.assertEqual(turn.response_tokens, 65536)
+                self.assertEqual(turn.address, address)
+        self.assert_cleanup()
+
+    def test_large_chat_never_sends_unverified_or_full_tool_prompt(self):
+        self.client.context_tokens = 131072
+        self.client.response_tokens = 65536
+        with self.client.qwen_turn(threading.Event()) as turn:
+            for count in (None, 32768, 40000):
+                with (
+                    self.subTest(count=count),
+                    patch.object(turn, "_prompt_tokens", return_value=count),
+                    self.assertRaisesRegex(StreamError, "Shorten the input") as error,
+                ):
+                    list(
+                        turn.chat_stream(
+                            [{"role": "user", "content": "Save the cedar fixture"}],
+                            [tool.schema() for tool in TOOL_DEFINITIONS],
+                            required_tool="write_file",
+                        )
+                    )
+                if count:
+                    self.assertIsInstance(error.exception, qwen4.ContextLimit)
+                self.assertEqual(turn.last_reply_limit, 0)
+                self.assertFalse((self.folder / "incoming.json").exists())
+        self.assert_cleanup()
+
+    def test_autofit_leaves_regular_chat_and_tool_agent_limits_unchanged(self):
+        self.client.context_tokens = 131072
+        for reply, agent in ((32768, False), (65536, True)):
+            self.client.response_tokens = reply
+            with (
+                self.subTest(reply=reply, agent=agent),
+                self.client.qwen_turn(threading.Event()) as turn,
+                self.assertRaisesRegex(StreamError, "GPU memory"),
+            ):
+                turn.fit_reply = agent
+                list(
+                    turn.chat_stream(
+                        [{"role": "user", "content": "Hi"}],
+                        [tool.schema() for tool in TOOL_DEFINITIONS],
+                    )
+                )
+        self.assertFalse((self.folder / "incoming.json").exists())
+
     def test_long_window_fits_only_opted_in_text_and_still_checks_memory(self):
         messages = [{"role": "user", "content": "x" * 70000}]
         schemas = [tool.schema() for tool in TOOL_DEFINITIONS]

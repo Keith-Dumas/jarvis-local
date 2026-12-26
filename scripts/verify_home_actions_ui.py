@@ -48,8 +48,20 @@ def first_run(page, server):
     home = page.locator("#home-dialog")
     sample = page.locator("#home-sample")
     expect(sample).to_be_visible()
+
+    def open_setup():
+        summary = home.get_by_text("How to get started", exact=True)
+        expect(summary).to_be_visible()
+        if not summary.evaluate("el => el.parentElement.open"):
+            summary.click()
+
+    open_setup()
     expect(home.get_by_text("Set up local chat", exact=True)).to_be_visible()
     expect(home.locator(".home-metrics")).to_have_count(0)
+    inspect = home.get_by_role("button", name="Inspect memory", exact=True)
+    inspect.focus()
+    page.evaluate("() => refreshHome()")
+    expect(inspect).to_be_focused()
     output = os.getenv("JARVIS_PREVIEW_DIR")
     for theme in ("dark", "light"):
         if page.locator("html").get_attribute("data-theme") != theme:
@@ -70,7 +82,7 @@ def first_run(page, server):
     models_window = page.locator("#model-chat")
     for width in (320, 1280):
         page.set_viewport_size({"width": width, "height": 760})
-        chooser = home.get_by_role("button", name="Chat with models", exact=True)
+        chooser = home.get_by_role("button", name="Model Chat", exact=True)
         chooser.press("Enter")
         expect(models_window).to_be_visible()
         page.keyboard.press("Escape")
@@ -83,7 +95,7 @@ def first_run(page, server):
         page.keyboard.press("Escape")
         page.locator("#help-button").click()
         page.locator("#getting-started").get_by_role(
-            "button", name="Chat with models", exact=True
+            "button", name="Model Chat", exact=True
         ).click()
         expect(models_window).to_be_visible()
         page.keyboard.press("Escape")
@@ -92,7 +104,9 @@ def first_run(page, server):
         if menu.is_visible():
             menu.click()
         nav = page.locator("#workspace-nav")
-        expect(nav.get_by_role("button")).to_have_count(6)
+        expect(nav.get_by_role("button")).to_have_count(9)
+        for quick in ("#nav-models", "#prompt-studio-open", "#nav-server"):
+            expect(nav.locator(quick)).to_be_visible()
         more = page.locator("#workspace-more")
         more.press("Enter")
         expect(more).to_have_attribute("aria-expanded", "true")
@@ -117,13 +131,16 @@ def first_run(page, server):
         ("Check models", "#settings-section-models"),
         ("Inspect memory", "#memory-section-approved"),
         ("Search library", "#knowledge-query"),
-        ("Open chat", "#prompt"),
+        ("Personal chat", "#prompt"),
     ]:
         page.locator("#open-home").click()
+        if label != "Personal chat":
+            open_setup()
         home.get_by_role("button", name=label, exact=True).click()
         expect(page.locator(target)).to_be_visible()
     models.append("fixture-chat")
     page.reload()
+    open_setup()
     expect(home.get_by_text("Start a conversation", exact=True)).to_be_visible()
     expect(home.get_by_role("button", name="Choose a model")).to_be_visible()
     assert not errors, errors
@@ -156,6 +173,29 @@ def exercise(page, server):
         expect(draft).to_have_value("Keep this private draft in the normal chat.")
     page.locator("#open-home").click()
     output = os.getenv("JARVIS_PREVIEW_DIR")
+    home = page.locator("#home-dialog")
+    main = home.locator(".hub-actions")
+    expect(main.get_by_role("button")).to_have_count(6)
+    for label in (
+        "Build software",
+        "Minecraft mods",
+        "Create image",
+        "Start a project",
+        "Ask anywhere",
+        "Share with friends",
+    ):
+        expect(main.get_by_role("button", name=label, exact=True)).to_be_visible()
+    # Both shortcuts open the destination directly, without posting the chat draft.
+    home.get_by_role("button", name="My builds", exact=True).click()
+    expect(page.locator("#build-shelf")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#build-shelf")).to_be_hidden()
+    home.get_by_role("button", name="Minecraft mods", exact=True).click()
+    expect(page.locator("#mod-quick")).to_be_visible()
+    expect(page.locator("#mod-profile")).to_be_visible()
+    page.locator("#hub-close").click()
+    expect(draft).to_have_value("Keep this private draft in the normal chat.")
+    home.get_by_text("More actions and settings", exact=True).click()
     shortcuts = page.get_by_role("group", name="Quick actions")
     expect(shortcuts.get_by_role("button")).to_have_count(6)
     for width in (320, 390, 768, 1080, 1280):
@@ -174,6 +214,10 @@ def exercise(page, server):
         )
         if output:
             page.screenshot(path=str(Path(output) / f"home-{width}.png"))
+    page.locator("#home-build").click()
+    expect(page.locator("#agent-prompt")).to_be_focused()
+    expect(page.locator("#agent-stage")).to_be_empty()
+    page.locator("#open-home").click()
     page.locator("#home-go-agents").click()
     panel = page.locator("#agent-panel")
     panel.locator(".agent-picks button").last.click()
@@ -275,7 +319,10 @@ def main():
             finally:
                 server.shutdown()
                 thread.join(2)
-    print("Verified Home, device selection, USB status, history, and keyboard navigation.")
+    print(
+        "Verified Home shortcuts, setup focus, device selection, USB status, "
+        "history and keyboard navigation."
+    )
 
 
 if __name__ == "__main__":

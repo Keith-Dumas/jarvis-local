@@ -545,27 +545,246 @@ const computeView=(()=>{
     fields[3].disabled=queue.disabled||fields[2].value==='1';
     submit.disabled=schedule.hidden||writing||!schedulePlan()||queue.disabled;
   }
+  const build=$('remote-python-panel'), part=name=>$('remote-python-'+name);
+  let ticket=null, checking=false, paused=false, generation=0;
+  function checkMessage(message='',output=''){
+    part('status').textContent=message;
+    part('status').hidden=!message;
+    part('output').textContent=output;
+    part('output').hidden=!output;
+  }
+  function checkSelection(){
+    return Array.from(part('files').querySelectorAll('input:checked'),b=>b.value);
+  }
+  function checkButtons(){
+    if(!build||build.hidden)return;
+    const disabled=paused||checking;
+    for(const el of build.querySelectorAll('input,button,select'))el.disabled=disabled;
+    part('run').disabled=disabled||!ticket;
+    const count=checkSelection().length;
+    part('preview').disabled=disabled||!count||count>64;
+    part('preview').textContent=count?'Preview '+count+' selected':'Preview selection';
+  }
+  function discardCheck(){
+    if(!build)return;
+    ticket=null;
+    part('confirm').hidden=true;
+    part('manifest').replaceChildren();
+  }
+  function clearCheck(){
+    if(!build)return;
+    ++generation;
+    discardCheck();
+    part('selection').hidden=true;
+    part('filter').value='';
+    for(const row of part('files').querySelectorAll('label'))row.remove();
+    part('root').textContent='';
+    checkMessage();
+  }
+  function renderCheck(info){
+    if(!build)return;
+    const before=build.hidden;
+    build.hidden=!info;
+    const blocked=!!info?.blocked;
+    if(before===build.hidden&&paused===blocked)return;
+    paused=blocked;
+    if(build.hidden||paused)clearCheck();
+    checkMessage(paused?'Project checks need Ask permissions, remote access and Compute enabled.':'');
+    checkButtons();
+  }
+  function showFiles(info){
+    part('filter').value='';
+    part('root').textContent=info.workspace;
+    for(const row of part('files').querySelectorAll('label'))row.remove();
+    const rows=document.createDocumentFragment();
+    for(const path of info.files){
+      const label=document.createElement('label'), box=document.createElement('input');
+      box.type='checkbox';
+      box.value=path;
+      label.append(box,document.createTextNode(path));
+      rows.append(label);
+    }
+    part('files').append(rows);
+    part('selection').hidden=!info.files.length;
+    checkMessage(!info.files.length?'No eligible Python files in this workspace.':
+      info.truncated?'Showing a limited selection. Use a smaller workspace to see more.':
+      'Choose up to 64 files, including the modules your tests import.');
+  }
+  async function requestCheck(action){
+    if(!visible()||checking||paused||build.hidden)return;
+    const body={action};
+    if(action==='preview'){
+      body.paths=checkSelection();
+      body.mode=part('mode').value;
+    }
+    if(action==='run'){
+      if(!ticket)return;
+      body.ticket=ticket;
+      body.confirmed=true;
+    }
+    discardCheck();
+    const id=++generation;
+    checking=true;
+    checkButtons();
+    checkMessage({check:'Checking connection…',list:'Listing local files…',preview:'Checking files locally…',run:'Running on the other PC…'}[action]);
+    try{
+      const result=await api('compute/build-check',body);
+      if(id!==generation||!visible())return;
+      if(action==='check')checkMessage(result.online?'Connected. Offline checks are ready.':'The build PC is unavailable.');
+      if(action==='list')showFiles(result);
+      if(action==='preview'){
+        ticket=result.ticket;
+        const mode=body.mode==='test'?'Unit tests':'Syntax only';
+        part('total').textContent=mode+' · '+result.files.length+' files · '+result.bytes.toLocaleString()+' bytes';
+        for(const file of result.files){
+          const row=document.createElement('li');
+          row.textContent=file.path+' · '+file.bytes.toLocaleString()+' bytes';
+          part('manifest').append(row);
+        }
+        part('confirm').hidden=false;
+        checkMessage('Nothing sent yet. This preview expires shortly.');
+        part('run').scrollIntoView({block:'nearest'});
+      }
+      if(action==='run'){
+        const labels={passed:'Passed',failed:'Failed',no_tests:'No tests ran',timeout:'Timed out',output_limit:'Output limit reached'};
+        checkMessage((labels[result.status]||'Check finished')+' · '+result.seconds+' s',result.output);
+      }
+    }catch(error){
+      if(id===generation)checkMessage(error.message);
+    }finally{
+      checking=false;
+      checkButtons();
+    }
+  }
+  if(build){
+    for(const [name,action] of Object.entries({health:'check',list:'list',preview:'preview',run:'run'})){
+      part(name).onclick=()=>requestCheck(action);
+    }
+    part('back').onclick=()=>{discardCheck();checkMessage('Cancelled. No files sent.');checkButtons();};
+    part('filter').oninput=()=>{
+      const query=part('filter').value.trim().toLowerCase();
+      for(const row of part('files').querySelectorAll('label'))row.hidden=!row.textContent.toLowerCase().includes(query);
+    };
+    part('selection').onchange=event=>{
+      if(event.target===part('filter'))return;
+      discardCheck();
+      checkMessage(checkSelection().length>64?'Select at most 64 files.':'');
+      checkButtons();
+    };
+    build.ontoggle=()=>{if(!build.open){clearCheck();checkButtons();}};
+  }
+  const researchPanel=$('research-panel'), route=$('research-route'), check=$('research-check');
+  let researchBusy=false;
+  function renderResearch(info, message=''){
+    if(!researchPanel)return;
+    const descriptions={
+      auto:'Your research PC reads and ranks public pages. Quick searches and single links stay on the laptop.',
+      all:'Your research PC handles public searches and page reads. The laptop takes over if the PC is unavailable.',
+      local:'The laptop handles all public searches and page reads.'
+    };
+    researchPanel.hidden=!info||!Object.hasOwn(descriptions,info.mode);
+    if(researchPanel.hidden)return;
+    const blocked=info.blocked===true;
+    const changed=route.value!==info.mode||route.disabled!==blocked;
+    route.value=info.mode;
+    route.disabled=blocked||researchBusy;
+    check.disabled=route.disabled||info.mode==='local';
+    $('research-description').textContent=descriptions[blocked?'local':info.mode]+
+      ' This setting applies to JARVIS and Model Chat. Only the public query goes to the research PC.';
+    const line=$('research-status');
+    if(blocked)line.textContent='Remote research paused';
+    else if(message||changed)line.textContent=message;
+    line.hidden=!line.textContent;
+  }
+  async function researchAction(action){
+    if(researchBusy||!visible())return;
+    researchBusy=route.disabled=check.disabled=true;
+    const status=$('research-status');
+    status.hidden=false;
+    status.textContent=action==='check'?'Checking connection…':'Saving…';
+    let info=current?.research, message;
+    try{
+      info=await api('compute/research',{action});
+      if(current)current.research=info;
+      message=action!=='check'?'Saved':info.online?'Connected · Research PC is ready':'Unavailable · The laptop will handle searches';
+    }catch{
+      message='Unable to confirm. Refresh Compute to check.';
+    }finally{
+      researchBusy=false;
+      renderResearch(info,message);
+    }
+  }
+  if(researchPanel){
+    route.onchange=()=>researchAction(route.value);
+    check.onclick=()=>researchAction('check');
+  }
+  // Keep device status, role switching and Stop immediately usable. Optional
+  // panels load alongside the first status GET, never on a background poll.
+  const modules=[
+    ['computeEarnings','/compute_earnings.js'],['computeGpu','/compute_gpu.js'],
+    ['computePool','/compute_pool.js'],['computeSpare','/compute_spare.js']
+  ];
+  const missing=([name])=>typeof window[name]?.render!=='function';
+  let pendingModules=0,moduleWarning;
+  function loadModules(){
+    if(!visible()||pendingModules||!$('compute-modules'))return;
+    const needed=modules.filter(missing);
+    if(!needed.length)return;
+    pendingModules=needed.length;
+    function settled(event){
+      if(event.type==='error')event.target.remove();
+      if(--pendingModules)return;
+      if(modules.some(missing)){
+        if(!moduleWarning){
+          moduleWarning=node('p','Some Compute panels could not load. Select Refresh to retry.','muted');
+          moduleWarning.setAttribute('role','status');
+          warning.after(moduleWarning);
+        }
+      }else{moduleWarning?.remove();moduleWarning=null;}
+      // The GET may have finished first. Use its latest snapshot, never
+      // repeat a network operation or restore a dismissed confirmation.
+      if(visible()&&current&&!reading&&!writing)renderModules(current,availability(current.devices.filter(Boolean)));
+    }
+    for(const [,path] of needed){
+      const script=document.createElement('script');
+      script.async=false;
+      script.onload=script.onerror=settled;
+      script.src=path;
+      document.head.append(script);
+    }
+  }
+  function availability(rows){
+    // A previously offered job must not survive the beginning of a role change.
+    const unavailable=new Set(rows.filter(d=>pausedForAI(d)||roleBusy(d)).map(d=>d.id));
+    return row=>unavailable.size&&Array.isArray(row?.eligible)
+      ? {...row,eligible:row.eligible.filter(item=>!unavailable.has(item?.id))}:row;
+  }
+  function renderModules(data,available){
+    window.computeEarnings?.render(data);
+    window.computePool?.render({...data,pool:available(data.pool)});
+    window.computeSpare?.render(data);
+    window.computeGpu?.render(data);
+  }
+  // Pending laptop jobs must remain visible even if the panel fails to load.
+  const spareActive=row=>window.computeSpare?.active(row)??
+    ['testing','checking','starting','running','stopping','unconfirmed'].includes(row?.state);
   function render(data){
     if(!Array.isArray(data?.devices)||typeof data.stopped!=='boolean')throw new Error('Missing Compute status');
     const rows=data.devices.filter(Boolean);
-    const pending=window.computeSpare?.active(data.spare)||['checking','starting','running','stopping','unconfirmed'].includes(data.pool?.state)||latest(data).some(job=>testing(job)||job.detail?.startsWith('Stop unconfirmed'));
+    const pending=spareActive(data.spare)||['checking','starting','running','stopping','unconfirmed'].includes(data.pool?.state)||latest(data).some(job=>testing(job)||job.detail?.startsWith('Stop unconfirmed'));
     const message=!data.stopped?'':pending?
       'New jobs are blocked. Waiting for the workers to confirm they stopped.':
       'Compute is stopped. New jobs stay blocked after a restart until you allow Compute again.';
     if(result.textContent!==message)result.textContent=message;
     result.hidden=!message;
     $('compute-log-warning').hidden=data.log_error!==true;
+    renderCheck(data.build_check);
+    if(!researchBusy)renderResearch(data.research);
     showDevices(rows);
     showBenchmark(data.benchmark,rows);
     window.frameCompute?.(data);
-    window.computeEarnings?.render(data);
-    // A previously offered job must not survive the beginning of a role change.
-    const unavailable=new Set(rows.filter(d=>pausedForAI(d)||roleBusy(d)).map(d=>d.id));
-    const available=row=>unavailable.size&&Array.isArray(row?.eligible)
-      ? {...row,eligible:row.eligible.filter(item=>!unavailable.has(item?.id))}:row;
-    window.computePool?.render({...data,pool:available(data.pool)});
-    window.computeSpare?.render(data);
-    window.computeGpu?.render(data);
+    const available=availability(rows);
+    renderModules(data,available);
     showTrial({...data,trial:available(data.trial)},rows);
     showEvents(data.events,rows);
     current=data;
@@ -614,14 +833,14 @@ const computeView=(()=>{
         reading=writing=false;
         controls();
         // A test scheduled hours ahead does not need a two-second polling loop.
-        const ticking=window.computeSpare?.active(current?.spare)||['checking','starting','running','stopping','unconfirmed'].includes(current?.pool?.state)||latest(current).some(job=>testing(job)&&!(job.state==='scheduled'&&job.seconds_left>60));
+        const ticking=spareActive(current?.spare)||['checking','starting','running','stopping','unconfirmed'].includes(current?.pool?.state)||latest(current).some(job=>testing(job)&&!(job.state==='scheduled'&&job.seconds_left>60));
         const delay=action==='resume'?250:uncertain||ticking?2000:12000;
         if(visible())timer=setTimeout(()=>update(),delay);
       }
     }
   }
   refresh.prepend(uiIcon('refresh',15));
-  refresh.onclick=()=>update();
+  refresh.onclick=()=>{loadModules();void update();};
   stop.onclick=()=>update('stop');
   reset.onclick=()=>update('reset');
   worker.onchange=()=>{showProfiles(null,true);controls();};
@@ -640,7 +859,7 @@ const computeView=(()=>{
   cancel.onclick=()=>update('cancel-trial',Array.isArray(current?.jobs)&&current.trial?.device?{device:current.trial.device}:undefined);
   document.addEventListener('visibilitychange',()=>{
     clearTimeout(timer);
-    if(visible())void update();
+    if(visible()){loadModules();void update();}
   });
   const refreshAll=()=>{
     if(writing)return;
@@ -651,8 +870,9 @@ const computeView=(()=>{
   return {refresh:refreshAll,activate(enabled){
     active=enabled;
     clearTimeout(timer);
-    if(active)void update();else {
+    if(active){loadModules();void update();}else {
       focusTarget=null;
+      clearCheck();
       // Leaving the page cancels local confirmation, never an in-flight request.
       for(const section of devices.querySelectorAll('.compute-role'))section.remove();
       window.computePool?.clear();window.computeSpare?.clear();window.computeGpu?.clear();

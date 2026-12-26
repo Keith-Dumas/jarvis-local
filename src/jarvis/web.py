@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import (
     __version__,
@@ -32,6 +32,7 @@ from . import (
     continuity_web,
     customize_web,
     defense_web,
+    desktop_hub,
     import_web,
     instagram_people_web,
     learning_web,
@@ -82,6 +83,8 @@ class Job:
     waiting: dict | None = None
     build_review: str | None = None
     think: bool = False
+    web_query: str | None = None
+    research: bool = False
 
     def request_cancel(self):
         if not self.done.is_set():
@@ -303,6 +306,8 @@ class WebApp:
         build_prompt=None,
         review_id=None,
         think=False,
+        web_query=None,
+        research=False,
     ):
         if project_id is not None and (
             not isinstance(project_id, str) or not re.fullmatch("[0-9a-f]{32}", project_id)
@@ -320,14 +325,29 @@ class WebApp:
             raise ValueError(f"Enter a message of up to {limit:,} characters for this model")
         if any(key and key in prompt for key in (self.token, self.agent_token)):
             raise ValueError("Remove JARVIS authentication tokens from your message.")
+        if type(research) is not bool or (research and web_query is None):
+            raise ValueError("Page research requires a public web query and a boolean choice.")
+        if web_query is not None:
+            if build_prompt is not None or review_id is not None:
+                raise ValueError("Send build and web search requests separately.")
+            web_query = self.agent.validate_web_query(prompt, web_query)
+            # Include active phone and provider keys, even when URL-encoded.
+            try:
+                task_notebook._check_secrets(
+                    self, {"query": web_query, "decoded": unquote(web_query)}
+                )
+            except ValueError:
+                raise ValueError("Remove possible credentials from your public search.") from None
         self.learning.yield_to_chat()
         with self.lock:
             if self.team.running:
                 raise ValueError("An agent task is running. Finish or stop it under Agents.")
             if self.active is not None:
                 raise ValueError("A turn is already running; wait or stop it")
-            if self.loading:
-                raise ValueError("Qwen 4 is still loading. Wait for it to become ready.")
+            # A submitted preload and this turn use the same single-thread
+            # executor. Reserve the turn behind that load so the first Send
+            # works even while the selected weights are still starting.
+            waiting_for_load = bool(self.loading)
             if conversation_id is not None and type(conversation_id) is not int:
                 raise ValueError("Invalid conversation ID")
             build_review = "" if build_prompt is not None else None
@@ -374,7 +394,17 @@ class WebApp:
                 raise ValueError(
                     "This conversation belongs to a different scope; start a new project chat"
                 )
-            job = Job(key, conversation_id, build_review=build_review, think=think)
+            job = Job(
+                key,
+                conversation_id,
+                build_review=build_review,
+                think=think,
+                web_query=web_query,
+                research=research,
+            )
+            if waiting_for_load:
+                job.waiting = {"type": "waiting", "state": "waiting", "reason": "Loading model"}
+                job.events.put_nowait(dict(job.waiting))
             self.load_error = None
             self.jobs = {k: j for k, j in self.jobs.items() if not j.done.is_set()}
             self.jobs[job.id] = job
@@ -386,6 +416,8 @@ class WebApp:
         # or conversation validation can leave an unclaimed callback queued.
         with self.lock:
             job = self.jobs.get(key) if self.active == key else None
+            if job is not None:
+                self.load_error = None
         if job is not None:
             self._run(job, prompt, model)
 
@@ -409,16 +441,27 @@ class WebApp:
                 raise Cancelled("Browser did not connect to the response stream")
             if job.cancel.is_set():
                 raise Cancelled("Turn cancelled")
-            answer = self.agent.ask(
-                prompt,
-                job.conversation_id,
-                self.approvals.bind(emit, job.cancel),
-                on_event=emit,
-                model=model,
-                cancel=job.cancel,
-                **({"build_review": job.build_review} if job.build_review is not None else {}),
-                **({"think": True} if job.think else {}),
-            )
+            from contextlib import nullcontext
+
+            from .web_search import research_enabled, research_scope
+
+            with (
+                research_scope(self.team)
+                if job.web_query is not None and research_enabled()
+                else nullcontext()
+            ):
+                answer = self.agent.ask(
+                    prompt,
+                    job.conversation_id,
+                    self.approvals.bind(emit, job.cancel),
+                    on_event=emit,
+                    model=model,
+                    cancel=job.cancel,
+                    **({"build_review": job.build_review} if job.build_review is not None else {}),
+                    **({"think": True} if job.think else {}),
+                    **({"web_query": job.web_query} if job.web_query is not None else {}),
+                    **({"research": True} if job.research else {}),
+                )
             emit({"type": "done", "answer": answer})
         except BaseException as exc:
             try:
@@ -428,6 +471,8 @@ class WebApp:
         finally:
             job.waiting = None
             job.build_review = None
+            job.web_query = None
+            job.research = False
             with self.lock:
                 if self.active == job.id:
                     self.active = None
@@ -547,11 +592,11 @@ _ASSETS = frozenset(
     """
     protection.js protection.css protection_devices.js protection_devices.css
     defense.js defense.css security_entry.css security_drills.js security_drills.css customize.js customize.css prompt_studio.js prompt_studio.css remote_chat.js remote_chat.css
-    app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
+    auto-web.js app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
     ai_apps.js ai_apps.css build_verify.js build_verify.css task_notebook.js task_notebook.css
-    write_review.js write_review.css model_chat.js model_chat.css simple_nav.css
+    write_review.js write_review.css model_chat.js model_chat.css quick_tokens.css simple_nav.css
     operations.js build_shelf.js build_shelf.css organizer.js instagram-people.js learning.js phone.js computers.js
-    utilities.css utilities.js
+    utilities.css utilities.js hub.js hub.css hub_controls.js mod_workshop.js
     compute.js compute_earnings.js compute_spare.js compute_pool.js compute_gpu.js style.css
     """.split()
 )
@@ -622,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src http://127.0.0.1:8177/jarvis-panel; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         )
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
@@ -768,6 +813,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._asset("index.html" if path == "/" else path[1:])
                 return
             db = app.agent.database
+            if desktop_hub.route(self, method, path):
+                return
             if ai_apps.route(self, method, path):
                 return
             if shared_chat.route(self, method, path):
@@ -856,6 +903,15 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif method == "GET" and path == "/api/model-state":
                 self._json(app.model_state())
+            elif method == "GET" and path == "/api/chat-tokens":
+                # No provider inventory or GPU probes when adjusting a limit.
+                self._json(
+                    {
+                        **model_controls.token_profiles(app.agent, model_controls.read_policy(db)),
+                        "qwen4_limit": qwen4.MAX_CONTEXT,
+                        "token_limits": model_controls.token_limits(),
+                    }
+                )
             elif method == "GET" and path == "/api/model-settings":
                 self._json(
                     model_controls.snapshot(
@@ -937,9 +993,21 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/chat":
                     self._keys(
                         body,
-                        {"prompt", "conversation_id", "model", "project_id", "think"},
+                        {
+                            "prompt",
+                            "conversation_id",
+                            "model",
+                            "project_id",
+                            "think",
+                            "web_query",
+                            "research",
+                        },
                         {"prompt"},
                     )
+                    if "web_query" in body and not isinstance(body["web_query"], str):
+                        raise ValueError("Enter your web search as text.")
+                    if "research" in body and "web_query" not in body:
+                        raise ValueError("Page research requires a public web query.")
                     self._json(
                         app.start(
                             body["prompt"],
@@ -947,6 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
                             body.get("model"),
                             body.get("project_id"),
                             think=body.get("think", False),
+                            web_query=body.get("web_query"),
+                            research=body.get("research", False),
                         ),
                         202,
                     )
@@ -1035,18 +1105,24 @@ class Handler(BaseHTTPRequestHandler):
                                 db,
                                 app.agent.settings.context_tokens,
                                 app.agent.settings.response_tokens,
-                                native=native,
+                                native=True,
                             )
                             budget = model_controls.save_token_budget(
                                 db, body["context_tokens"], body["response_tokens"], native=native
                             )
-                            if native and previous != budget:
-                                app.warm.drop()
-                            elif not native:
+                            if not native:
                                 model_controls.apply_token_budget(
                                     app.agent, budget, app.token_budget_defaults
                                 )
+                            profiles = model_controls.token_profiles(
+                                app.agent, model_controls.read_policy(db)
+                            )
+                            # A shared edit also affects native Qwen until an
+                            # explicit native override is saved.
+                            if previous != profiles["qwen4_budget"]:
+                                app.warm.update_budget(previous, profiles["qwen4_budget"])
                         result["token_budget"] = budget
+                        result["profiles"] = profiles
                     self._json(result)
                 elif path == "/api/cancel":
                     self._keys(body, {"id"}, {"id"})

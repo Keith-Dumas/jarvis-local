@@ -1,4 +1,8 @@
 'use strict';
+function replyMax(limits,native){
+ return native?(limits.qwen4_response_max??limits.response_max):limits.response_max;
+}
+const autoFitHint=' Qwen can shorten this reply if available memory or the remaining context requires it.';
 const tokenSettings=node('section');tokenSettings.id='token-settings';
 const tokenNotice=node('p','','notice');tokenNotice.id='token-settings-notice';tokenNotice.setAttribute('role','status');
 const tokenResult=node('p');tokenResult.id='token-settings-result';tokenResult.setAttribute('role','status');
@@ -41,7 +45,7 @@ for(const button of [maximumQwen,fasterQwen]){
  button.type='button';
  button.onclick=()=>{
    contextInput.value=String(tokenSettingsData.qwen4_limit);
-   responseInput.value=String(button===maximumQwen?tokenSettingsData.token_limits.response_max:8192);
+   responseInput.value=String(button===maximumQwen?replyMax(tokenSettingsData.token_limits,true):8192);
    setTokenBudgetDirty();
  };
  tokenModes.append(button);
@@ -51,10 +55,15 @@ let currentTokenScope='';
 function updateTokenRoom(){
  const native=tokenScope.value==='qwen4';
  tokenModes.hidden=!native;
- if(tokenSettingsData)contextInput.max=String(native?tokenSettingsData.qwen4_limit:tokenSettingsData.token_limits.context_max);
+ if(tokenSettingsData){
+  const limits=tokenSettingsData.token_limits;
+  contextInput.max=String(native?tokenSettingsData.qwen4_limit:limits.context_max);
+  responseInput.max=String(replyMax(limits,native));
+ }
  const available=contextInput.valueAsNumber-responseInput.valueAsNumber;
  tokenRoom.textContent=available>0?available.toLocaleString()+' tokens left for instructions, history, evidence and tools.':'Choose a response limit below the context window.';
  if(tokenScope.value==='qwen4'&&contextInput.valueAsNumber>32768){
+   if(responseInput.valueAsNumber>tokenSettingsData?.token_limits?.qwen4_fit_above)tokenRoom.textContent+=autoFitHint;
    const stage=tokenSettingsData?.qwen4_windows?.find(row=>row[0]>=contextInput.valueAsNumber);
    tokenRoom.textContent+=' Qwen starts smaller for short chats. '+(stage?'Using the full window needs '+stage[1]+' GiB available RAM and 5,000 MiB free VRAM. ':'')+'Very long inputs can take minutes or hours. Shorter replies reserve 8,192 tokens and keep the full context available.';
  }
@@ -118,7 +127,7 @@ async function refreshTokenSettings(force=false){
  if(!currentTokenScope)tokenScope.value=data.native_default?'qwen4':'shared';
  const limits=data.token_limits;
  contextInput.min=String(limits.context_min);contextInput.max=String(tokenScope.value==='qwen4'?data.qwen4_limit:limits.context_max);
- responseInput.min=String(limits.response_min);responseInput.max=String(limits.response_max);
+ responseInput.min=String(limits.response_min);responseInput.max=String(replyMax(limits,tokenScope.value==='qwen4'));
  const editing=tokenForm.dataset.dirty==='true'||tokenForm.contains(document.activeElement);
  if(force||!editing){
   loadTokenScope();
@@ -165,19 +174,123 @@ tokenReload.onclick=async()=>{
  finally{tokenSettingsSaving=false;tokenSettingsBusyChanged();}
 };
 
-// Open the saved limits for this selection. An unfinished edit in Settings
-// takes precedence, so the shortcut never discards or saves it.
+// Edit saved limits in place without navigating away from the draft or
+// touching the full Settings form's uncommitted edits.
 $('chat-model-icon').append(uiIcon('computers',17));
 $('chat-tokens').prepend(uiIcon('settings',16));
-$('chat-tokens').onclick=()=>{
- if(state.busy||tokenSettingsSaving)return;
- if(tokenForm.dataset.dirty!=='true'){
-  currentTokenScope=tokenScope.value=chatUsesQwen()?'qwen4':'shared';
-  tokenResult.textContent='';
-  if(tokenSettingsData)loadTokenScope();
+(()=>{
+ const dialog=node('dialog'),form=node('form'),heading=node('h2','Token limits');
+ dialog.id='quick-tokens';heading.id='quick-tokens-title';
+ dialog.setAttribute('aria-labelledby',heading.id);
+ form.autocomplete='off';
+ const scopeInfo=node('p',undefined,'muted');
+ scopeInfo.id='quick-token-scope';
+ dialog.setAttribute('aria-describedby',scopeInfo.id);
+ const fields=node('div',undefined,'qt-fields');
+ function field(id,label){
+  const name=node('label',label),box=node('input');
+  box.type='number';box.inputMode='numeric';box.step='1';box.required=true;box.id=id;
+  name.htmlFor=id;name.append(box);fields.append(name);return box;
  }
- selectWorkspaceSection('settings','tokens');
-};
+ const reply=field('quick-reply','Max reply'),context=field('quick-context','Context window');
+ const choices=node('div',undefined,'qt-choices');
+ const room=node('p',undefined,'qt-room'),result=node('p',undefined,'qt-error');
+ room.id='quick-token-room';room.setAttribute('aria-live','polite');
+ for(const box of [reply,context])box.setAttribute('aria-describedby',room.id);
+ result.setAttribute('role','status');
+ const actions=node('div',undefined,'qt-actions');
+ const cancel=node('button','Cancel','quiet'),save=node('button','Save limits','primary');
+ cancel.type='button';save.type='submit';
+ actions.append(cancel,save);
+ form.append(heading,scopeInfo,fields,choices,room,result,actions);
+ dialog.append(form);document.body.append(dialog);
+ let scope='',version=0,saving=false,fitAbove;
+ function lock(locked){
+  for(const box of [reply,context,save,...choices.children])box.disabled=locked;
+  cancel.disabled=saving;
+ }
+ function showRoom(){
+  const count=context.valueAsNumber-reply.valueAsNumber;
+  room.textContent=Number.isSafeInteger(count)&&count>0
+   ?count.toLocaleString()+' tokens left for the question, history and tools.'
+   :'Keep the reply below the context window.';
+  if(scope==='qwen4'&&count>0&&reply.valueAsNumber>fitAbove)room.textContent+=autoFitHint;
+  result.textContent='';
+ }
+ context.oninput=reply.oninput=showRoom;
+ function preset(label,apply){
+  const button=node('button',label,'quiet');button.type='button';
+  button.onclick=()=>{apply();showRoom();};choices.append(button);
+ }
+ function showLimits(data){
+  const budget=scope==='qwen4'?data.qwen4_budget:data.token_budget;
+  const limits=data.token_limits;
+  reply.min=String(limits.response_min);reply.max=String(replyMax(limits,scope==='qwen4'));
+  fitAbove=limits.qwen4_fit_above;
+  context.min=String(limits.context_min);
+  context.max=String(scope==='qwen4'?data.qwen4_limit:limits.context_max);
+  reply.value=String(budget.response_tokens);context.value=String(budget.context_tokens);
+  choices.replaceChildren();
+  for(const [label,n] of [['2K reply',2048],['8K reply',8192],['32K reply',32768]]){
+   if(n>Number(reply.max))continue;
+   preset(label,()=>{
+    reply.value=String(n);
+    if(context.valueAsNumber<=n)context.value=String(Math.min(Number(context.max),n*2));
+   });
+  }
+  preset('Maximum',()=>{context.value=context.max;reply.value=reply.max;});
+  showRoom();lock(false);
+  if(matchMedia('(pointer:fine)').matches)reply.focus();
+ }
+ async function open(team){
+  if(dialog.open||state.busy||tokenSettingsSaving||!state.token)return;
+  cancelSelectionLoad();
+  const request=++version;
+  scope=team||chatUsesQwen()?'qwen4':'shared';
+  scopeInfo.textContent=scope==='shared'?
+   'Shared defaults for other local models. A saved Qwen limit takes priority.':
+   'Both laptop Qwen variants. Other PCs keep their own limits. Large windows grow on demand.';
+  if(tokenForm.dataset.dirty==='true'&&tokenScope.value===scope)
+   scopeInfo.textContent+=' Your separate unsaved edits in Settings will stay there.';
+  choices.replaceChildren();context.value=reply.value='';lock(true);
+  room.textContent='Reading limits…';result.textContent='';
+  dialog.showModal();
+  try{
+   const data=await api('chat-tokens');
+   if(dialog.open&&version===request)showLimits(data);
+  }catch(error){
+   if(dialog.open&&version===request){room.textContent='';result.textContent=error.message;}
+  }
+ }
+ cancel.onclick=()=>dialog.close();
+ dialog.oncancel=event=>{if(saving)event.preventDefault();};
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  if(saving||save.disabled||!dialog.open||!state.token)return;
+  if(reply.valueAsNumber>=context.valueAsNumber){showRoom();reply.focus();return;}
+  if(state.busy||tokenSettingsSaving){result.textContent='Finish the current task first.';return;}
+  const payload={scope,context_tokens:context.valueAsNumber,response_tokens:reply.valueAsNumber};
+  ++tokenSettingsRequest;saving=tokenSettingsSaving=true;lock(true);tokenSettingsBusyChanged();
+  try{
+   const {profiles}=await api('model-settings',payload);
+   state.promptLimits=profiles.prompt_limits;state.nativeDefault=profiles.native_default;
+   state.chatSharedBudget=profiles.token_budget;state.chatQwenBudget=profiles.qwen4_budget;
+   if(tokenSettingsData){
+    Object.assign(tokenSettingsData,profiles);
+    if(tokenForm.dataset.dirty!=='true')loadTokenScope();
+   }
+   renderChatBudget();refreshPromptLimit();dialog.close();void refreshModelPower();
+  }catch(error){result.textContent=error.message;}
+  finally{saving=tokenSettingsSaving=false;lock(false);tokenSettingsBusyChanged();}
+ };
+ for(const id of ['chat-tokens','mc-budget']){
+  const button=$(id);
+  if(!button)continue;
+  button.setAttribute('aria-haspopup','dialog');
+  button.setAttribute('aria-controls',dialog.id);
+  button.onclick=()=>open(id==='mc-budget');
+ }
+})();
 
 // A read-only check. Selecting an estimate edits the existing form only.
 const capacityPanel=node('section',undefined,'capacity-panel');

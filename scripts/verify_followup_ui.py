@@ -116,9 +116,17 @@ def main():
                 page.goto(server.origin + "/#token=" + app.token)
                 page.locator("#shell").wait_for(state="visible")
                 new_chat(page)
+                # These short questions deliberately exercise local imported evidence.
+                # Keep this fixture offline even if the same wording suggests a web search.
+                web = page.locator("#chat-auto-web")
+                expect(web).to_have_attribute("aria-pressed", "true")
+                web.click()
+                expect(web).to_have_attribute("aria-pressed", "false")
 
                 def send(prompt):
+                    expect(web).to_have_attribute("aria-pressed", "false")
                     page.locator("#prompt").fill(prompt)
+                    expect(page.locator("#chat-web-preview")).to_be_hidden()
                     page.locator("#send").click()
                     page.wait_for_function("()=>!state.busy && state.conversation!==null")
                     conversation = page.evaluate("()=>state.conversation")

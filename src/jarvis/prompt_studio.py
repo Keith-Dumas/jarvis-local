@@ -1,4 +1,4 @@
-"""Text-only creative drafts. No tools, transcript retrieval, image access or render calls."""
+"""Text-only draft tools and a separate, explicit owner-only image action."""
 
 import http.client
 import re
@@ -7,10 +7,12 @@ import subprocess
 import threading
 import time
 
+from .frame_render import Renderer
 from .streaming import Cancelled, quote_untrusted
 
 MODELS = {
     "anima": "Anima Aesthetic 1.1",
+    "illustration": "Animagine XL 4.0 Opt",
     "klein": "FLUX.2 Klein 4B",
     "lightning": "SDXL Lightning",
     "zimage": "Z-Image Base",
@@ -23,13 +25,14 @@ MODELS = {
 # First entry in each row is the existing default. Keep the tool and UI in sync.
 VIDEO_MODELS = ("wan22", "wan21", "wan14", "wan14fast")
 FRAME_MODELS = {
-    "image": ("anima", "klein", "lightning", "zimage", "qwen21"),
-    "photo": ("klein", "anima", "lightning", "zimage", "qwen21"),
+    "image": ("anima", "klein", "lightning", "illustration", "zimage", "qwen21"),
+    "photo": ("klein", "anima", "lightning", "illustration", "zimage", "qwen21"),
     "video": VIDEO_MODELS,
     "remix": VIDEO_MODELS,
 }
 MOTION_NEGATIVE = "flicker, jitter, frame tearing, shifting proportions, sudden cuts"
 NEGATIVES = {
+    "illustration": "low resolution, compression artifacts, watermark, stray text",
     "anima": "compression artifacts, stray marks, inconsistent line weight",
     "zimage": "compression artifacts, accidental duplicates, distorted details",
     "wan21": MOTION_NEGATIVE,
@@ -37,6 +40,7 @@ NEGATIVES = {
     "wan14": MOTION_NEGATIVE,
 }
 GUIDES = {
+    "illustration": "Use concise comma-separated illustration tags. Start with the subject, setting and composition. Preserve any user-specified rating. Include light and colour.",
     "anima": "Describe the medium, shapes, gesture, composition, palette and light. Use precise visual terms.",
     "klein": "Write natural sentences about concrete objects, their relative positions, light and textures. Put exact visible text in quotes.",
     "lightning": "Use one compact visual description under 55 words. Put the subject first. Describe desirable features positively.",
@@ -147,6 +151,7 @@ def transcript(messages, *, window=CHAT_HISTORY):
 
 _LIMITS = {"prompt": (150, 512), "chat": (240, 1536), "design": (210, 2048), "app": (210, 2048)}
 _GUIDES = {
+    "illustration": "Use concise comma-separated illustration tags. Start with the subject, setting and composition. Preserve any user-specified rating. Include light and colour.",
     "prompt": "Write only the requested visual prompt.",
     "design": "Respond with only the requested JSON object, no Markdown.",
     "app": "Return only the requested answer for this text app. No tools.",
@@ -186,6 +191,7 @@ class Studio:
 
     def __init__(self, app):
         self.app = app
+        self.renderer = Renderer(app)
         self.abort = threading.Event()
         self.ident = None
         self.result = None
@@ -395,6 +401,7 @@ class Studio:
 
     def close(self):
         self.abort.set()
+        self.renderer.stop.set()
         if self.timer:
             self.timer.cancel()
 
@@ -433,6 +440,23 @@ def prepare_editor():
     )
 
 
+def editor_grant():
+    from .frame_render import _call
+
+    prepare_editor()
+    try:
+        token = _call("session").get("token")
+        if isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token):
+            grant = _call("panel", token).get("grant")
+            if isinstance(grant, str) and re.fullmatch("[0-9a-f]{64}", grant):
+                return {"grant": grant}
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    raise ValueError(
+        "The local editor needs the Studio integration. You can still open Frame Studio separately."
+    )
+
+
 def route(handler, method, path):
     if not path.startswith("/api/prompt-studio/"):
         return False
@@ -441,6 +465,12 @@ def route(handler, method, path):
     action = path.removeprefix("/api/prompt-studio/")
     fields = {
         "prepare": set(),
+        "editor": set(),
+        "render-current": set(),
+        "render": {"model", "prompt", "negative", "width", "height", "count"},
+        "render-status": {"id"},
+        "render-cancel": {"id"},
+        "render-image": {"id", "index"},
         "devices": set(),
         "quick": {"mode", "model", "idea"},
         "start": {"mode", "model", "idea", "device", "revision"},
@@ -450,11 +480,29 @@ def route(handler, method, path):
     }
     if action not in fields:
         raise ValueError("Unknown studio action.")
-    body = handler._body(maximum=40000 if action == "chat" else 8192)
+    body = handler._body(maximum=40000 if action in {"chat", "render"} else 8192)
     handler._keys(body, fields[action], fields[action])
     studio = handler.server.app.prompt_studio
-    if action == "prepare":
+    if action in {"editor", "render-current"}:
+        if handler.server.app.agent.tools.policy != "ask":
+            raise PermissionError("Open this feature in the owner app with tools enabled.")
+        if action == "editor":
+            result = editor_grant()
+        else:
+            with handler.server.app.lock:
+                result = {"id": studio.renderer.key}
+    elif action == "prepare":
         result = prepare_editor()
+    elif action == "render":
+        handler._json(studio.renderer.start(body), 202)
+        return True
+    elif action == "render-image":
+        image = studio.renderer.image(body["id"], body["index"])
+        handler._headers(content_type="image/png", length=len(image))
+        handler.wfile.write(image)
+        return True
+    elif action in {"render-status", "render-cancel"}:
+        result = studio.renderer.status(body["id"], cancel=action == "render-cancel")
     elif action == "devices":
         result = studio.devices()
     elif action == "quick":

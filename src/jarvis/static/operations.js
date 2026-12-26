@@ -1869,7 +1869,7 @@ const {refreshAgents,continueShelfBuild} = (() => {
     buildHere.disabled=buildChat.disabled=busy||awaiting()||!typedTask?.trim()||typedTask!==prompt.value;
     const wantsFiles=!state.readOnlyTools&&!buildHere.disabled&&
       /\b(build|create|code|make|write|develop|implement|scaffold)\b/i.test(typedTask)&&
-      /(\b(app|game|program|script|cli|website|dashboard|prototype|utility|software|tool|webpage|python|rust|javascript|typescript|html)\b|\.(py|rs|html|js|ts|css)\b)/i.test(typedTask);
+      /(\b(app|game|mod|modpack|plugin|addon|program|script|cli|website|dashboard|prototype|utility|software|tool|webpage|python|rust|java|javascript|typescript|html)\b|\.(py|rs|html|js|ts|css)\b)/i.test(typedTask);
     fileTip.hidden=!wantsFiles;
     buildHere.classList.toggle('suggest-build',wantsFiles);
     buildHere.hidden=buildApp.hidden=running();

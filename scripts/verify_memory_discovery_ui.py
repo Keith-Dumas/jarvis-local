@@ -115,7 +115,7 @@ def main():
                     expect(page.locator("#home-content")).to_contain_text("less than 5 GiB")
                     expect(page.locator("#home-content")).to_contain_text("interrupted imports")
                     page.locator("#home-dialog").get_by_role(
-                        "button", name="Open chat", exact=True
+                        "button", name="Personal chat", exact=True
                     ).click()
                     open_workspace(page, "library")
                     open_section(page, "library", "search")
