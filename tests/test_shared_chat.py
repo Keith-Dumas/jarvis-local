@@ -1,13 +1,16 @@
 """Shared chat with fake PCs and a real pipe. No model, user data or network."""
 
+import fcntl
 import hashlib
 import json
 import os
+import resource
 import tempfile
 import threading
 import time
 import unittest
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
@@ -60,6 +63,13 @@ class SharedTests(unittest.TestCase):
         self.actions = []
         self.stages = ["worker1", "worker2", "connected"]
         self.broken = False
+
+    def test_only_verified_bridge_advertises_reasoning_control(self):
+        self.assertNotIn("reasoning_control", self.chat.handle("status", {}))
+        self.config.return_value = replace(self.binding, reasoning_control=True)
+        self.assertIs(self.chat.handle("status", {})["reasoning_control"], True)
+        self.config.side_effect = sc._Unavailable("Not available")
+        self.assertNotIn("reasoning_control", self.chat.handle("status", {}))
 
     def test_shutdown_joins_role_thread_outside_lock(self):
         thread = Mock()
@@ -176,6 +186,25 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(health.call_count, 2)
         self.assertEqual(self.change.call_count, 2)
         self.assertFalse(self.chat.busy())
+
+    def test_worker_pipes_above_select_descriptor_limit(self):
+        if 0 < resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 1025:
+            self.skipTest("Requires two file descriptors above 1023")
+
+        @contextmanager
+        def high_pipes(folder):
+            with (
+                self.pipe(folder) as streams,
+                os.fdopen(fcntl.fcntl(streams.stdin, fcntl.F_DUPFD_CLOEXEC, 1024), "wb", 0) as tx,
+                os.fdopen(fcntl.fcntl(streams.stdout, fcntl.F_DUPFD_CLOEXEC, 1024), "rb", 0) as rx,
+            ):
+                yield NS(stdin=tx, stdout=rx)
+
+        self.process.side_effect = high_pipes
+        job = self.chat.handle("ask", START)
+        self.assertEqual(self.wait(job, "ready")["answer"], "Reply to Hello\n/quit")
+        self.chat.handle("close", {"id": job["id"]})
+        self.wait(job, "idle")
 
     def test_bad_login_before_any_unload(self):
         self.stages = ["worker1", "worker2"]

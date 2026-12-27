@@ -53,6 +53,15 @@ window.jarvisAutoWeb = function jarvisAutoWeb(value) {
   const subject = line.replace(/\b(?:release|patch) notes?\b/gi, '');
   if (/\b(?:notes?|notebooks?|diar(?:y|ies)|meeting minutes|transcripts?|journal entries)\b/i.test(subject)) return '';
   if (explicit) return explicit[1].trim();
+  // A reply-format instruction can make even "2 + 3" look factual. Match
+  // the whole calculation so units, products and questions about rates stay public.
+  const calculation = line.toLowerCase().replace(/\s+/g, ' ')
+    .replace(/^(?:what is|what['’]s|how much is|what does) /, '')
+    .replace(/[?.,!;]? (?:please )?(?:(?:give|reply|respond|answer)(?: with)? )?(?:(?:just|only) )?(?:(?:the|a) )?(?:number|answer|result)(?: only)?(?:,? please)?[.!]?$/, '')
+    .replace(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/g, '0')
+    .replace(/\b(?:plus|minus|times|multiplied by|divided by|over|modulo|to the power of|percent of)\b/g, '+')
+    .replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+  if (/^[+-]?\d+(?:\.\d+)?(?: ?[+*×÷−x-] ?[+-]?\d+(?:\.\d+)?)+(?: equal)?[?!.]?$/.test(calculation)) return '';
   const fresh = /\b(?:latest|today(?:['’]s)?|tonight|tomorrow|yesterday|now|recent(?:ly)?|current(?:ly)?|upcoming|live|breaking|newest|this (?:week|season|month|year)|news|weather|forecast|stock price|exchange rate|standings|schedule|release date|opening hours|changelog|documentation|sources|reviews|results|headlines|prices)\b/i;
   const factual = /^(?:(?:who|when|where|which|what|why) (?:is|are|was|were|did|does|has|won|makes|causes|happened)|(?:who|when|where|what|how)['’]s|how (?:many|much|old|fast|long|tall|far|does|did|to)|compare|best|tell me about|show me|verify|fact[- ]check)\s+.{3,}/i;
   if (/^(?:hi|hello|hey|thanks?|ok(?:ay)?|continue|what (?:is|are) (?:it|this|that|these|those|they)|what (?:now|next)|how (?:are|about)|who (?:is|are) (?:he|she|they)|why (?:is|does) (?:it|this|that))\b/i.test(line)) return '';

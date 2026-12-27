@@ -139,6 +139,28 @@ class KitTests(unittest.TestCase):
             ),
         )
 
+    def test_cancel_during_handshake_cannot_register_or_remove_a_remote_grant(self):
+        self.prepare()
+        self.install()
+        original = self.auth.read_bytes()
+        (card,) = quick_pc.waiting(self.home, "compute")
+
+        def cancel_during_check(*args):
+            reply = self.health(*args)
+            quick_pc.cancel(
+                self.monitor, "compute", name="cedar", revision=card["revision"], confirmed=True
+            )
+            return reply
+
+        self.peer.side_effect = cancel_during_check
+        with self.assertRaises(ValueError):
+            self.accept()
+        self.peer.assert_called_once()
+        self.assertEqual(self.auth.read_bytes(), original)
+        self.assertFalse(self.pending.exists())
+        self.assertFalse(self.local.exists())
+        self.assertFalse(self.monitor.registry._snapshots())
+
     def test_round_trip_no_other_key_changes_or_automatic_work(self):
         self.prepare()
         original = b"existing entry\n"

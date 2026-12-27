@@ -10,7 +10,7 @@ import time
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 
-from . import openai_lead
+from . import openai_lead, voice
 
 FILE = "saved-agent-tasks.json"
 MAX_TASKS = 100
@@ -44,9 +44,11 @@ def _check_secrets(app, fields):
     phone = getattr(app, "_iphone_agent", None)
     session = phone.current() if phone else None
     phone_key = session.connection.get("key") if session else None
+    voice.reject_phone_secret(*fields.values())
+    voice_key = voice.read_key(app.agent.settings.home)
     for text in fields.values():
         if _POSSIBLE_SECRET.search(text.replace('\\"', '"')) or any(
-            key and key in text for key in (app.token, app.agent_token, phone_key)
+            key and key in text for key in (app.token, app.agent_token, phone_key, voice_key)
         ):
             raise ValueError("Remove possible credentials before saving.")
         openai_lead.reject_credentials(text)

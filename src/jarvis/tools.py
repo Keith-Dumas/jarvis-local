@@ -371,7 +371,9 @@ INTEGRITY_TOOLS = [
 REPORT_TOOLS = [
     _report(
         "runtime_resources",
-        "Read local CPU, RAM, GPU and VRAM measurements. Unavailable sensors are unknown.",
+        "Read this PC's CPU, RAM, GPUs including integrated graphics, VRAM and disk read/write "
+        "rates in MiB/s. idle_pct measures deep idle time separately from GPU load. "
+        "Missing data is unknown.",
     ),
     _report(
         "library_status",

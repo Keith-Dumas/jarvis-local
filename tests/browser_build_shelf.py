@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from browser_smoke import open_workspace
 from playwright.sync_api import expect, sync_playwright
+from test_agent_build import StarterBuilds
 from test_release import WebTests
+from test_task_tools import action, step, write
 
 from jarvis import agents
 
@@ -153,6 +155,13 @@ def check_delivery(page, fixture):
         build.get_by_role("button", name="Start build").click()
         for tool in ("write_file", "run_command"):
             expect(build.locator("#approval-name")).to_have_text(tool)
+            for selector in ("#deny", "#allow"):
+                control = build.locator(selector)
+                expect(control).to_be_in_viewport(ratio=0.99)
+                assert control.evaluate("""b => {
+                    const r=b.getBoundingClientRect();
+                    return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                }""")
             build.get_by_role("button", name="Allow this action").click()
         expect(build).to_contain_text("The output was 55.")
         expect(build.locator(".build-meter")).to_contain_text("16.0 tok/s")
@@ -175,6 +184,35 @@ def check_delivery(page, fixture):
         expect(build).to_be_visible()
         build.get_by_role("button", name="Close", exact=True).click()
 
+        # A clean exit can still fail the requested behavior. A nonzero
+        # exit must also be visible without having to expand the tool log.
+        for name, code, label in (
+            ("wrong.py", "print(45)", "Output did not match the request"),
+            ("error.py", "raise SystemExit(7)", "Command exited with code 7"),
+        ):
+            steps = iter(
+                [
+                    step(write(name, code)),
+                    step(action("run_command", argv=["python3", name])),
+                    step(text="All passed."),
+                    step(text="Everything works."),
+                ]
+            )
+            page.locator("#agent-prompt").fill(f"Write {name} and verify it prints 55.")
+            page.locator("#agent-build-here").click()
+            build.get_by_role("button", name="Start build").click()
+            for tool in ("write_file", "run_command"):
+                expect(build.locator("#approval-name")).to_have_text(tool)
+                build.get_by_role("button", name="Allow this action").click()
+            expect(build.locator("#agent-builder-stage")).to_contain_text("A check failed")
+            expect(build.locator(".build-problem summary")).to_have_text(label)
+            expect(build).not_to_contain_text("Everything works.")
+            build.get_by_role("button", name="My builds").click()
+            card = dialog.locator("article").filter(has_text=name)
+            expect(card).to_contain_text("Script failed")
+            page.keyboard.press("Escape")
+            build.get_by_role("button", name="Close", exact=True).click()
+
         def refused(*args, **kwargs):
             fn = {"name": "write_file", "arguments": {"path": "denied.py", "content": "pass"}}
             yield {"message": {"tool_calls": [{"function": fn}]}, "done": True}
@@ -188,6 +226,45 @@ def check_delivery(page, fixture):
             expect(build.get_by_role("button", name="My builds")).to_be_hidden()
             assert not (fixture.workspace / "denied.py").exists()
             build.get_by_role("button", name="Close", exact=True).click()
+
+
+def check_starter(browser):
+    """A fresh PC can build with the selected starter and no Qwen 4 weights."""
+    fixture = StarterBuilds()
+    fixture.setUp()
+    # Registries can return lowercase quant names. Keep the exact installed spelling.
+    fixture.large = fixture.large.lower()
+    fixture.engine.tags[0]["name"] = fixture.large
+    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    try:
+        app = fixture.fixture
+        page.set_default_timeout(6500)
+        page.route("**/api/agents", lambda route: route.fulfill(json={"agents": [], "job": None}))
+        page.goto(app.server.origin + "/#token=" + app.app.token)
+        open_workspace(page, "chat")
+        picker = page.locator("#model")
+        picker.select_option(fixture.large)
+        open_workspace(page, "agents")
+        fixture.engine.replies = [
+            step(write("hello.py", "print('Hello')")),
+            step(text="Try hello.py"),
+        ]
+        page.locator("#agent-prompt").fill("Write hello.py")
+        page.locator("#agent-build-here").click()
+        dialog = page.locator("#agent-builder")
+        with page.expect_request("**/api/agents/build") as posted:
+            dialog.get_by_role("button", name="Start build").click()
+        assert posted.value.post_data_json == {"prompt": "Write hello.py", "starter": fixture.large}
+        expect(dialog.locator("#approval-name")).to_have_text("write_file")
+        expect(dialog.locator(".build-meter")).to_contain_text(fixture.large + " · Offline")
+        dialog.get_by_role("button", name="Allow this action").click()
+        expect(dialog.locator("#agent-builder-log .message")).to_contain_text("hello.py")
+        assert (app.workspace / "hello.py").read_text() == "print('Hello')"
+        assert not fixture.engine.replies
+        expect(picker).to_have_value(fixture.large)
+    finally:
+        page.close()
+        fixture.doCleanups()
 
 
 def check_many(page, fixture):
@@ -268,6 +345,7 @@ def main():
                     page = browser.new_page(viewport=dict(width=width, height=height))
                     check_many(page, fixture)
                     page.close()
+                check_starter(browser)
                 browser.close()
         finally:
             fixture.tearDown()

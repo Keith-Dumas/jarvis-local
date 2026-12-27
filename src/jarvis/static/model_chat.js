@@ -5,6 +5,8 @@
   const send=$('mc-send'), stop=$('mc-stop'), save=$('mc-save'), bar=$('mc-devices');
   const choices=[...$('mc-modes').querySelectorAll('button')];
   const styles=[$('mc-independent'),$('mc-parallel')];
+  const reasoning=localReasoning.picker('mc-reasoning');
+  $('mc-budget').before(reasoning);
   const icons={one:'computers',three:'agents',shared:'compute'};
   const copy={
     one:['Ask the laptop','Get one answer from Qwen 4. It loads when you send your first message.'],
@@ -29,7 +31,7 @@
   const errorText=e=>e.message||'Cannot reach JARVIS. Check the connection and try again.';
   let mode='one', epoch=0, ready=false, checking=false, owner='', operation=null;
   let peers=[], selected=[], threadPeers=[], reconfirmPeers=false, history=[], confirmAction=null, clock=null, releasing=null;
-  let laptop={id:'local',model:'Qwen 4'};
+  let laptop={id:'local',model:'Qwen 4'}, sharedReasoning=false;
   function noticeHere(text='',problem=false){
     $('mc-alert').textContent=text;
     $('mc-alert').classList.toggle('mc-error',problem);
@@ -37,6 +39,7 @@
   function sync(){
     const busy=!!operation, confirming=!!confirmAction;
     const canSend=ready&&!checking&&!busy&&!confirming&&!releasing&&!selected.some(pc=>pcActions.has(pc.id));
+    reasoning.classList.toggle('reasoning-unsupported',shared()&&!sharedReasoning);
     $('mc-budget').hidden=shared();
     $('mc-budget').disabled=busy||confirming||!!releasing||checking;
     send.hidden=busy;
@@ -128,6 +131,7 @@
   }
   async function discover(){
     const key=++epoch;
+    sharedReasoning=false;
     ready=false;checking=true;noticeHere();bar.replaceChildren();sync();
     try{
       if(releasing){
@@ -143,6 +147,7 @@
         bar.textContent='Checking shared mode…';
         const info=await api('shared-chat/status',{});
         if(!live()||epoch!==key)return;
+        sharedReasoning=info.reasoning_control===true;
         ready=!!info.available&&['idle','error'].includes(info.state);
         bar.replaceChildren(device({id:'shared',label:'Qwen 4 35B'},'Laptop + GPU PC + CPU PC',ready));
         if(!ready)noticeHere(info.why||info.error||info.stage||'Shared mode is unavailable. Choose One model to continue.',true);
@@ -348,7 +353,9 @@
       {devices:selected.map(({id,revision})=>({id,revision})),message:text,
         ...(op.parallel?{parallel:true}:{}),...(owner?{previous:owner}:{})};
     try{
-      const result=await api(prefix(mode)+(shared()?'ask':'start'),body);
+      const result=await api(prefix(mode)+(shared()?'ask':'start'),body,{
+        canStart:()=>operation===op&&op.key===epoch&&live()&&!op.stopping
+      });
       if(!result.id)throw Error(result.error||'Could not start a reply.');
       op.id=result.id;
       if(operation!==op||op.key!==epoch||!live()){
@@ -361,6 +368,7 @@
       void poll(op);
     }catch(e){
       if(operation!==op)return;
+      if(e.name==='AbortError'){finish(op,e.message,false,true);return;}
       if(op.mode==='shared'&&owner&&!op.id){
         // A timed-out session requires another explicit handoff. Keep the
         // unsent draft available without automatically sending it anywhere.

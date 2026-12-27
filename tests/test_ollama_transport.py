@@ -1,7 +1,9 @@
 """Synthetic HTTP/1.1 Ollama traffic. No model, proxy or real user archive is needed."""
 
+import fcntl
 import json
 import os
+import resource
 import socket
 import threading
 import unittest
@@ -74,6 +76,21 @@ class OllamaTransportTests(unittest.TestCase):
         self.client = OllamaClient(f"http://127.0.0.1:{self.server.server_port}/scope", timeout=2)
         self.addCleanup(self.client.close)
 
+    def test_reasoning_uses_only_supported_ollama_controls(self):
+        with patch.object(ollama.reasoning, "get_effort", return_value="high"):
+            for tag, expected in (
+                ("qwen3.5:4b-q4_K_M", True),
+                ("Qwen3.5:2B", True),
+                ("qwen3:30b", True),
+                ("gpt-oss:20b", "high"),
+                ("qwen3-coder:30b", None),
+                ("unknown", None),
+            ):
+                self.client.chat(tag, [])
+                request = json.loads(self.server.requests[-1][2])
+                self.assertEqual(request.get("think"), expected, tag)
+        self.assertEqual(len(self.server.requests), 6)
+
     def test_reuse_fresh_metadata_but_isolate_generation_and_unload(self):
         with patch.dict(os.environ, http_proxy="http://127.0.0.1:1", no_proxy=""):
             self.assertEqual(self.client.running_models(timeout=0.5), [{"name": "toy:1b"}])
@@ -102,6 +119,17 @@ class OllamaTransportTests(unittest.TestCase):
         self.client.base_url += "/another"
         self.client.running_models()
         self.assertEqual(len({r[0] for r in self.server.requests}), 5)
+
+    def test_reuse_idle_socket_above_select_descriptor_limit(self):
+        if 0 < resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 1024:
+            self.skipTest("Requires file descriptors above 1023")
+        self.client.running_models()
+        connection = self.client._idle.idle[-1]
+        with connection.sock as original:
+            fd = fcntl.fcntl(original, fcntl.F_DUPFD_CLOEXEC, 1024)
+            connection.sock = socket.socket(fileno=fd)
+        self.client.running_models()
+        self.assertEqual(len({r[0] for r in self.server.requests}), 1)
 
     def test_parallel_batches_are_independent(self):
         self.client.running_models()

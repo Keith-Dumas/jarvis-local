@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from jarvis import compute_nodes
+from jarvis import compute_nodes, quick_pc
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +45,11 @@ class MetricsSetupTests(unittest.TestCase):
         self.original = b"# synthetic original\n"
         self.target.write_bytes(self.original)
         self.backup = self.root / "compute_metrics.py.before-gpu"
+        self.hardware_backup = self.root.parent / "jarvis-compute-metrics.py.before-hardware"
+        self.gpu_source = b"# synthetic NVIDIA-only release\n"
+        self.enterContext(
+            patch.object(install, "GPU_METRICS", hashlib.sha256(self.gpu_source).hexdigest())
+        )
         self.enterContext(
             patch.object(install, "ORIGINAL", hashlib.sha256(self.original).hexdigest())
         )
@@ -76,8 +81,10 @@ class MetricsSetupTests(unittest.TestCase):
             ram_total_mib=1024,
             ram_available_mib=500,
             gpus=[],
+            drives=[],
             uptime_s=123,
         )
+        self.pins = []
         self.enterContext(patch.dict(os.environ, JARVIS_HOME=str(local)))
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.err = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
@@ -90,7 +97,7 @@ class MetricsSetupTests(unittest.TestCase):
         )
 
     def transport(self, args, **kwargs):
-        self.assertEqual(args[:-2], compute_nodes.SSH)
+        self.assertEqual(args[:-2], compute_nodes.SSH + self.pins)
         self.assertEqual(args[-2], self.item["target"])
         self.assertEqual(
             shlex.split(args[-1]), ["/usr/bin/python3", "-I", "-c", self.script.read_text()]
@@ -159,6 +166,78 @@ class MetricsSetupTests(unittest.TestCase):
         self.assertEqual([p.stat().st_ino for p in (self.target, self.backup)], before)
         self.assertEqual(self.backup.read_bytes(), self.original)
 
+    def test_quick_enrollment_pins_the_update_and_the_verification(self):
+        host = "ssh-ed25519 " + base64.b64encode(quick_pc._RFC_KEY + bytes(range(32))).decode()
+        hosts = self.folder / "known_hosts"
+        hosts.write_text(f"192.168.0.5 {host}\n")
+        self.folder.joinpath("key.pub").write_text("synthetic public key")
+        pin = quick_pc.fingerprint(host)
+        self.record.write_text(
+            json.dumps(dict(self.item, quick_key=quick_pc._identity(self.folder), quick_pin=pin))
+        )
+        self.pins = quick_pc.pin_options(hosts, self.item["target"], expected=pin)
+        self.target.write_bytes(self.gpu_source)
+        self.root.joinpath("worker.py").write_bytes(b"worker")
+        self.update()
+        self.assertEqual(self.probe.call_args.args[1]["quick_pin"], pin)
+        self.assertNotIn(str(self.key), self.ssh.call_args.args[0])
+        # Original kits check this exact manifest when revoking their key.
+        self.assertEqual(
+            {p.name for p in self.root.iterdir()},
+            {"worker.py", "run", "compute_metrics.py", "permit.json"},
+        )
+        self.assertEqual(self.hardware_backup.read_bytes(), self.gpu_source)
+        hosts.write_text("192.168.0.5 changed\n")
+        with self.assertRaises(ValueError):
+            self.update()
+        self.ssh.assert_called_once()
+
+    def test_upgrading_nvidia_only_worker_preserves_both_backup_generations(self):
+        self.target.write_bytes(self.gpu_source)
+        self.backup.write_bytes(self.original)
+        first = self.backup.stat().st_ino
+        self.update()
+        self.assertEqual(self.backup.stat().st_ino, first)
+        self.assertEqual(self.backup.read_bytes(), self.original)
+        self.assertEqual(self.hardware_backup.read_bytes(), self.gpu_source)
+        self.assertEqual(self.hardware_backup.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
+        files = [self.backup, self.hardware_backup, self.target]
+        inodes = [p.stat().st_ino for p in files]
+        self.update()
+        self.assertEqual([p.stat().st_ino for p in files], inodes)
+
+    def test_nvidia_only_worker_retry_refuses_tampered_backup(self):
+        self.target.write_bytes(self.gpu_source)
+        with patch.object(os, "replace", side_effect=OSError), self.assertRaises(OSError):
+            self.update()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.hardware_backup.read_bytes(), self.gpu_source)
+        self.hardware_backup.write_bytes(b"# operator backup")
+        with self.assertRaisesRegex(ValueError, "Unexpected telemetry backup"):
+            self.update()
+        self.assertEqual(self.hardware_backup.read_bytes(), b"# operator backup")
+        self.assertEqual(self.target.read_bytes(), self.gpu_source)
+        self.probe.assert_not_called()
+
+    def test_multi_profile_retains_its_backup_inside_worker(self):
+        self.permit["profiles"] = self.item["profiles"] = ["compression", "randomx", "gpu-copy"]
+        self.record.write_text(json.dumps(self.item))
+        self.remote_permit.write_text(json.dumps(self.permit))
+        self.target.write_bytes(self.gpu_source)
+        self.update()
+        saved = self.root / "compute_metrics.py.before-hardware"
+        self.assertEqual(saved.read_bytes(), self.gpu_source)
+        self.assertFalse(self.hardware_backup.exists())
+
+    def test_stale_worker_reply_does_not_confirm_update(self):
+        self.sample.pop("drives")
+        with self.assertRaisesRegex(ValueError, "verification failed"):
+            self.update()
+        self.assertFalse(self.out.getvalue())
+        self.sample["drives"] = []
+        self.update()
+
     def test_failed_replace_keeps_source_and_backup_safe_for_retry(self):
         with patch.object(os, "replace", side_effect=OSError), self.assertRaises(OSError):
             self.update()
@@ -175,6 +254,46 @@ class MetricsSetupTests(unittest.TestCase):
         self.assertEqual(self.target.stat().st_ino, before)
         self.assertFalse(self.backup.exists())
         self.probe.assert_called_once()
+
+    def test_role_upgrade_checks_reservation_and_preserves_previous_worker(self):
+        self.permit["profiles"] = ["compression", "randomx", "gpu-copy"]
+        self.remote_permit.write_text(json.dumps(self.permit))
+        self.target.write_bytes(self.gpu_source)
+        worker = self.root / "worker.py"
+        first, second = b"# previous worker", b"# updated worker"
+        worker.write_bytes(first)
+        (self.root / "role_switch.py").write_bytes(
+            (PROJECT / "deploy/compute/role_switch.py").read_bytes()
+        )
+        self.enterContext(patch.object(install, "AI_WORKER", hashlib.sha256(first).hexdigest()))
+        state = dict(
+            binding=hashlib.sha256(json.dumps(self.permit, sort_keys=True).encode()).hexdigest(),
+            agent_expires=self.permit["expires"],
+            unit_sha256="a" * 64,
+        )
+        grant = dict(state, token="cf" * 32, expires=self.permit["expires"])
+        (self.root / "role-permit.json").write_text(json.dumps(grant))
+        marker = self.run_dir / "ai-role.json"
+        marker.write_text(json.dumps(state))
+        config = dict(
+            permit=self.permit,
+            source=base64.b64encode(self.source.read_bytes()).decode(),
+            worker=base64.b64encode(second).decode(),
+            role_token=grant["token"],
+        )
+        with self.assertRaises(ValueError):
+            install.apply(self.home, dict(config, role_token="ad" * 32))
+        worker.write_bytes(b"# operator changes")
+        with self.assertRaises(ValueError):
+            install.apply(self.home, config)
+        self.assertEqual(self.target.read_bytes(), self.gpu_source)
+        worker.write_bytes(first)
+        install.apply(self.home, config)
+        install.apply(self.home, config)
+        self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
+        self.assertEqual(worker.read_bytes(), second)
+        self.assertEqual((self.root / "worker.py.before-hardware").read_bytes(), first)
+        self.assertEqual(json.loads(marker.read_bytes()), state)
 
     def test_invalid_registration_cannot_use_operator_login(self):
         for name in ("host", "local", "cedar/key", "../cedar", "absent"):
@@ -298,6 +417,7 @@ class MetricsSetupTests(unittest.TestCase):
             self.run_dir / "trial.guard",
             self.run_dir / "trial.resource",
             self.backup,
+            self.hardware_backup,
             self.target,
         ):
             path.unlink(missing_ok=True)

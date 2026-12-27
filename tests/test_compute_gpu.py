@@ -33,6 +33,26 @@ def worker(card=CARD, **changes):
 
 
 class GpuTests(unittest.TestCase):
+    def test_only_one_nvidia_card_qualifies_even_on_hybrid_systems(self):
+        intel = dict(name="Intel Graphics", vendor="Intel", kind="integrated", idle_pct=98)
+        amd = dict(name="AMD GPU", vendor="AMD", kind="discrete")
+        for cards, state in (
+            ([intel], "unsupported"),
+            ([amd], "unsupported"),
+            ([intel, CARD], "available"),
+            ([CARD, intel, amd], "available"),
+            ([CARD, intel, CARD], "unsupported"),
+            ([dict(CARD, vendor="AMD")], "unsupported"),
+            ([dict(CARD, kind="integrated")], "unsupported"),
+            ([intel, dict(CARD, gpu_c=68)], "hot"),
+        ):
+            with self.subTest(cards=cards):
+                device = worker(telemetry=dict(test_compute.SAMPLE, gpus=cards))
+                row = gpu.readiness(device, "Quantus")
+                self.assertEqual(row["state"], state)
+                if state == "available":
+                    self.assertEqual(row["gpu"], CARD["name"])
+
     def test_driver_free_accounts_for_reservations(self):
         sample = metrics.normalize(worker()["telemetry"])
         self.assertEqual(sample["gpus"][0], CARD)

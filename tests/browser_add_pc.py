@@ -58,7 +58,11 @@ def walk(fixture, page):
         click("Create setup kit")
         first = download(page, panel)
         assert any(entry.endswith("__main__.py") for entry in first)
+        expect(panel).to_contain_text("Pair this PC")
+        expect(panel).to_contain_text("Choose Open folder")
         copy = panel.get_by_role("button", name="Copy command", exact=True)
+        expect(copy).to_be_hidden()
+        panel.locator("summary").click()
         expect(copy).to_be_visible()
         expected = {
             "Run an AI model": "python3 -I jarvis-ai-helper.zip",
@@ -83,12 +87,23 @@ def walk(fixture, page):
             {"name": "example.json", "mimeType": "application/json", "buffer": b"{}"}
         )
         expect(panel.get_by_role("status")).to_contain_text("matching pairing file")
+        click("Back")
+        card.get_by_role("button", name="Cancel setup", exact=True).click()
+        click("Keep setup")
+        card.get_by_role("button", name="Cancel setup", exact=True).click()
+        expect(panel).to_contain_text("SSH permission in place")
+        click("Delete waiting key")
+        expect(panel).to_contain_text("Setup cancelled on this computer")
+        click("Back to Add PC")
+        expect(panel.get_by_role("button", name=role, exact=True)).to_be_visible()
+        expect(card).to_have_count(0)
         click("Close")
         expect(panel).to_be_hidden()
 
     # Only the final remote handshake is simulated. Check that a first-time
     # owner sees the correct next action, including the phone layout.
     acknowledgements = []
+    failed = []
 
     def handshake(route):
         body = route.request.post_data_json if route.request.post_data else {}
@@ -104,6 +119,9 @@ def walk(fixture, page):
             )
         elif body.get("action") == "accept":
             assert body["confirmed"] is True
+            if body["kind"] not in failed:
+                failed.append(body["kind"])
+                return route.fulfill(status=400, json={"error": "Helper offline"})
             acknowledgements.append(body["kind"])
             route.fulfill(json={"message": "Example connection"})
         else:
@@ -128,6 +146,14 @@ def walk(fixture, page):
         expect(confirm).to_be_disabled()
         panel.get_by_role("checkbox").check()
         confirm.click()
+        expect(panel).to_contain_text("Helper offline")
+        expect(panel).to_contain_text("Check the other PC is awake")
+        retry = panel.get_by_role("button", name="Retry connection")
+        expect(retry).to_be_disabled()
+        expect(panel.get_by_role("checkbox")).not_to_be_checked()
+        assert kind not in acknowledgements
+        panel.get_by_role("checkbox").check()
+        retry.click()
         expect(panel).to_contain_text(action)
         expect(panel).to_contain_text("Delete both copies")
         assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")

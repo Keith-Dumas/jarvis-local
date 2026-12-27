@@ -8,6 +8,55 @@ permissions. A PC can be registered for either workspace or both. Use
 [dedicated mode](#dedicate-a-desktop-to-randomx) to reserve a desktop for
 Compute and keep JARVIS from assigning it AI work.
 
+## Live hardware
+
+Choose **Home → My PCs → Live hardware** or search for **SSD read** with
+**Ctrl+K**. During a reply, **PCs → Live hardware** opens a read-only view
+beside chat. Checking hardware leaves your models and jobs alone.
+
+Each enrolled PC reports its own CPU, threads, load, temperature, usable RAM
+and graphics. A dash means a measurement was unavailable. Intel graphics can
+show **Asleep** or **Deep idle**. Deep idle is the fraction of a short sample
+spent in the [Intel driver's RC6 state](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/i915/gt/intel_gt_sysfs_pm.c).
+An awake GPU can still be idle. Integrated graphics share RAM, so their memory
+doesn't add to available NVIDIA VRAM.
+
+Drive speeds come from [Linux block counters](https://docs.kernel.org/block/stat.html).
+The first sample is a short snapshot. Later samples average activity between
+updates, including brief bursts. Totals start at boot or device attachment.
+These are actual reads and writes seen by Linux, not a maximum-speed test.
+Drive labels omit file paths and serial numbers. Partitions and stacked
+volumes are excluded to keep the same bytes from being counted twice.
+
+A paired AI worker can report hardware while its Compute jobs remain disabled.
+Older workers can still report CPU and RAM even if they lack drive sensors.
+
+### Keep monitoring an always-on PC
+
+By default, hardware readings end when the PC's job permission expires.
+An optional one-year, read-only key keeps the CPU, RAM, graphics and drive
+readings available after that. **Monitoring only** means jobs are disabled.
+Use **Pause monitoring** or **Resume monitoring** on the PC card. A pause
+or loss of access clears the readings. Granting more job time is separate.
+
+On a PC already paired through Quick Compute, run the following from the
+hub checkout before the job permission expires. Substitute the registered PC
+ID and the hub's fixed LAN IPv4 address. Installation and removal require the
+PC's pinned operator SSH login. Add `--socket /path/to/private-socket` for an
+existing operator connection. Checking uses only the restricted key.
+
+```sh
+python3 scripts/monitor_setup.py install PC_ID --from-ip HUB_IPV4
+python3 scripts/monitor_setup.py check PC_ID
+```
+
+To remove this permission, run `python3 scripts/monitor_setup.py revoke PC_ID`.
+If removal is interrupted, reconnect and repeat it. Keep the local pairing
+files until removal succeeds. Revoke before renewing or replacing the PC
+pairing. A changed source IP also requires revoking and installing again.
+The monitor key can invoke only the hardware helper. It cannot start jobs,
+switch roles, transfer documents or open an interactive session.
+
 ## Document checks
 
 Open **Compute → Document checks**. A laptop check runs a short, bounded
@@ -238,9 +287,12 @@ use the original operator SSH login from the JARVIS project folder.
 .venv/bin/python scripts/compute_metrics_setup.py workshop
 ```
 
-This verifies the existing enrollment and known previous source, keeps
-`compute_metrics.py.before-gpu` on the PC, updates the sensor module
-atomically, and verifies the restricted key. It grants no extra access.
+The updater verifies the existing enrollment and previous source, keeps
+versioned recovery copies, replaces each file atomically and tests the
+restricted key. Quick PC backups may be beside the worker directory to keep
+older removal kits working. For an existing paired AI role the updater also
+checks the role reservation and upgrades the read-only request handler.
+It leaves permissions, expiry dates and running models unchanged.
 
 ### Two different memory budgets
 

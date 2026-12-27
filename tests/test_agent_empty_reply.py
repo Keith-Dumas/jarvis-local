@@ -93,7 +93,7 @@ class EmptyReplyTests(test_cloud_team.TeamFixture):
         self.assertEqual(original, (TASK, True, 165, 1024))
         self.assertTrue(retry[0].startswith(TASK + "\n\n"))
         self.assertIn("requested format", retry[0])
-        self.assertEqual(retry[1:], (False, 158.5, 680))
+        self.assertEqual(retry[1:], ("direct", 158.5, 680))
         (row,) = job["results"]
         self.assertTrue(row["recovered_empty"])
         self.assertEqual(row["empty_attempt_tokens"], 120)

@@ -1,0 +1,28 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=JARVIS Local
+GenericName=Personal AI workspace
+Comment=Open chat, local search and projects
+Exec=/usr/bin/python3 -IB /usr/lib/jarvis-local/scripts/desktop_linux.py
+Icon=jarvis-local
+Terminal=false
+Categories=Utility;
+Keywords=AI;JARVIS;Chat;Library;Search;
+Actions=Settings;Stop;Pair;Remove;
+
+[Desktop Action Settings]
+Name=Startup and inbox settings
+Exec=/usr/bin/python3 -IB /usr/lib/jarvis-local/scripts/desktop_linux.py --settings
+
+[Desktop Action Stop]
+Name=Stop JARVIS
+Exec=/usr/bin/python3 -IB /usr/lib/jarvis-local/scripts/desktop_linux.py --stop
+
+[Desktop Action Pair]
+Name=Pair this PC
+Exec=/usr/bin/python3 -IB /usr/lib/jarvis-local/scripts/pair_desktop.py
+
+[Desktop Action Remove]
+Name=Remove this helper
+Exec=/usr/bin/python3 -IB /usr/lib/jarvis-local/scripts/pair_desktop.py --remove

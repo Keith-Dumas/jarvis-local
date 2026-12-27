@@ -56,7 +56,8 @@ def first_run(page, server):
             summary.click()
 
     open_setup()
-    expect(home.get_by_text("Set up local chat", exact=True)).to_be_visible()
+    expect(home.get_by_role("heading", name="Choose your first model", exact=True)).to_be_visible()
+    expect(home.get_by_role("button", name="Set up local chat", exact=True)).to_be_visible()
     expect(home.locator(".home-metrics")).to_have_count(0)
     inspect = home.get_by_role("button", name="Inspect memory", exact=True)
     inspect.focus()

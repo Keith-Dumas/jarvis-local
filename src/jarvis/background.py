@@ -69,6 +69,7 @@ class BackgroundJobs:
                 if isinstance(self.agent.ollama, OllamaClient)
                 else 300,
             )
+        turn.reasoning_home = self.agent.settings.home
         original = (
             turn.context,
             turn.response_tokens,

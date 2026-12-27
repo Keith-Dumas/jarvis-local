@@ -120,7 +120,15 @@ def payload(case, reason=False):
 
 
 def case_payload(group, case, reason):
-    """Both groups in the Chat replay contain Inbox questions."""
+    """Match the saved-level protocol or replay an older fixed comparison."""
+    if reason in ("low", "high"):
+        # Matched present-day settings across every task, including unforced
+        # tools. A fixed total cap gives long answers space on both levels.
+        req = payload(case)
+        del req["chat_template_kwargs"]
+        req["max_tokens"] = 3072
+        qwen4._reasoning(req, reason, req["max_tokens"])
+        return req
     enabled = (reason in ("all", "coding") and group == "coding") or (
         reason == "all" and group in ("inbox", "additional")
     )
@@ -382,6 +390,20 @@ def main():
         const="coding",
         help="Use bounded reasoning only on coding cases.",
     )
+    reasoning.add_argument(
+        "--effort",
+        dest="reason",
+        choices=("low", "high"),
+        help="Use current Chat reasoning on every task with the same 3,072-token total ceiling.",
+    )
+    reasoning.add_argument(
+        "--direct",
+        dest="reason",
+        action="store_const",
+        const="direct",
+        help="Reproduce the historic unreasoned baseline for comparison only.",
+    )
+    parser.set_defaults(reason="low")
     args = parser.parse_args()
     if args.compare:
         print(json.dumps(compare(*(json.loads(p.read_text()) for p in args.compare)), indent=2))

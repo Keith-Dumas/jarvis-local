@@ -309,6 +309,7 @@ def coordinator(app, job_id, cancel, *, park=True, clear_after=False):
             ):
                 turn.window = preferred
 
+        turn.reasoning_home = agent.settings.home
         recovered = False
 
         def ask(
@@ -367,7 +368,11 @@ def coordinator(app, job_id, cancel, *, park=True, clear_after=False):
                     reminder = "\n\nReturn the final answer now in the requested format."
                     retry = [messages[0], dict(role="user", content=prompt + reminder)]
                     row = consume(
-                        retry, started, reason=False, allow_partial=False, guest_answer=guest_answer
+                        retry,
+                        started,
+                        reason="direct",
+                        allow_partial=False,
+                        guest_answer=guest_answer,
                     )
                     row["recovered_empty"] = True
                     if empty.used:
@@ -1414,7 +1419,7 @@ class Team:
             if remaining < 12:
                 return
             limit = min(budget(name)[0], _reply_limit(remaining, 12))
-            # These CPU profiles skip extended reasoning below 320 tokens.
+            # Bound the time spent on small checks, including reasoning.
             # Keep the whole assignment and draft, and never raise a tighter limit.
             if (agent_lead.capability_question(prompt) and len(row["answer"]) <= 720) or (
                 name in job["_direct_verdicts"]
@@ -1486,8 +1491,8 @@ class Team:
                             )
                         )
                     ):
-                        # Supported CPU and GPU workers skip hidden reasoning
-                        # below 320 tokens. Keep the final laptop budget intact.
+                        # Keep the final laptop budget intact. Updated workers
+                        # fit any reasoning inside this brief draft allowance.
                         limit = min(limit, 300)
                     if allow_tools:
                         # Preserve the independently approved workspace proposal policy.
@@ -2130,7 +2135,11 @@ def route(handler, method, path):
         if path == "/api/agents/openai":
             handler._json(team.openai_settings(body))
         elif path == "/api/agents/build":
-            handler._keys(body, {"prompt", "review_id"}, {"prompt"})
+            from .routing import starter_tag
+
+            handler._keys(body, {"prompt", "review_id", "starter"}, {"prompt"})
+            if "starter" in body and not starter_tag(body["starter"]):
+                raise ValueError("Choose a supported local starter in Models.")
             if "review_id" in body and (
                 type(body["review_id"]) is not str
                 or not re.fullmatch("[0-9a-f]{32}", body["review_id"])

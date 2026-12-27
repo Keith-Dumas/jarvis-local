@@ -226,6 +226,8 @@ class Studio:
             for row, device in zip(rows, devices, strict=True):
                 if device["reason"] == "Expired" or not device["revision"]:
                     continue
+                if row.get("reasoning_control") is True:
+                    device["reasoning_control"] = True
                 control = controls.get(device["id"])
                 if row.get("switch_expires") and row.get("compute_id"):
                     device.update(

@@ -1,0 +1,12 @@
+Package: jarvis-local
+Version: 3.3.1-5
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: JARVIS Local <maintainer@jarvis.invalid>
+Depends: python3 (>= 3.14), python3 (<< 3.15), python3.14, zenity, xdg-utils, systemd, dbus-user-session, openssh-client, iproute2, libgomp1, libstdc++6, ca-certificates, bubblewrap, util-linux
+Description: Local document search, private chat and software projects
+ Open JARVIS from Applications. Search local documents and try the sample
+ without a model. Use Set up local chat to download a model that fits.
+ This package includes the core Python dependencies for Ubuntu Desktop 26.04.
+ No model weights or personal data are included.

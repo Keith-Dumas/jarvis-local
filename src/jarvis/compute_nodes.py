@@ -266,10 +266,21 @@ class Registry:
         except (ValueError, OSError):
             return False
 
-    def enable(self, name, enabled):
+    def enable(self, name, enabled, *, monitoring_only=False):
         with self.lock:
             item = self._read(name)
-            if type(enabled) is not bool or enabled and item["expires"] <= time.time():
+            if type(enabled) is not bool:
+                raise ValueError("Check Compute permission and expiry")
+            if monitoring_only:
+                from . import monitor_nodes
+
+                # Removing a pause can restore visibility only. Grant, exchange and
+                # the remote worker still reject all jobs after their expiry.
+                if item["expires"] > time.time() or not monitor_nodes.registration(
+                    self.root.parent, item
+                ):
+                    raise ValueError("Check Compute permission and expiry")
+            elif enabled and item["expires"] <= time.time():
                 raise ValueError("Check Compute permission and expiry")
             if role_held(self.root, name):
                 raise ValueError("Return the PC to Compute before changing its pause setting.")
@@ -288,6 +299,13 @@ class Registry:
 def exchange(root, item, request, cancel, timeout):
     """Use only the device's restricted key. Bound both the response size and elapsed time."""
     switch = request.get("type") == "role_switch"
+    reading = request.get("type") == "ai_telemetry"
+    if reading:
+        from .compute_roles import telemetry_pair
+
+        pair = telemetry_pair(root, item)
+        if not pair or request != {"type": "ai_telemetry", "token": pair.token}:
+            raise ValueError("Invalid AI hardware request")
     if switch:
         # Authenticated role control has its own grant. It can restore a paused
         # worker, but cannot send a trial, telemetry or any arbitrary command.
@@ -303,7 +321,7 @@ def exchange(root, item, request, cancel, timeout):
             or _load(root, item["id"])[0] != item
         ):
             raise ValueError("Invalid role request")
-    if (not switch and not item["enabled"]) or item["expires"] <= time.time():
+    if (not (switch or reading) and not item["enabled"]) or item["expires"] <= time.time():
         raise ValueError("Device expired or paused")
     pins = []
     if len(_stamp(root, item["id"])) == 4 or "quick_pin" in item:
@@ -319,6 +337,7 @@ def exchange(root, item, request, cancel, timeout):
     if request != {"type": "telemetry"} and request.get("type") not in (
         "offline_trial",
         "role_switch",
+        "ai_telemetry",
     ):
         raise ValueError("Unsupported Compute operation")
     if cancel.is_set():
@@ -335,6 +354,19 @@ def exchange(root, item, request, cancel, timeout):
         str(root / "devices" / item["id"] / "key"),
         *ssh_target(root.parent, item["target"]),
     ]
+    response = _wire(args, raw, cancel, timeout, item["expires"])
+    value = json.loads(response)
+    if reading and (cancel.is_set() or telemetry_pair(root, item) != pair):
+        raise ValueError("AI permission changed")
+    if type(value) is not dict or "error" in value:
+        raise ValueError("Compute device refused request")
+    return value, len(raw), len(response)
+
+
+def _wire(args, raw, cancel, timeout, expires):
+    """Bound a single forced-command request, including its SSH handshake."""
+    if len(raw) > 1024 or expires <= time.time() or cancel.is_set():
+        raise ValueError("Invalid Compute request")
     end = time.monotonic() + timeout
     response = bytearray()
     with subprocess.Popen(
@@ -352,7 +384,7 @@ def exchange(root, item, request, cancel, timeout):
                 while True:
                     if cancel.is_set():
                         raise Cancelled("Compute stopped")
-                    if time.monotonic() >= end or item["expires"] <= time.time():
+                    if time.monotonic() >= end or expires <= time.time():
                         raise ValueError("Compute timed out")
                     if not poll.select(0.15):
                         continue
@@ -367,7 +399,4 @@ def exchange(root, item, request, cancel, timeout):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    value = json.loads(response)
-    if type(value) is not dict or "error" in value:
-        raise ValueError("Compute device refused request")
-    return value, len(raw), len(response)
+    return bytes(response)

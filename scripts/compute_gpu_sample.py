@@ -116,8 +116,7 @@ def probe(registry, name, *, wildrig=False):
     if row["state"] != "available":
         raise ValueError(row["detail"])
     if wildrig:
-        cards = sample.get("gpus", [])
-        card = cards[0] if len(cards) == 1 else {}
+        card = compute_gpu.single_nvidia(sample.get("gpus", []))
         if not 0 < (card.get("gpu_c") or 0) < 48 or (card.get("vram_free_mib") or 0) < 640:
             raise ValueError("WildRig needs a GPU below 48°C with at least 640 MiB free VRAM.")
     if not (

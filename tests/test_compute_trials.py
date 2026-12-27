@@ -334,6 +334,35 @@ class TrialHostTests(HubFixture):
         self.assertNotIn("peak_cpu_c", gpu_result)
         self.assertIsNone(self.trials.benchmark())
 
+    def test_gpu_copy_checks_the_nvidia_card_on_a_hybrid_pc(self):
+        self.permit(profiles=GPU_PROFILES)
+        igpu = dict(
+            name="Intel Graphics",
+            vendor="Intel",
+            kind="integrated",
+            idle_pct=96,
+            gpu_pct=None,
+            gpu_c=None,
+            watts=None,
+            vram_total_mib=None,
+            vram_used_mib=None,
+        )
+        for cards, eligible in (([igpu], False), ([GPU, igpu, GPU], False), ([igpu, GPU], True)):
+            device = dict(ROW, telemetry=dict(SAMPLE, gpus=cards))
+            profiles = self.trials.snapshot([device])["eligible"][0]["profiles"]
+            self.assertEqual("gpu-copy" in profiles, eligible)
+            self.assertIn("compression", profiles)
+        self.respond = lambda p: reply(p, "completed", GPU_COPY)
+        for cards in ([igpu], [igpu, dict(GPU, gpu_pct=80)], [GPU, igpu, GPU]):
+            self.sensor = lambda: dict(SAMPLE, gpus=cards)
+            self.trials.queue("cedar", 1, "gpu-copy")
+            self.settle("interrupted")
+        self.assertFalse(self.packets)
+        self.sensor = lambda: dict(SAMPLE, gpus=[igpu, GPU])
+        self.trials.queue("cedar", 1, "gpu-copy")
+        self.settle("completed")
+        self.assertEqual(len(self.packets), 1)
+
     def test_gpu_copy_rejects_missing_hot_loaded_or_low_memory_hardware(self):
         self.permit(profiles=GPU_PROFILES)
         for gpus in (

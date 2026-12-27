@@ -16,6 +16,7 @@ from . import (
     compute_metrics,
     compute_nodes,
     compute_roles,
+    monitor_nodes,
     web_search,
 )
 from .compute_market import Market
@@ -38,18 +39,46 @@ _FAILURES = (
 )
 
 
-def _probe(root, item, cancel):
+def _probe(root, item, cancel, role_token=None, monitor_revision=None):
     try:
         if item is None:
             sample = compute_metrics.snapshot()
+        elif monitor_revision is not None:
+            sample = monitor_nodes.snapshot(root.parent, item, monitor_revision, cancel)
         else:
-            response, _, _ = compute_nodes.exchange(root, item, {"type": "telemetry"}, cancel, 5)
+            request = (
+                {"type": "ai_telemetry", "token": role_token}
+                if role_token
+                else {"type": "telemetry"}
+            )
+            response, _, _ = compute_nodes.exchange(root, item, request, cancel, 5)
             if type(response) is not dict or set(response) != {"telemetry"}:
                 return "unsupported", None
             sample = response["telemetry"]
         return "online", compute_metrics.normalize(sample)
     except _FAILURES:
         return ("offline" if item else "unavailable"), None
+
+
+def _drive_interval(sample, previous, elapsed):
+    """Count bursts between refreshes, without keeping a history on disk."""
+    if not sample or not previous or not 2 <= elapsed <= 45:
+        return
+    uptime, prior = sample["uptime_s"], previous["uptime_s"]
+    if uptime is None or prior is None or uptime <= prior or abs(uptime - prior - elapsed) > 2:
+        return
+    last = {d["name"]: d for d in previous.get("drives", [])}
+    for drive in sample.get("drives", []):
+        old = last.get(drive["name"])
+        if not old or any(old[k] != drive[k] for k in ("kind", "size_mib")):
+            continue
+        totals = ("read_mib", "write_mib")
+        if any(old[k] is None or drive[k] is None or drive[k] < old[k] for k in totals):
+            continue
+        for key in totals:
+            rate = (drive[key] - old[key]) / elapsed
+            if rate <= 2**32:
+                drive[key + "_s"] = round(rate, 3)
 
 
 class Monitor:
@@ -135,6 +164,10 @@ class Monitor:
                 except (OSError, ValueError):
                     raise ValueError("Check the local Compute stop marker") from None
                 self.latched = False
+            elif action in ("pause-monitor", "resume-monitor"):
+                if not compute_nodes.valid_name(device):
+                    raise ValueError("Choose a monitored PC")
+                self.registry.enable(device, action == "resume-monitor", monitoring_only=True)
             elif action in ("pause", "resume"):
                 if not compute_nodes.valid_name(device):
                     raise ValueError("Choose a registered Compute device")
@@ -195,6 +228,38 @@ class Monitor:
                 self.pool.start(busy, **args)
             return self.pool.snapshot()
 
+    def _measurement(self, item, stamp, monitor=None):
+        if not item:
+            return stamp, self.closed, None, None
+        if item["expires"] <= time.time():
+            if not monitor or not item["enabled"] or self._stopped() or not self.team:
+                return None
+            try:
+                lease = self.team.remote_access()
+            except PermissionError:
+                return None
+            key = (stamp, "monitor", monitor[0], lease, self.stop_generation)
+            return key, compute_roles._LoadGate(self.closed, lease), None, monitor[0]
+        if item["enabled"]:
+            return stamp, self.closed, None, None
+        if not self.team or self._stopped():
+            return None
+        pair = compute_roles.telemetry_pair(self.home, item)
+        if not pair:
+            return None
+        try:
+            lease = self.team.remote_access()
+        except PermissionError:
+            return None
+        # Never reuse an AI sample after a pause, role change or key rotation.
+        key = (stamp, pair.revision, lease)
+        return key, compute_roles._LoadGate(self.closed, lease), pair.token, None
+
+    def _monitor(self, item):
+        if item and "quick_pin" in item:
+            return monitor_nodes.registration(self.home.parent, item)
+        return None
+
     def _devices(self, refresh):
         # At most one batch of SSH probes, even with several browser tabs.
         # POST responses use only cached readings, so Stop never waits for SSH.
@@ -211,20 +276,22 @@ class Monitor:
                     live = {}
                     for item, stamp in rows:
                         name = item["id"] if item else "local"
-                        if item and (not item["enabled"] or item["expires"] <= time.time()):
+                        measurement = self._measurement(item, stamp, self._monitor(item))
+                        if not measurement:
                             continue
+                        key, gate, token, revision = measurement
                         prior = cache.get(name)
-                        if (
-                            prior
-                            and prior[0] == stamp
-                            and time.monotonic() - prior[1] < _SAMPLE_TTL
-                        ):
+                        if prior and prior[0] == key and time.monotonic() - prior[1] < _SAMPLE_TTL:
                             updated[name] = prior
                         else:
-                            future = pool.submit(_probe, registry.root, item, self.closed)
-                            live[name] = (stamp, time.monotonic(), int(time.time()), future)
+                            future = pool.submit(_probe, registry.root, item, gate, token, revision)
+                            live[name] = (key, time.monotonic(), int(time.time()), future)
                     for name, (stamp, start, at, future) in live.items():
-                        updated[name] = (stamp, start, at, *future.result())
+                        state, sample = future.result()
+                        prior = cache.get(name)
+                        if prior and prior[0] == stamp:
+                            _drive_interval(sample, prior[4], start - prior[1])
+                        updated[name] = (stamp, start, at, state, sample)
                 self.cache = cache = updated
             with self.lock:
                 busy = {x.active_device() for x in self.workers.values()}
@@ -243,13 +310,37 @@ class Monitor:
                     observed_at=None,
                 )
                 prior = cache.get(name)
+                monitor = self._monitor(item)
+                measurement = self._measurement(item, stamp, monitor)
+                if monitor:
+                    row["monitor_expires"] = monitor[1]
                 if item and item["expires"] <= time.time():
                     row["state"] = "expired"
-                elif item and not item["enabled"]:
-                    row["state"] = "disabled"
+                    if monitor:
+                        # Keep the Compute grant expired even when live readings are available.
+                        row.update(
+                            monitor_only=True,
+                            profiles=[],
+                            monitor_state="unavailable" if item["enabled"] else "disabled",
+                        )
+                        if (
+                            prior
+                            and measurement
+                            and measurement[3] == monitor[0]
+                            and prior[0] == measurement[0]
+                            and not measurement[1].is_set()
+                            and time.monotonic() - prior[1] < 20
+                        ):
+                            row.update(
+                                monitor_state=prior[3],
+                                telemetry=prior[4],
+                                observed_at=prior[2] if prior[4] else None,
+                            )
                 elif (
                     prior
-                    and prior[0] == stamp
+                    and measurement
+                    and prior[0] == measurement[0]
+                    and not measurement[1].is_set()
                     and time.monotonic() - prior[1] < 20
                     and (not item or registry._current(item, stamp))
                 ):
@@ -258,6 +349,9 @@ class Monitor:
                         telemetry=prior[4],
                         observed_at=prior[2] if prior[4] else None,
                     )
+                if item and not item["enabled"] and row["state"] != "expired":
+                    # A readable AI device remains ineligible for every Compute job.
+                    row["state"] = "disabled"
                 result.append(row)
             return result
         finally:
@@ -302,7 +396,8 @@ class Monitor:
                 **({"research": _research(self)} if web_search.research_enabled() else {}),
                 **(
                     {"build_check": {"blocked": self.build_checks.blocked()}}
-                    if build_remote.enabled() else {}
+                    if build_remote.enabled()
+                    else {}
                 ),
             )
 
@@ -373,8 +468,12 @@ def route(handler, method, path):
         return True
     if path == "/api/compute/role":
         if method == "GET" and not getattr(handler, "agent_client", False):
-            handler._json(dict(devices=monitor.snapshot(refresh=False)["devices"],
-                               remote_paused=bool(monitor.team and monitor.team.remote_paused)))
+            handler._json(
+                dict(
+                    devices=monitor.snapshot(refresh=False)["devices"],
+                    remote_paused=bool(monitor.team and monitor.team.remote_paused),
+                )
+            )
             return True
         if method != "POST" or getattr(handler, "agent_client", False):
             raise PermissionError("Only the local operator can switch this PC.")
@@ -428,7 +527,7 @@ def route(handler, method, path):
             if not compute_nodes.valid_name(body["device"]):
                 raise ValueError("Choose a PC")
             fields.add("device")
-        elif action in ("pause", "resume"):
+        elif action in ("pause", "resume", "pause-monitor", "resume-monitor"):
             fields.add("device")
         handler._keys(body, fields, fields)
         monitor.change(**body)

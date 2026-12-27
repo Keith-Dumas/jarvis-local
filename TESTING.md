@@ -159,3 +159,64 @@ The browser pairing test simulates the final connection. It cannot prove a
 particular machine is reachable. Before relying on a new worker, perform
 [the first pairing exercise](ADD_PC.md#walk-through-your-first-pairing)
 with a disposable account and then verify removal.
+
+## Check an Ubuntu desktop package
+
+Start with a disposable **installed** Ubuntu 26.04 desktop, a new account,
+8 GB RAM, four CPU threads, free disk space and no system Ollama. Keep
+personal files and shared folders out of the VM. Take a snapshot before
+installing. Use [the graphical steps](DESKTOP_INSTALL.md) inside the VM.
+
+1. Download the .deb in the guest browser. Open App Center, authenticate,
+   and find JARVIS Local in Applications. Check that no model downloads
+   without a click. Try the sample note before adding a model.
+2. Choose **Set up local chat**. Compare the suggested size to free RAM.
+   Start a download, run it in the background, refresh, stop it and retry.
+   Confirm **Start chatting** selects the actual downloaded model.
+3. Ask “What is 12 plus 7? Give just the number.” Check the answer, then
+   reopen the conversation, create a new one and check the empty composer.
+   Restart the VM and confirm that the model remains available without a
+   second download. Distinguish starting the service from loading weights.
+4. In **Build here**, request a Python script with an exact expected
+   answer. Inspect the proposed write and command. Decline once, verify
+   there is no new file, then repeat and allow. Open the saved result.
+   Check the printed value separately from the process exit code.
+5. Run **Stop JARVIS** and check that any separately installed Ollama
+   service keeps working. Repeat setup on a machine with its own engine.
+   Verify custom endpoints have downloads disabled. Never use a private
+   inbox, a public tunnel or a production worker as a test fixture.
+
+For release engineering, use Python 3.14 and the exact three wheels pinned
+in [wheels.sha256](deploy/desktop/wheels.sha256). Pass their directory,
+a new .deb filename and the two engine inputs to [the packager](scripts/build_desktop_deb.py).
+The archive is the Linux amd64 build from [Ollama v0.40.26](https://github.com/ollama/ollama/releases/tag/v0.40.26).
+Use the LICENSE from that tag. The packager checks both digests, retains the
+CPU runtime and license, and uses Ubuntu's libgomp. A build without the
+optional engine flag requires an existing local engine for first chat.
+
+```sh
+python3.14 -IB scripts/build_desktop_deb.py wheels jarvis-local_3.3.1-5_amd64.deb --ollama ollama-linux-amd64.tar.zst ollama-LICENSE
+```
+
+## Check saved reasoning on a local Qwen 4 installation
+
+The first check uses a disposable Chat profile at both levels. The remaining
+commands compare the same synthetic coding, tool-selection and Inbox cases
+at Low and High with a 3,072-token total ceiling per response. Run these
+one at a time after unloading any idle laptop model. All generated code
+is tested in the offline sandbox. Tool proposals are graded without running
+them. These are local tests, independent of the owner's Chat preference.
+
+```sh
+.venv/bin/python scripts/verify_local_build.py --think-only
+results=$(mktemp -d)
+bench=scripts/benchmark_model_quality.py
+.venv/bin/python "$bench" --run "$results/low.json" --effort low
+.venv/bin/python "$bench" --run "$results/high.json" --effort high
+.venv/bin/python "$bench" --compare "$results/low.json" "$results/high.json"
+```
+
+Inspect which cases changed, along with total time and incomplete responses.
+An identical overall score can hide a new regression. The historical
+`--reason` and `--reason-code` runs used shorter output caps and skipped
+reasoning for tool selection. Keep those series separate.

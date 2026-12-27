@@ -69,18 +69,106 @@ function chatUsesQwen(){
   const model=$('model').value;
   return model?['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(model):state.nativeDefault;
 }
-const chatThink=$('chat-think');
-function setThink(on){
-  chatThink.setAttribute('aria-pressed',String(on));
-  chatThink.textContent=on?'Think · next reply':'Think';
-}
-chatThink.onclick=()=>setThink(chatThink.getAttribute('aria-pressed')!=='true');
+// One server preference for every supported local model. Each workspace gets
+// a fresh picker, including dialogs that can be rebuilt while a save is pending.
+const localReasoning=(()=>{
+  const valid=value=>value==='low'||value==='high';
+  const help='Low favors quicker replies. High allows more time to reason. Saved for supported local models across chats and builds.';
+  let saved='', target='', pending=null, revision=0, feedback='';
+  // Notify other owner tabs without broadcasting the token or preference.
+  const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('jarvis-reasoning'):null;
+  let scheduled=false;
+  function reconcile(){
+    if(scheduled||document.hidden||!state.token||$('shell').hidden)return;
+    scheduled=true;
+    setTimeout(async()=>{
+      scheduled=false;
+      if(document.hidden||!state.token||$('shell').hidden)return;
+      if(pending){pending.then(reconcile);return;}
+      const stamp=++revision;
+      try{read((await api('reasoning',undefined,{refresh:true})).reasoning,stamp);}catch{}
+    },50);
+  }
+  if(channel)channel.onmessage=reconcile;
+  window.addEventListener('focus',reconcile);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconcile();});
+  function draw(field){
+    const select=field.querySelector('select');
+    field.hidden=!saved;
+    select.value=target||saved;
+    select.disabled=!!pending||state.busy;
+    field.querySelector('[role=status]').textContent=feedback;
+  }
+  function render(){document.querySelectorAll('.reasoning-control').forEach(draw);}
+  function read(value,stamp){
+    if(stamp!==revision||pending||!valid(value))return;
+    if(feedback.startsWith('Save unconfirmed')||saved!==value)feedback='';
+    saved=value;
+    ++revision;
+    render();
+  }
+  async function save(value){
+    try{
+      const result=await api('reasoning',{reasoning:value});
+      if(result?.reasoning!==value)throw new Error('Unexpected preference');
+      saved=value;
+      feedback='';
+      return true;
+    }catch{
+      // A reply can be lost after a successful write. Recheck before
+      // returning to the previous choice or sending a waiting request.
+      let current;
+      try{current=(await api('status',undefined,{refresh:true,signal:AbortSignal.timeout(5000)})).reasoning;}catch{}
+      if(valid(current))saved=current;
+      if(current===value){feedback='';return true;}
+      feedback=valid(current)?'Couldn’t save. Try again.':'Save unconfirmed. Reload to check.';
+      return false;
+    }finally{
+      pending=null;
+      target='';
+      ++revision;
+      render();
+      channel?.postMessage('refresh');
+    }
+  }
+  function picker(id){
+    const field=node('div',undefined,'reasoning-control');
+    const label=node('label','Reasoning');
+    const select=node('select');
+    select.id=id;
+    select.autocomplete='off';
+    label.htmlFor=id;
+    label.title=select.title=help;
+    const description=node('span',help,'sr-only');
+    description.id=id+'-help';
+    select.setAttribute('aria-describedby',description.id);
+    select.add(new Option('Low','low'));
+    select.add(new Option('High','high'));
+    const status=node('span');
+    status.setAttribute('role','status');
+    field.append(label,select,description,status);
+    select.onchange=()=>{
+      if(pending||!saved||!valid(select.value)||select.value===saved){draw(field);return;}
+      ++revision;
+      feedback='Saving…';
+      target=select.value;
+      pending=save(target);
+      render();
+    };
+    draw(field);
+    return field;
+  }
+  return {picker,render,read,get revision(){return revision;},get pending(){return pending;}};
+})();
+const chatReasoning=localReasoning.picker('chat-reasoning');
+$('chat-inbox').before(chatReasoning);
 function renderChatBudget(){
-  const budget=chatUsesQwen()?state.chatQwenBudget:state.chatSharedBudget;
+  const usesNative=chatUsesQwen();
+  const family=$('model').value.split(':',1)[0].toLowerCase();
+  chatReasoning.classList.toggle('reasoning-unsupported',!usesNative&&family!=='gpt-oss');
+  const budget=usesNative?state.chatQwenBudget:state.chatSharedBudget;
   const button=$('chat-tokens');
   const available=Number.isSafeInteger(budget?.response_tokens)&&Number.isSafeInteger(budget.context_tokens);
-  chatThink.hidden=!chatUsesQwen()||!available||budget.response_tokens<640;
-  if(chatThink.hidden)setThink(false);
   const context=available?budget.context_tokens.toLocaleString():'';
   const reply=available?budget.response_tokens.toLocaleString():'';
   $('chat-reply-cap').textContent=available?reply+' max reply':'';
@@ -213,7 +301,7 @@ $('prompt').addEventListener('paste',event=>{
     notice('Paste exceeds the '+field.maxLength.toLocaleString()+' character limit. Use a larger context or add the file to your inbox.');
   }
 });
-$('model').addEventListener('change',()=>{clearWebSearch();setThink(false);refreshPromptLimit();renderChatBudget();});
+$('model').addEventListener('change',()=>{clearWebSearch();refreshPromptLimit();renderChatBudget();});
 // Local Qwen weights are independent of the JARVIS service and the library.
 const modelPower=$('model-power'),powerStatus=$('model-power-status');
 // Chat and the workspace toolbar share one generation for model status reads.
@@ -256,14 +344,14 @@ function renderPower(info){
   modelPower.dataset.intent=loading?'cancel':canUnload?'unload':'load';
   modelPower.dataset.resident=idle?.name||'';
   const label=target==='jarvis-qwen4-abliterated:latest'?'Qwen 4 · Less restrictive':'Qwen 4';
-  modelPower.title=action+' '+label+(action==='Load'?' for up to 30 minutes of inactivity':'');
+  modelPower.title=action+' '+label+(action==='Load'?' for chat and voice':'');
   modelPower.setAttribute('aria-label',(switching?'Switch to':action)+' '+label);
   powerStatus.hidden=state.busy||(!available&&!teamBusy);
   powerStatus.dataset.ready=String(loaded&&!info.error&&!loading&&!info.agent_uses_laptop);
   powerStatus.textContent=teamBusy?(info.agent_uses_laptop?'Agents · Laptop in use':'Agents · Paired PC working'):info.error||(
     loading?'Loading Qwen 4…':info.active?'Model in use':
     loaded&&idle.same_chat_only?idle.context_tokens.toLocaleString()+' active · same chat only · '+idle.idle_seconds_left+' s left':
-    loaded?'Ready · '+idle.context_tokens.toLocaleString()+' active · expands as needed':
+    loaded?(idle.on_ac?'Ready · plugged in · ':'Ready · ')+idle.context_tokens.toLocaleString()+' active · expands as needed':
     idle?'Switches automatically on send':'Loads on send');
   if(loaded&&powerStatus.dataset.ready==='true'&&!idle.same_chat_only&&!teamBusy){
     const detail=powerStatus.textContent.slice(5);
@@ -372,6 +460,7 @@ function refreshModelPicker(models,policy='classic') {
   if(previous!==$('model').value)clearWebSearch();
   state.nativeDefault=Boolean(nativeDefault);
   state.hasChatModel=ordered.length>0;
+  window.updateSetupButton?.();
   syncChatStart();
   renderChatBudget();
   void refreshModelPower();
@@ -379,9 +468,12 @@ function refreshModelPicker(models,policy='classic') {
   refreshPromptLimit();
 }
 function applyChatStatus(status){
+  state.starterModels=status.starter_models||state.starterModels||[];
+  if(status.setup_pending)window.resumeModelSetup?.();
   if(status.model_state)window.quickPower?.publish(status.model_state);
   else if(status.models?.some(m=>m.startsWith('jarvis-qwen4')))void window.quickPower?.refresh();
-  state.connectionLabel=status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
+  state.setupOffered=!!status.setup_offered;
+  state.connectionLabel=state.setupOffered?'Ready for setup':status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
   state.promptLimits=status.prompt_limits;
   state.chatQwenBudget=status.qwen4_budget;
   state.chatSharedBudget=status.token_budget;
@@ -390,13 +482,28 @@ function applyChatStatus(status){
   refreshPromptLimit();
   renderChatBudget();
 }
-async function api(path, body, {refresh=false, signal:callerSignal}={}) {
+async function api(path, body, {refresh=false, signal:callerSignal,canStart}={}) {
   // Bound status reads and control changes without shortening an AI response.
-  const wait=path==='model-state'?8000:['model-load','model-unload','pc-setup'].includes(path)?60000:0;
+  const stamp=path==='status'?localReasoning.revision:null;
+  // Send immediately after a preference change must use the confirmed level.
+  if(localReasoning.pending&&[
+    'chat','agents/build','agents/run','team-chat/start','shared-chat/ask','prompt-studio/chat',
+    'prompt-studio/start','apps/design','apps/run'
+  ].includes(path)){
+    const owner=state.token;
+    const confirmed=await localReasoning.pending;
+    // Stop, close or lock can happen before a job exists to cancel. Recheck
+    // here so an abandoned draft never leaves the browser after the save.
+    if(!owner||owner!==state.token||$('shell').hidden||(canStart&&!canStart()))
+      throw new DOMException('Stopped before sending.','AbortError');
+    if(!confirmed)throw new Error('Check the reasoning level and try again. Your request was not sent.');
+  }
+  const wait=['model-state','reasoning'].includes(path)?8000:['model-load','model-unload','pc-setup'].includes(path)?60000:0;
   const signal=callerSignal||(wait&&typeof AbortSignal.timeout==='function'?AbortSignal.timeout(wait):undefined);
   const response = await fetch('/api/' + path, {signal,method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token,...(refresh?{'Cache-Control':'no-cache'}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
   const result = await response.json();
   if(!response.ok) throw new Error(result.error || 'Request failed');
+  if(stamp!==null)localReasoning.read(result.reasoning,stamp);
   return result;
 }
 // Polls never wake a background tab. Restart the interval on return and
@@ -504,7 +611,7 @@ function message(role, content='', partial=false, target=$('messages')) {
 function showGenerationStats(body, stats, final) {
   if (!Number.isSafeInteger(stats?.generated_tokens) || stats.generated_tokens < 1 ||
       !Number.isFinite(stats.tokens_per_second) || stats.tokens_per_second <= 0) return;
-  let readout = body.parentElement.querySelector('.generation-stats');
+  let readout = body.parentElement.querySelector('.generation-stats:not(#inference-phase)');
   if (!readout) {
     readout = node('small', undefined, 'generation-stats');
     readout.setAttribute('aria-live', 'off');
@@ -536,7 +643,7 @@ function setBusy(value) {
   $('chat-builds').disabled=value;
   $('chat-inbox').disabled=value;
   $('chat-page').disabled=value;
-  chatThink.disabled=value;
+  localReasoning.render();
   $('chat-live').hidden=!value;
   $('chat-live').textContent=value?'Starting chat':'';
 
@@ -672,7 +779,7 @@ function appendSourceCards(target,items){
   for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} target.append(card); }
 }
 function showTranscriptPage(data) {
-  if(state.conversation!==data.id){clearWebSearch();setThink(false);}
+  if(state.conversation!==data.id)clearWebSearch();
   state.conversation=data.id;state.transcript=data;state.project=data.project||null;showProjectScope();
   $('title').textContent=data.title;$('messages').replaceChildren();olderLoading=false;
   renderTranscriptMessages(data);updateOlderControl();
@@ -959,7 +1066,6 @@ function showProjectScope(){
 function clearTranscript(project){
   resetSourceSearch();
   clearWebSearch();
-  setThink(false);
   state.project=typeof project?.id==='string'?project:null;
   state.conversation=null;
   state.transcript=null;
@@ -1103,11 +1209,12 @@ async function audit() {
 function approval(event) {
   state.approval=event;
   $('approval').hidden=false;
+  const codex=event.name==='ask_codex';
   const page=event.name==='read_page';
-  $('approval-name').textContent=page?'Allow one page read from this laptop?':event.name;
+  $('approval-name').textContent=codex?'Send this question to Codex?':page?'Allow one page read from this laptop?':event.name;
   $('approval-arguments').textContent=JSON.stringify(event.arguments,null,2);
   renderWriteReview(event);
-  const warning=page?(event.arguments.url.startsWith('http:')?'Unencrypted HTTP. ':'')+
+  const warning=codex?'Uses your included Codex quota. Only the question shown goes to OpenAI. ':page?(event.arguments.url.startsWith('http:')?'Unencrypted HTTP. ':'')+
     'The site sees your IP and this address. No cookies or redirects. ':'';
   $('approval-expiry').textContent=warning+'One action · expires in '+event.expires_in+' seconds';
   $('allow').disabled=false;
@@ -1244,13 +1351,12 @@ async function send(event, webQuery=null, research=false) {
     return;
   }
   webDraft='';typingWeb=false;pastedLink='';
-  const think=!chatThink.hidden&&chatThink.getAttribute('aria-pressed')==='true';
   setBusy(true);notice();if(!state.conversation)$('messages').replaceChildren();const submitted=message('user',prompt);let output=message('assistant','');$('prompt').value='';
   refreshPromptLimit();
   const display = streamDisplay($('messages'));
   const start=performance.now(),progress=node('small','','generation-stats');
   progress.id='inference-phase';
-  let stage='Starting chat';
+  let stage='Starting chat', thinking=false;
   function showPhase(){
     progress.textContent=stage+' · '+Math.floor((performance.now()-start)/1000)+' s';
     $('chat-live').textContent=progress.textContent;
@@ -1264,8 +1370,7 @@ async function send(event, webQuery=null, research=false) {
   try {
     const job=await api('chat',{prompt,conversation_id:state.conversation,model:$('model').value||null,
       ...(webQuery?{web_query:webQuery}:{}),...(webQuery&&research?{research:true}:{}),
-      ...(think?{think:true}:{}),...(state.project?{project_id:state.project.id}:{})});
-    setThink(false);
+      ...(state.project?{project_id:state.project.id}:{})},{canStart:()=>state.requestingJob&&!state.stopRequested});
     // A reply to an existing thread cannot consume another chat's first draft.
     if(state.conversation===null)discardPreviousDraft();
     else previousDraft=threadDrafts.get(null)||null;
@@ -1277,11 +1382,13 @@ async function send(event, webQuery=null, research=false) {
         if(item.type==='waiting'&&item.reason==='Loading model'){stage=item.reason;showPhase();continue;}
         if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'','resources');}
         if(item.type==='inference'){
-          stage=(item.phase==='loading'?'Loading Qwen 4':item.warm?'Reading with Qwen 4 ready':'Reading context')+' · '+item.window.toLocaleString()+' token window';
+          thinking=item.phase==='thinking';
+          stage=thinking?'Thinking':(item.phase==='loading'?'Loading Qwen 4':item.warm?'Reading with Qwen 4 ready':'Reading context')+' · '+item.window.toLocaleString()+' token window';
           showPhase();
         }
         if(item.type==='delta' || item.type==='generation_stats'){
-          if(progress.isConnected){
+          if(item.type==='delta'||item.final)thinking=false;
+          if(progress.isConnected&&!thinking){
             $('chat-live').textContent='Writing reply';
             progress.remove();
           }
@@ -1290,7 +1397,7 @@ async function send(event, webQuery=null, research=false) {
           continue;
         }
         if(item.type!=='heartbeat')display.flush();
-        if(item.type==='route'){stage=item.response_mode==='web_search'?'Searching the web':'Checking local context';showPhase();state.waiting=null;notice('','resources');$('route').textContent=routeText(item);}
+        if(item.type==='route'){stage=item.response_mode==='ask_codex'?'Asking Codex':item.response_mode==='web_search'?'Searching the web':'Checking local context';showPhase();state.waiting=null;notice('','resources');$('route').textContent=routeText(item);}
         if(item.type==='research'&&item.phase==='reading'&&research){stage='Reading public pages';showPhase();}
         if(item.type==='turn')startedTurn=item.id;
         if(item.type==='sources'){showSources(item.sources);if(webQuery){stage=research?'Comparing sources':'Reading search results';showPhase();}}
@@ -1383,7 +1490,7 @@ async function boot() {
     applyChatStatus(status);
     // Home has its own compact summary. Fetch full editors and lists on entry.
     const warnings=[];
-    if(status.ollama_error)warnings.push(status.ollama_error);
+    if(status.ollama_error&&!state.setupOffered)warnings.push(status.ollama_error);
     state.readOnlyTools=status.policy==='read-only';
     $('chat-page').hidden=state.readOnlyTools;
     $('chat-web').hidden=state.readOnlyTools;
@@ -1403,6 +1510,7 @@ function inboxHeader(text){
   return text.match(/^\/inbox (?:all|instagram|chatgpt|github) (?:mine|all) (?:matches|K[0-9a-f]{16}(?:,K[0-9a-f]{16}){0,7}): [^\n]+(?:\n|$)/)?.[0]||'';
 }
 function conflictsWithWeb(text){
+  if(/^\s*(?:jarvis[,\s]+)?(?:please\s+)?(?:ask|use)\s+codex\b/i.test(text))return true;
   return /^\s*(?:\/|(?:please\s+)?(?:use|call)\s+\x60?\w+_\w+\b)/im.test(text);
 }
 function updateInboxDraft(){
@@ -1759,6 +1867,7 @@ $('inbox-detach').onclick=()=>{detachInbox();$('prompt').focus();};
 $('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}};
 $('messages').onclick=safely(async event=>{
   const action=event.target.closest('[data-chat-action]');
+  if(action?.dataset.chatAction==='install'){window.openLocalSetup();return;}
   if(action?.dataset.chatAction==='advisor'){window.openModelAdvice();return;}
   if(action?.dataset.chatAction==='library'){selectWorkspaceSection('library','search');return;}
   if(action?.dataset.chatAction==='check'){

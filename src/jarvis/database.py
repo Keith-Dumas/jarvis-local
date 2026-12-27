@@ -1012,7 +1012,10 @@ class Database:
                     metadata = json.loads(row["metadata"])
                     # Isolated web replies may repeat third-party instructions.
                     # Keep the pair visible, out of later tools-enabled prompts.
-                    if row["role"] == "assistant" and metadata.get("web_search") is True:
+                    if row["role"] == "assistant" and (
+                        metadata.get("web_search") is True
+                        or metadata.get("external_answer") is True
+                    ):
                         web_turn = row["turn_id"]
                         continue
                     if compact_builds and compact and not group and row["role"] == "assistant":
@@ -1023,7 +1026,8 @@ class Database:
                             and not metadata.get("tool_calls")
                         )
                     for key, value in metadata.items():
-                        if key in {"tool_calls", "tool_name", "thinking"}:
+                        # Keep legacy reasoning metadata out of future prompts.
+                        if key in {"tool_calls", "tool_name"}:
                             item[key] = value
                 if compact is not None and (item["role"] == "tool" or item.get("tool_calls")):
                     has_tools = True

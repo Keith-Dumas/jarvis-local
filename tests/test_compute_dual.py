@@ -212,6 +212,12 @@ class DualTests(unittest.TestCase):
         self.terms.assert_not_called()
         self.stream.assert_not_called()
 
+    def test_display_adapter_does_not_affect_cuda_readiness(self):
+        intel = dict(vendor="Intel", kind="integrated", gpu_pct=None, idle_pct=100)
+        self.assertTrue(compute_dual.readiness(dict(SAMPLE, gpus=[intel, CARD]))[0])
+        for cards in ([intel], [CARD, CARD, intel], [dict(CARD, vendor="AMD")]):
+            self.assertFalse(compute_dual.readiness(dict(SAMPLE, gpus=cards))[0])
+
     def test_cpu_and_gpu_packet_completion_and_next_cpu_only_review(self):
         ticket = self.review()
         self.assertEqual(set(ticket), {"ticket", "expires"})

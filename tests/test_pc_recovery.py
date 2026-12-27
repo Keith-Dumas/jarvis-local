@@ -121,6 +121,40 @@ class RecoveryTests(test_qwen_warm.WarmWebFixture):
             self.api("pc-setup", old, 400)
             self.assertNotEqual(self.action(), old)
 
+    def test_cancel_is_local_bound_to_pending_key_and_does_not_discard_a_replacement(self):
+        for kind in ("compute", "docs", "ai"):
+            self.prepare(kind)
+        for kind in ("compute", "docs", "ai"):
+            with self.subTest(kind=kind):
+                pending = self.pending(kind)
+                old = self.action(kind)
+                request = old | {"action": "cancel"}
+                original = self.api("pc-setup")["waiting"]
+                with patch("subprocess.Popen", side_effect=AssertionError):
+                    agent = {"Authorization": "Bearer " + self.app.agent_token}
+                    self.assertEqual(self.request("/api/pc-setup", request, agent)[0], 403)
+                    for change in (
+                        dict(confirmed=False),
+                        dict(confirmed=1),
+                        dict(revision="unrelated"),
+                        dict(kind="ai" if kind != "ai" else "docs"),
+                        dict(name="../cedar"),
+                        dict(name=[]),
+                        dict(receipt="extra"),
+                    ):
+                        self.api("pc-setup", request | change, 400)
+                    self.assertEqual(self.api("pc-setup")["waiting"], original)
+                    self.api("pc-setup", request)
+                    self.assertFalse(pending.exists())
+                    self.api("pc-setup", old, 400)
+                    self.assertEqual(
+                        self.api("pc-setup")["waiting"], [c for c in original if c["kind"] != kind]
+                    )
+                self.prepare(kind)
+                new = self.action(kind)
+                self.api("pc-setup", request, 400)
+                self.assertEqual(self.action(kind), new)
+
     def test_modified_registration_key_and_symlinks_fail_closed(self):
         self.prepare()
         body = self.action()

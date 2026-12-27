@@ -14,7 +14,8 @@ from copy import copy
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import qwen4
+from . import qwen4, reasoning
+from .routing import inventory_names
 from .streaming import Cancelled, MessageAccumulator, StreamError
 
 _CPU_EMBEDDINGS = ContextVar("jarvis_cpu_embeddings", default=False)
@@ -105,16 +106,20 @@ class _IdleConnection:
         if idle:
             key, pid, expires, conn = idle
             try:
+                # poll also works when a busy server assigns a descriptor >= 1024.
                 # Readability while idle means a closed or unexpected stream.
                 if (
                     key == url
                     and pid == os.getpid()
                     and time.monotonic() < expires
-                    and not select.select([conn.sock], [], [], 0)[0]
+                    and conn.sock is not None
                 ):
-                    conn.sock.settimeout(timeout)
-                    conn.timeout = timeout
-                    return conn
+                    poll = select.poll()
+                    poll.register(conn.sock, select.POLLIN)
+                    if not poll.poll(0):
+                        conn.sock.settimeout(timeout)
+                        conn.timeout = timeout
+                        return conn
             except (OSError, ValueError):
                 pass
             conn.close()
@@ -191,13 +196,16 @@ class OllamaClient:
         required_tool=None,
         coding=False,
         greedy=False,
+        short_voice=False,
     ):
         native_model = qwen4.canonical_model(model)
         if native_model:
             if native_turn is not None:
                 if native_turn.model != native_model:
                     raise StreamError("The native runner is using a different model")
-                if required_tool is None and coding:
+                if short_voice and not tools and required_tool is None and not coding:
+                    yield from native_turn.chat_stream(messages, tools, short_voice=True)
+                elif required_tool is None and coding:
                     yield from native_turn.chat_stream(messages, tools, greedy=True, reason=True)
                 elif required_tool is None and greedy:
                     yield from native_turn.chat_stream(messages, tools, greedy=True)
@@ -243,8 +251,13 @@ class OllamaClient:
             "keep_alive": self.keep_alive,
             "options": {"num_ctx": self.context_tokens, "num_predict": self.response_tokens},
         }
-        if "coder" not in model:
-            payload["think"] = model.startswith("qwen3:")
+        # JARVIS starter tags expose a switch, not numeric reasoning levels.
+        # Do not send unsupported flags to Coder or unrecognized local tags.
+        family = model.partition(":")[0].lower()
+        if family in {"qwen3", "qwen3.5", "qwen3.6", "deepseek-r1"}:
+            payload["think"] = True
+        elif family == "gpt-oss":
+            payload["think"] = reasoning.get_effort()
         if tools:
             payload["tools"] = list(tools)
         data = _encode(payload)
@@ -377,12 +390,11 @@ class OllamaClient:
 
     def models(self) -> list[str]:
         response = self._request("GET", "/api/tags")
-        models = response.get("models")
-        if not isinstance(models, list) or any(
-            not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in models
-        ):
-            raise OllamaError("Invalid installed-model inventory")
-        names = [item["name"] for item in models if not qwen4.canonical_model(item["name"])]
+        try:
+            models = inventory_names(response.get("models"))
+        except ValueError as exc:
+            raise OllamaError(str(exc)) from exc
+        names = [name for name in models if not qwen4.canonical_model(name)]
         return [*names, *qwen4.installed_models()]
 
     def unload(self, model: str) -> None:

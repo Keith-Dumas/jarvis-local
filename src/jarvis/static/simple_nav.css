@@ -305,3 +305,12 @@
 @media (min-width:761px) and (pointer:fine) and (max-height:600px) {
   #sidebar #conversation-label { display:none; }
 }
+#setup-local-model { width:min(460px,94vw); max-height:90dvh; overflow:auto; padding:0; }
+#setup-local-model::backdrop { background:rgb(4 8 18 / .62); }
+.setup-model-body { padding:clamp(16px,4vw,26px); display:grid; gap:12px; overflow-wrap:anywhere; }
+.setup-model-body > * { min-width:0; margin:0; }
+.setup-model-body label { font-weight:600; }
+.setup-model-body progress,.setup-model-body select { width:100%; max-width:100%; accent-color:var(--accent); }
+.setup-model-body progress { height:10px; }
+.setup-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#home-model-setup { margin-top:10px; justify-self:start; width:fit-content; }

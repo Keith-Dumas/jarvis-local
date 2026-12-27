@@ -6,7 +6,7 @@ import re
 import stat
 import time
 
-from . import compute_dedicated
+from . import compute_dedicated, compute_gpu
 from . import compute_nodes as nodes
 
 STATES = {
@@ -95,11 +95,10 @@ def permission(root, credentials):
 
 def readiness(telemetry):
     """Accept only a single compatible card with current, measured free memory."""
-    cards = (telemetry or {}).get("gpus", [])
-    card = cards[0] if len(cards) == 1 else {}
+    card = compute_gpu.single_nvidia((telemetry or {}).get("gpus", []))
     name = card.get("name") or ""
     if (
-        "NVIDIA" not in name
+        not name.startswith("NVIDIA ")
         or "GTX 1060" not in name
         or card.get("compute_cap") != "6.1"
         or card.get("vram_total_mib") != 6144

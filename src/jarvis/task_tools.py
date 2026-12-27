@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .build_checks import BuildCheck, display_path, unchanged, usage_notes
+from .build_checks import BuildCheck, command_target, display_path, unchanged, usage_notes
 from .streaming import quote_untrusted
 from .tools import PERSONAL_TOOL_PREFIXES
 
@@ -228,6 +228,13 @@ def read_hint(prompt, allowed):
             "runtime_resources",
         ),
         (
+            r"(?:check|show(?: me)?|what(?:['’]s| is)) (?:my |the )?(?:current |local )?"
+            r"(?:(?:cpu|gpu|igpu|integrated graphics) (?:usage|load|activity|utilization)"
+            r"|(?:disk|ssd|nvme) (?:activity|throughput|(?:read(?: and write|/write)?|write)"
+            r" (?:speeds?|rates?)))(?: (?:right )?now)?",
+            "runtime_resources",
+        ),
+        (
             r"(?:how many (?:indexed )?records (?:are (?:there )?in my library|do i have(?: indexed)?)|(?:check|show)(?: me)? (?:my |the )?library status)",
             "library_status",
         ),
@@ -328,6 +335,28 @@ _EDIT_RUN = re.compile(
     + r"|(?:verify|check) (?:that )?it (?:prints|outputs|returns|works)\b)"
 )
 
+# Keep this deliberately narrow. Never turn a filename, a code example or
+# model text into a new command. This compares an independently approved run.
+_OUTPUT_GOAL = re.compile(
+    r"(?:^|[.!?;]\s+|\b(?:and|then|to)\s+)(?:please )?(?:verify|check) (?:that )?it prints "
+    r"(?:exactly )?(?:([+-]?[0-9]{1,90}(?:\.[0-9]{1,32})?)|"
+    r"""(["'])([a-z0-9][a-z0-9 _.,!?-]{0,99})\2)(?=$|[.!?](?:\s|$))""",
+    re.I | re.ASCII,
+)
+_QUOTED_TEXT = re.compile(r"""“[^“”]*”|"[^"]*"|`[^`]*`|(?<!\w)'[^']*'|‘[^‘’]*’""")
+
+
+def output_goal(request, path):
+    """One explicit Python output example, tied to a specific named file."""
+    if not path or not path.endswith(".py"):
+        return None
+    plain = _QUOTED_TEXT.sub("…", request)
+    if len(re.findall(r"\bit prints\b", plain, re.I)) != 1:
+        return None
+    if match := _OUTPUT_GOAL.search(request.strip()):
+        return path, match[1] or match[3]
+    return None
+
 
 def _edit_checks(text):
     """A named UI control or quoted example is not a request to run the file."""
@@ -335,7 +364,7 @@ def _edit_checks(text):
         r"\b(?:skip|avoid) (?:running|executing|testing|checks?|tests?|execution)\b", text
     ):
         return False, False
-    text = re.sub(r"""“[^“”]*”|"[^"]*"|`[^`]*`|(?<!\w)'[^']*'|‘[^‘’]*’""", "…", text)
+    text = _QUOTED_TEXT.sub("…", text)
     compile_requested = bool(_EDIT_COMPILE.search(text))
     run_requested = bool(_EDIT_RUN.search(text)) and not re.search(
         r"\b(?:(?:syntax(?: check)?|py_compile|compile) only|only (?:check|compile|py_compile))\b",
@@ -408,6 +437,7 @@ def _continuation(prompt, allowed, commands):
         continuation=True,
         syntax_only=syntax_only,
         run_requested=suffix == ".py" and runtime,
+        output_goal=output_goal(change, target) if runtime else None,
         syntax_first=suffix == ".py" and compile_requested and runtime,
         fixed_steps=_simple_edit(text, check=check, syntax_only=syntax_only, names=names),
     )
@@ -513,14 +543,22 @@ def coding_task(prompt, allowed, commands, previous=None):
     )
     game = bool(re.search(r"\bgame\b", text) or previous.get("game"))
     syntax = bool(re.search(r"\b(?:syntax|py_compile|compile)\b", text))
+    compile_only = not rust and bool(
+        re.search(
+            r"\b(?:(?:syntax(?: check)?|py_compile|compile) only|"
+            r"only (?:check (?:the |its )?(?:python )?syntax|compile|py_compile))\b",
+            _QUOTED_TEXT.sub("…", text),
+        )
+    )
     run_requested = bool(
         re.search(
             r"\b(?:run(?! (?:a |the )?(?:syntax|py_compile|compile)\b)|execute|"
             r"test(?:s|ing)?|self[- ]?test|check (?:the )?output|"
-            r"verify (?:that )?it (?:works|prints|outputs|returns))\b(?!\.py\b)",
+            r"(?:verify|check) (?:that )?it (?:works|prints|outputs|returns))\b(?!\.py\b)",
             text,
         )
     )
+    run_requested = run_requested and not compile_only
     check = syntax or run_requested or bool(re.search(r"\b(?:verify|check)\b", text))
     rust_only = rust and not re.search(r"\b(?:python|pytest|python3)\b|\.py\b", text)
     if _NO_CHECK.search(text) and not (rust_only and _allows_rust_compile(text)):
@@ -537,7 +575,11 @@ def coding_task(prompt, allowed, commands, previous=None):
         rust_only=bool(rust_only),
         target=target,
         syntax_only=syntax and not run_requested,
+        compile_only=compile_only,
         run_requested=run_requested,
+        output_goal=output_goal(prompt, str(Path(named["path"])))
+        if named and run_requested
+        else None,
     )
 
 
@@ -552,9 +594,12 @@ class CodingTask:
     target: str | None = None
     continuation: bool = False
     syntax_only: bool = False
+    compile_only: bool = False
     fixed_steps: bool = False
     run_requested: bool = False
     syntax_first: bool = False
+    output_goal: tuple[str, str] | None = None
+    new_script: bool = False
     versions: dict = field(default_factory=dict)
     saved: dict = field(default_factory=dict)
     digests: dict[str, str] = field(default_factory=dict)
@@ -584,6 +629,15 @@ class CodingTask:
         return text
 
     def _workspace_guide(self):
+        if self.new_script:
+            return (
+                f"First step only: Call write_file immediately with path {json.dumps(self.target)} and content "
+                "containing complete Python source. This relative path is new. Do not list, "
+                "read, or overwrite anything. Implement the requested logic, not a hardcoded "
+                "answer. The script must run without arguments or input. Wait for approval. "
+                "JARVIS will request separate approval for the offline test after each save. "
+                "Do not propose any commands."
+            )
         if self.continuation:
             if self.fixed_steps:
                 return (
@@ -686,13 +740,57 @@ class CodingTask:
             guide += f" The only permitted write_file path is {self.target!r}. Use that exact case and location."
         return guide
 
+    def script_step(self):
+        if self.failures or self.denied:
+            return None
+        if not self.saved or self._repair_due():
+            return "write_file"
+        if not self.checks and "run_command" in self.names:
+            return "run_command"
+        return None
+
+    def script_schema(self, schemas):
+        """Only the next proposed operation. The dispatcher independently checks it."""
+        from copy import deepcopy
+
+        if self.script_step() != "write_file":
+            return []
+        offered = [deepcopy(s) for s in schemas if s["function"]["name"] == "write_file"]
+        if not offered:
+            return []
+        tool = offered[0]["function"]
+        params = tool["parameters"]
+        fields = params["properties"]
+        fields["path"]["enum"] = [self.target]
+        if self.saved:
+            params["required"].append("overwrite")
+            fields["overwrite"]["description"] = "Must be true for this correction."
+        else:
+            fields.pop("overwrite", None)
+            tool["description"] = "Propose the new Python file now. Approval required."
+        return offered
+
+    def accepts_script_call(self, calls):
+        if len(calls) != 1:
+            return False
+        call = calls[0]["function"]
+        args = call["arguments"]
+        if call["name"] != "write_file" or self.script_step() != "write_file":
+            return False
+        return (
+            args.get("path") == self.target
+            and args.get("overwrite", False) is bool(self.saved)
+            and isinstance(args.get("content"), str)
+            and bool(args["content"].strip())
+        )
+
     def continuation_step(self):
         """Limit native proposals to the next applicable single-file operation."""
         if not self.continuation or self.denied or self.failures or self.partial:
             return None
         if self.saved and (not self.checks or (self.syntax_first and self._only_python_syntax())):
             return "run_command" if "run_command" in self.names else None
-        if self.checks and (self.checks[-1].success or self.checks[-1].stopped):
+        if self.checks and (self.checks[-1].success or not self._repair_due()):
             return None
         if self.target not in self.reads:
             return "read_file"
@@ -700,6 +798,15 @@ class CodingTask:
 
     def host_operation(self):
         """These steps use the same dispatcher as the model, including approvals."""
+        if (
+            self.new_script
+            and self.output_goal
+            and self.output_goal[0] == self.target
+            and self.saved.keys() == {self.target}
+            and self.target in self.digests
+            and self.script_step() == "run_command"
+        ):
+            return "run_command", {"argv": ["python3", self.target]}
         if self.fixed_steps and not self.failures and not self.partial and not self.denied:
             if not self.reads and not self.saved:
                 return "read_file", {"path": self.target}
@@ -708,6 +815,8 @@ class CodingTask:
         return None
 
     def host_complete(self):
+        if self.new_script:
+            return self.script_step() is None
         return self.fixed_steps and bool(
             self.failures or self.partial or self.checks or (self.saved and not self.check)
         )
@@ -724,7 +833,7 @@ class CodingTask:
             return None
         if name == "run_command":
             path = self.target
-            if self.syntax_first and self.checks and not self._only_python_syntax():
+            if self.checks and not (self.syntax_first and self._only_python_syntax()):
                 return "This revision has already been checked. Do not repeat a command."
             if (
                 path not in self.saved
@@ -757,10 +866,33 @@ class CodingTask:
         except PermissionError:
             return True
 
+    def outside_compile_only(self, name, args, workspace):
+        if not self.compile_only or name != "run_command":
+            return False
+        target = command_target(args, self.saved, workspace)
+        return not (target and target[0] == "compile" and target[1].endswith(".py"))
+
     def needs_reasoning(self):
         """Spend a bounded budget on construction or recovery, not routine tool handling."""
-        return (not self.saved and not self.failures and (self.rust or self.game)) or bool(
-            self.checks and not self.checks[-1].success and not self.checks[-1].stopped
+        return (
+            not self.saved and not self.failures and (self.rust or self.game)
+        ) or self._repair_due()
+
+    def _repair_due(self):
+        # A later, weaker check cannot clear a failure on unchanged source.
+        # Never ask for a second repair or retry a resource stop.
+        return (
+            "retest" not in self.corrected
+            and not self.denied
+            and not any(check.stopped for check in self.checks)
+            and any(not check.success for check in self.checks)
+        )
+
+    def _output_pending(self):
+        return bool(
+            self.output_goal
+            and self.output_goal[0] in self.saved
+            and not any(c.expected is not None for c in self.checks)
         )
 
     def incomplete_edit(self, name, args, workspace):
@@ -786,7 +918,9 @@ class CodingTask:
             payload["next_step"] = (
                 "Use this file content. If this is the requested edit target, propose write_file with the complete revision and overwrite=true. Do not reread it."
             )
-        if self.continuation and name == "write_file" and outcome.get("ok"):
+        if self.new_script and name == "write_file" and outcome.get("ok"):
+            payload["next_step"] = "JARVIS will ask for permission to test this revision."
+        elif self.continuation and name == "write_file" and outcome.get("ok"):
             if "run_command" in self.names:
                 payload["next_step"] = (
                     "The edit was saved. Use run_command next to request approval for the check. "
@@ -828,10 +962,18 @@ class CodingTask:
             and "repair" not in self.corrected
             and "retest" not in self.corrected
         ):
+            reason = (
+                "The process exited normally but the requested output check failed. "
+                "Correct the underlying logic. Do not hardcode the expected answer. "
+                if check.expected is not None
+                else "Inspect the diagnostics. "
+            )
             payload["next_step"] = (
-                "Inspect the diagnostics. If possible, submit one focused correction to the "
+                reason + "If possible, submit one focused correction to the "
                 "saved source, then ask to check the revised file. Approval is still required."
             )
+            if self.new_script:
+                payload["next_step"] = reason + "Correct the saved file once with overwrite=true."
         elif name == "run_command" and outcome.get("ok") and not check:
             payload["next_step"] = (
                 "This command does not establish a check on the saved files. "
@@ -886,11 +1028,11 @@ class CodingTask:
     def observe(self, name, args, result, body=None, check=None):
         if not result.get("ok"):
             error = result.get("error", "Tool failed")
-            # Only an actual failed check can enter the single-file repair
-            # path. Denial, staleness and other tool errors always stop it.
+            # A failed check belongs to this revision. Keep it in checks
+            # without blocking a new revision's runtime check later. Denial,
+            # staleness, resource stops and tool errors are never recoverable here.
             if not (
-                self.continuation
-                and check
+                check
                 and not check.stopped
                 and "retest" not in self.corrected
                 and not error.startswith("User denied")
@@ -898,7 +1040,7 @@ class CodingTask:
                 self.failures.append((name, error))
             if error.startswith("User denied this action"):
                 self.denied = True
-        elif self.fixed_steps and name == "run_command" and check is None:
+        elif (self.fixed_steps or self.new_script) and name == "run_command" and check is None:
             # Never issue another host command if the result cannot be
             # attributed to this saved revision.
             self.failures.append((name, "Unverified syntax check result."))
@@ -923,6 +1065,7 @@ class CodingTask:
             if any(not c.success for c in self.checks) and "retest" not in self.corrected:
                 self.corrected.add("retest")
                 self.corrected.discard("run_command")
+                self.corrected.discard("runtime")
             self.checks.clear()
         if check:
             self.checks.append(check)
@@ -963,20 +1106,24 @@ class CodingTask:
             return "Read the selected file with read_file and wait for its contents before editing."
         if (
             self.run_requested
-            and self._only_python_syntax()
+            and self.checks
+            and all(c.success for c in self.checks)
+            and (self._only_python_syntax() or self._output_pending())
             and "run_command" in self.names
             and "runtime" not in self.corrected
             and not self.failures
         ):
             self.corrected.add("runtime")
+            if not self._only_python_syntax():
+                return (
+                    "The requested output has not been checked. If appropriate, request approval "
+                    "to run the named Python script without arguments. Do not claim it passed."
+                )
             return self._run_reminder()
         if (
             self.saved
-            and self.checks
-            and not self.checks[-1].success
-            and not self.checks[-1].stopped
+            and self._repair_due()
             and "repair" not in self.corrected
-            and "retest" not in self.corrected
             and not any(name == "write_file" for name, _ in self.failures)
         ):
             self.corrected.add("repair")
@@ -986,7 +1133,7 @@ class CodingTask:
                     "Then check the saved revision with separate approval."
                 )
             return (
-                "The last check failed. Read the diagnostics. If possible, correct the saved "
+                "A check failed on this revision. Read the diagnostics. If possible, correct the saved "
                 "source with write_file, overwrite=true, then check it again. Do not repeat an "
                 "unchanged command or claim it passed."
             )
@@ -1095,6 +1242,8 @@ class CodingTask:
                 status.append("Review the command output before trying another correction.")
             elif self.run_requested and self._only_python_syntax():
                 status.append("The requested run or behavior test is still missing.")
+            elif self._output_pending():
+                status.append("The requested output comparison is still missing.")
             if self.checks and len({c.path for c in self.checks}) < len(self.saved):
                 status.append("Only the named files were checked directly.")
             if any(name == "write_file" for name, _ in self.failures) and not self.denied:
@@ -1111,6 +1260,7 @@ class CodingTask:
             and all(c.success for c in self.checks)
             and (not needs_check or self.checks)
             and not (self.run_requested and self._only_python_syntax())
+            and not self._output_pending()
             and not any(name == "write_file" for name, _ in self.failures)
         ):
             if notes := usage_notes(answer):

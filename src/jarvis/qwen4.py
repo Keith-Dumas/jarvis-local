@@ -13,13 +13,18 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import warm_runner
 from .runtime import gpu_snapshot, memory_snapshot
 from .streaming import Cancelled, MessageAccumulator, StreamError
 
 MODEL = "jarvis-qwen4:latest"
 ABLITERATED_MODEL = "jarvis-qwen4-abliterated:latest"
 REASONING_BUDGET = 320
+HIGH_REASONING_BUDGET = 1024
+# A coordinator can still require a full verification pass while the native
+# model uses shorter reasoning on small, ordinary requests.
 MIN_REASONING_REPLY = 2 * REASONING_BUDGET
+MIN_NATIVE_REASONING_REPLY = 64
 MIN_RAM_GIB = 20
 MAX_CONTEXT = 1048576
 QWEN_REPLY_MAX = 65536
@@ -166,13 +171,54 @@ def request_window(ceiling, reply, request_bytes, message_count):
     return min(ceiling, max(MTP_MAX_CONTEXT, 1 << (needed - 1).bit_length()))
 
 
+class _ExpertCacheUnavailable(StreamError):
+    """The optional placement failed during startup, before accepting a request."""
+
+
+def _expert_cache_mib(gpu, memory):
+    """Opt-in for the measured 6 GiB laptop. Leave space for the desktop and CUDA."""
+    choice = os.environ.get("JARVIS_QWEN4_EXPERT_CACHE_MIB", "")
+    if choice not in ("768", "1024") or (memory.get("available_gib") or 0) < 34:
+        return 0
+    free = free_vram_mib(gpu)
+    # total minus used includes driver-reserved memory. Benchmarks on the
+    # 4050 left about 440 MiB free with 1024, and 690 MiB with 768.
+    if free < 5970 or "RTX 4050 Laptop" not in (gpu["devices"][0].get("name") or ""):
+        return 0
+    return 1024 if choice == "1024" and free >= 6070 else 768
+
+
+def _resident_experts(cache, memory):
+    # Keep about 17 GiB of expert weights in CUDA host buffers, leaving
+    # the large embedding table mapped. Only for an opted-in AC host.
+    return (
+        cache == 1024
+        and os.environ.get("JARVIS_QWEN4_RESIDENT_EXPERTS") == "1"
+        and (memory.get("total_gib") or 0) >= 44
+        and (memory.get("available_gib") or 0) >= 38
+        and warm_runner.on_ac() is True
+    )
+
+
 def server_args(
-    runner, model, address, context=8192, *, cpu=False, mtp=False, alias=MODEL, large_batch=False
+    runner,
+    model,
+    address,
+    context=8192,
+    *,
+    cpu=False,
+    mtp=False,
+    alias=MODEL,
+    large_batch=False,
+    expert_cache_mib=0,
+    resident_experts=False,
 ):
     batch, micro_batch = "256", "128"
     # Only the 65,536-token SC117 slot has measurements for two-token
-    # prediction and eight prompt threads. The same model checks the draft.
+    # prediction. The same model checks the draft.
     tuned = not cpu and mtp and alias == ABLITERATED_MODEL and context == 65536
+    # The measured 1 GiB cache benefits from more CPU threads for misses.
+    threads = min(12, os.cpu_count() or 8) if tuned and expert_cache_mib == 1024 else 8
     device = [
         "--device",
         "CUDA0",
@@ -182,7 +228,7 @@ def server_args(
         "750",
         "--no-warmup",
         "--threads-batch",
-        str(min(8 if tuned else 12, os.cpu_count() or 8)),
+        str(min(threads if tuned else 12, os.cpu_count() or 8)),
     ]
     if cpu:
         batch, micro_batch = "128", "64"
@@ -201,6 +247,21 @@ def server_args(
         # Expanded SC117 window measured with 5,600+ MiB free and Q8 KV.
         batch, micro_batch = ("1024", "512") if alias == ABLITERATED_MODEL else ("512", "256")
         device.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2" if tuned else "1"])
+    if tuned and expert_cache_mib in (768, 1024):
+        # Keep dense layers on CUDA and route misses to CPU. The expert
+        # cache holds weights only. No prompts are shared between chats.
+        device[device.index("--fit") + 1] = "off"
+        device.extend(
+            [
+                "--gpu-layers",
+                "all",
+                "--cpu-moe",
+                "--moe-cache-mib",
+                str(expert_cache_mib),
+                "--moe-cache-cpu-share",
+                "1.0",
+            ]
+        )
     if not cpu and context == 65536:
         # A 32K reply reservation normally starts here. The small default
         # micro-batch made prompt prefill much slower even without draft-MTP.
@@ -225,7 +286,7 @@ def server_args(
         "--no-agent",
         *device,
         "--load-mode",
-        "mmap",
+        "none" if tuned and expert_cache_mib == 1024 and resident_experts else "mmap",
         "--lazy-mode",
         "on",
         "-c",
@@ -237,7 +298,7 @@ def server_args(
         "-ub",
         micro_batch,
         "-t",
-        "4" if cpu else "8",
+        "4" if cpu else str(threads),
         "--cache-ram",
         "0",
         "--cache-prompt",
@@ -328,7 +389,7 @@ class ResponseLimit(StreamError):
         self.timings = timings if isinstance(timings, dict) else None
 
 
-def _read_events(response, allowed_tools=(), *, check_active=None):
+def _read_events(response, allowed_tools=(), *, check_active=None, on_reasoning=None):
     # Hold calls until the provider confirms completion. Text and partial
     # arguments never become executable requests.
     pending = MessageAccumulator()
@@ -411,6 +472,14 @@ def _read_events(response, allowed_tools=(), *, check_active=None):
                 raise ValueError
         except (KeyError, ValueError, TypeError, RecursionError) as exc:
             raise StreamError("Invalid Qwen 4 response") from exc
+        # Only signal the transition. Never hand reasoning text to a listener.
+        if (
+            on_reasoning
+            and isinstance(delta.get("reasoning_content"), str)
+            and delta["reasoning_content"]
+        ):
+            on_reasoning()
+            on_reasoning = None
         timings = record.get("timings")
         if stopped:
             final_timings = timings
@@ -473,6 +542,22 @@ def _token_count(raw):
     return None
 
 
+def _reasoning(request, effort, reply_limit):
+    """Keep hidden work inside the reply cap, saving at least half for the answer."""
+    if effort == "direct" or reply_limit < MIN_NATIVE_REASONING_REPLY:
+        request.pop("reasoning_effort", None)
+        request.pop("reasoning_budget_tokens", None)
+        request["chat_template_kwargs"] = {"enable_thinking": False}
+        return
+    if effort not in ("low", "high"):
+        raise StreamError("Choose Low or High reasoning.")
+    # llama.cpp b12977 accepts a per-request override of --reasoning-budget.
+    # Changing effort therefore leaves the resident model and its socket alone.
+    budget = HIGH_REASONING_BUDGET if effort == "high" else REASONING_BUDGET
+    request["reasoning_effort"] = effort
+    request["reasoning_budget_tokens"] = min(budget, reply_limit // 2)
+
+
 class ModelTurn:
     """Keep a private runner alive for the tool rounds of one inference turn."""
 
@@ -487,6 +572,7 @@ class ModelTurn:
         self.timeout = timeout
         self.deadline = None
         self.address = None
+        self.reasoning_home = None
         self._legacy_tokenizer = None
         self.window = 0
         self.resources = ExitStack()
@@ -525,7 +611,7 @@ class ModelTurn:
             raise StreamError(f"Qwen 4 supports up to {QWEN_REPLY_MAX:,} reply tokens.")
 
     @contextmanager
-    def _runner(self, startup_deadline, *, fit=False):
+    def _runner(self, startup_deadline, *, fit=False, allow_expert_cache=True):
         self._validate()
         window = self.window or self.context
         installation = assets(self.model)
@@ -562,6 +648,11 @@ class ModelTurn:
         # Only the standard decoder is verified with locally converted LoRA weights.
         gpu_headroom = self.adapter is None and not cpu and free_vram_mib(gpu) >= MTP_MIN_FREE_MIB
         mtp = gpu_headroom and tested
+        expert_cache = (
+            _expert_cache_mib(gpu, memory)
+            if allow_expert_cache and mtp and window == 65536 and self.model == ABLITERATED_MODEL
+            else 0
+        )
         large_batch = gpu_headroom and (memory["available_gib"] or 0) >= LARGE_BATCH_MIN_RAM_GIB
         with tempfile.TemporaryDirectory(prefix="jarvis-q4-", dir="/tmp") as folder:
             address = Path(folder) / "chat.sock"
@@ -578,6 +669,8 @@ class ModelTurn:
                     mtp=mtp,
                     alias=self.model,
                     large_batch=large_batch,
+                    expert_cache_mib=expert_cache,
+                    resident_experts=_resident_experts(expert_cache, memory),
                 ),
             ]
             if cpu:
@@ -640,9 +733,16 @@ class ModelTurn:
             watcher = threading.Thread(target=interrupt, daemon=True)
             try:
                 watcher.start()
-                _wait_ready(
-                    process, address, self.cancel, min(startup_deadline, time.monotonic() + 120)
-                )
+                try:
+                    _wait_ready(
+                        process, address, self.cancel, min(startup_deadline, time.monotonic() + 120)
+                    )
+                except Cancelled:
+                    raise
+                except StreamError as exc:
+                    if not expert_cache or process.poll() is None:
+                        raise
+                    raise _ExpertCacheUnavailable(str(exc)) from exc
                 if self.adapter:
                     _verify_adapter(address, adapter_path)
                     adapter_path.unlink()
@@ -775,30 +875,46 @@ class ModelTurn:
         if self.progress:
             self.progress("loading", size)
             self._check_runner_allowed()
-        self.address = self.resources.enter_context(self._runner(deadline, fit=fit))
+        try:
+            self.address = self.resources.enter_context(self._runner(deadline, fit=fit))
+        except _ExpertCacheUnavailable:
+            # The failed process and its watcher have exited. Retry only
+            # before sending any prompt, within the original time budget.
+            self._check_runner_allowed()
+            if time.monotonic() >= deadline:
+                raise
+            self.address = self.resources.enter_context(
+                self._runner(deadline, fit=fit, allow_expert_cache=False)
+            )
 
     def _fit_agent_payload(self, request, count, ceiling):
         """Keep the full task, reducing only this request's output allowance."""
-        if ceiling - count < MIN_REASONING_REPLY and "reasoning_effort" in request:
-            # A reasoning pass can consume the entire remaining answer. Switching
-            # to direct output changes the template, so measure the new one.
-            request.pop("reasoning_effort")
-            request["chat_template_kwargs"] = {"enable_thinking": False}
-            count = self._prompt_tokens(json.dumps(request, ensure_ascii=False).encode())
-            if count is None:
-                raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
+        requested = min(request.get("max_tokens", self.response_tokens), self.response_tokens)
+        if "reasoning_effort" in request:
+            reserved = request.get("reasoning_budget_tokens", HIGH_REASONING_BUDGET)
+            _reasoning(request, request["reasoning_effort"], min(requested, ceiling - count))
+            if "reasoning_budget_tokens" in request:
+                request["reasoning_budget_tokens"] = min(
+                    reserved, request["reasoning_budget_tokens"]
+                )
+            # The budget alone affects sampling. Switching to direct output
+            # changes the actual template, so only that path needs a recount.
+            if "reasoning_effort" not in request:
+                count = self._prompt_tokens(json.dumps(request, ensure_ascii=False).encode())
+                if count is None:
+                    raise StreamError("Qwen 4 could not verify the prompt size. Shorten the input.")
         if count >= ceiling:
             detail = " with available GPU memory and RAM" if ceiling < self.context else ""
             raise ContextLimit(
                 f"The prompt leaves no room for a reply in {ceiling:,} tokens{detail}. "
                 "Shorten the input."
             )
-        request["max_tokens"] = min(self.response_tokens, ceiling - count)
+        request["max_tokens"] = min(requested, ceiling - count)
         return json.dumps(request, ensure_ascii=False).encode(), count
 
     def _prepare_window(self, request, size, deadline, *, payload=None):
         """Fit long chat replies or opted-in text-only drafts without pruning input."""
-        reply = self.response_tokens
+        reply = min(self.response_tokens, request.get("max_tokens", self.response_tokens))
         messages = len(request["messages"])
         needed = request_window(self.context, reply, size, messages)
         fit = self._auto_fit_chat or (self.fit_reply and "tools" not in request)
@@ -859,7 +975,16 @@ class ModelTurn:
                 payload, _ = self._fit_agent_payload(request, count, self.window)
         return payload
 
-    def chat_stream(self, messages, tools=None, *, required_tool=None, greedy=False, reason=False):
+    def chat_stream(
+        self,
+        messages,
+        tools=None,
+        *,
+        required_tool=None,
+        greedy=False,
+        reason=False,
+        short_voice=False,
+    ):
         self.last_reply_limit = 0
         if self.cancel.is_set():
             raise Cancelled("Turn cancelled")
@@ -867,20 +992,30 @@ class ModelTurn:
         allowed_tools = {tool["function"]["name"] for tool in tools or []}
         if required_tool is not None and required_tool not in allowed_tools:
             raise StreamError("The requested Qwen 4 tool is unavailable for this turn")
+        self._validate()
         request = {
             "model": self.model,
             "messages": _chat_messages(messages),
             "stream": True,
             "timings_per_token": True,
             "max_tokens": self.response_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
-        # Request a small internal budget only for explicit reasoning passes,
-        # including workspace construction and compiler diagnostics. Named
-        # lookups and short answers remain direct.
-        if reason and required_tool is None and self.response_tokens >= MIN_REASONING_REPLY:
-            request.pop("chat_template_kwargs")
-            request["reasoning_effort"] = "low"
+        # Existing callers used booleans. Resolve their current setting on each
+        # request, including new turns on a preloaded model. A forced call must
+        # immediately produce arguments. "direct" is reserved for recovery.
+        if required_tool is not None or self.response_tokens < MIN_NATIVE_REASONING_REPLY:
+            reason = "direct"
+        elif not isinstance(reason, str):
+            from .reasoning import get_effort
+
+            reason = get_effort(self.reasoning_home)
+        _reasoning(request, reason, self.response_tokens)
+        if short_voice and not tools and reason == "low":
+            # Keep the short call path in the verified fast context. This
+            # request-specific allocation never changes the stored budgets.
+            request["max_tokens"] = min(request["max_tokens"], 8192)
+            request["temperature"] = 0
+            request["reasoning_budget_tokens"] = min(64, request["reasoning_budget_tokens"])
         # Independent agent work uses greedy decoding like the SSH worker.
         # Regular chats retain their usual sampling configuration.
         if greedy:
@@ -909,13 +1044,13 @@ class ModelTurn:
             else:
                 wire.insert(0, {"role": "system", "content": directive})
             allowed_tools = {required_tool}
-        self._validate()
         payload = json.dumps(request, ensure_ascii=False).encode()
         timeout = self.timeout
         if self.adaptive_timeout or (self._auto_fit_chat and timeout == 300):
             # Scale only the built-in budget. Keep explicit client deadlines.
-            estimate = min(self.context, len(payload) + self.response_tokens)
-            timeout = max(timeout, min(43200, estimate / 25 + self.response_tokens / 6))
+            requested = request["max_tokens"]
+            estimate = min(self.context, len(payload) + requested)
+            timeout = max(timeout, min(43200, estimate / 25 + requested / 6))
         deadline = time.monotonic() + timeout
         self.deadline = deadline
         try:
@@ -940,7 +1075,12 @@ class ModelTurn:
                             f"Qwen 4 rejected the chat request (HTTP {response.status}). Check the {self.window:,}-token request window and reply limit."
                         )
                     for chunk in _read_events(
-                        response, allowed_tools, check_active=self._check_runner_allowed
+                        response,
+                        allowed_tools,
+                        check_active=self._check_runner_allowed,
+                        on_reasoning=(lambda: self.progress("thinking", self.window))
+                        if self.progress
+                        else None,
                     ):
                         # A frame may already have been in flight when the
                         # watchdog stopped this request. Never publish it.
@@ -980,6 +1120,7 @@ def chat_stream(
     timeout=300,
     model=MODEL,
     required_tool=None,
+    reason=None,
 ):
     with ModelTurn(
         cancel or threading.Event(),
@@ -988,4 +1129,4 @@ def chat_stream(
         timeout=timeout,
         model=model,
     ) as turn:
-        yield from turn.chat_stream(messages, tools, required_tool=required_tool)
+        yield from turn.chat_stream(messages, tools, required_tool=required_tool, reason=reason)

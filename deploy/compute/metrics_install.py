@@ -13,7 +13,11 @@ import time
 from pathlib import Path
 
 ORIGINAL = "bd1a4efd161f9f1e694a7bcf1cce33825fddce4f1af807b8634193e618092682"
-MAX_INPUT = 96 * 1024
+GPU_METRICS = "5fc5762ca5220b6828bb50efb8d8db603e758c45bc52a37918fbcde169858ece"
+DRM_METRICS = "f5b6f8ede1a96d5fef4956c7e093425b9bd876cb589fbd7504bf3048308cda9b"
+AI_WORKER = "39a97f3e457ee327ecd7887b91f94649415417f532acaa2343211e093be64f01"
+ROLE_HELPER = "f3de7cc4fc20b656809bb69dc97e1ad513bc25f9f64084da87ba8d07335ceb27"
+MAX_INPUT = 180 * 1024
 MAX_SOURCE = 65536
 
 
@@ -109,10 +113,49 @@ def stage(path, data):
         os.fsync(stream.fileno())
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _ai_update(root, config):
+    """Only upgrade a known, paired worker while its AI reservation remains intact."""
+
+    def doc(path):
+        return json.loads(read(path, 4096), object_pairs_hook=unique)
+
+    grant = doc(root / "role-permit.json")
+    reservation = doc(root / "run/ai-role.json")
+    binding = hashlib.sha256(json.dumps(config["permit"], sort_keys=True).encode()).hexdigest()
+    if (
+        type(config["role_token"]) is not str
+        or not re.fullmatch("[0-9a-f]{64}", config["role_token"])
+        or grant["token"] != config["role_token"]
+        or grant["binding"] != binding
+        or type(grant["expires"]) is not int
+        or grant["expires"] <= time.time()
+        or grant["expires"] != min(grant["agent_expires"], config["permit"]["expires"])
+        or reservation != {k: grant[k] for k in ("binding", "agent_expires", "unit_sha256")}
+        or hashlib.sha256(read(root / "role_switch.py")).hexdigest() != ROLE_HELPER
+    ):
+        raise ValueError("Invalid AI role installation")
+    worker = base64.b64decode(config["worker"], validate=True)
+    if not 0 < len(worker) <= MAX_SOURCE:
+        raise ValueError("Invalid worker length")
+    compile(worker, "worker.py", "exec")
+    current = read(root / "worker.py")
+    if current != worker and hashlib.sha256(current).hexdigest() != AI_WORKER:
+        raise ValueError("Unexpected AI worker")
+    return worker
+
+
 def apply(home, config):
     if (
         type(config) is not dict
-        or set(config) != {"permit", "source"}
+        or set(config) not in ({"permit", "source"}, {"permit", "source", "worker", "role_token"})
         or type(config["source"]) is not str
     ):
         raise ValueError("Invalid telemetry update")
@@ -131,33 +174,64 @@ def apply(home, config):
     # Even creating missing lock files requires the matching enrollment.
     verify(root, config["permit"])
     target = root / "compute_metrics.py"
-    backup = root / "compute_metrics.py.before-gpu"
+    # Skip-version installs and upgrades must both preserve the exact previous source.
+    # Only known shipping versions qualify. Never rotate over an operator edit.
+    # Already-issued quick kits enforce an exact worker file list on removal.
+    # Keep their recovery file next to the directory so old kits can still revoke.
+    backup = root / "compute_metrics.py.before-hardware"
+    if config["permit"]["profiles"] == ["compression"]:
+        backup = root.parent / "jarvis-compute-metrics.py.before-hardware"
+    backups = {
+        ORIGINAL: root / "compute_metrics.py.before-gpu",
+        GPU_METRICS: backup,
+        DRM_METRICS: backup.with_suffix(".before-sleep-check"),
+    }
     with (
         checked(run / "trial.guard", 0, lock=True),
         checked(run / "trial.resource", 0, lock=True),
     ):
         verify(root, config["permit"])
         idle(run)
-        original = read(target)
-        saved = os.path.lexists(backup)
-        if saved and hashlib.sha256(read(backup)).hexdigest() != ORIGINAL:
-            raise ValueError("Unexpected telemetry backup")
-        if original == raw:
-            return
-        if hashlib.sha256(original).hexdigest() != ORIGINAL:
-            raise ValueError("Unrecognized telemetry file")
+        files = [(target, raw, backups)]
+        if "worker" in config:
+            files.append(
+                (
+                    root / "worker.py",
+                    _ai_update(root, config),
+                    {AI_WORKER: root / "worker.py.before-hardware"},
+                )
+            )
+        # Stage and validate the entire update before publishing. A retry after
+        # interruption skips the installed sensor and finishes the worker update.
         with tempfile.TemporaryDirectory(dir=root) as tmp:
-            staged = Path(tmp) / target.name
-            stage(staged, raw)
-            if not saved:
-                copy = Path(tmp) / backup.name
-                stage(copy, original)
-                os.link(copy, backup)
-                copy.unlink()
-            verify(root, config["permit"])
-            if read(target) != original or read(backup) != original:
-                raise ValueError("Telemetry files changed")
-            os.replace(staged, target)
+            updates = []
+            for target, data, backups in files:
+                original = read(target)
+                for digest, path in backups.items():
+                    if os.path.lexists(path) and hashlib.sha256(read(path)).hexdigest() != digest:
+                        raise ValueError("Unexpected telemetry backup")
+                if original == data:
+                    continue
+                backup = backups.get(hashlib.sha256(original).hexdigest())
+                if backup is None:
+                    raise ValueError("Unrecognized telemetry file")
+                staged = Path(tmp) / target.name
+                stage(staged, data)
+                if not os.path.lexists(backup):
+                    copy = Path(tmp) / backup.name
+                    stage(copy, original)
+                    os.link(copy, backup)
+                    copy.unlink()
+                    sync_directory(backup.parent)
+                updates.append((target, staged, data, original, backup))
+            for target, staged, data, original, backup in updates:
+                verify(root, config["permit"])
+                if "worker" in config:
+                    _ai_update(root, config)
+                if read(target) != original or read(backup) != original or read(staged) != data:
+                    raise ValueError("Telemetry files changed")
+                os.replace(staged, target)
+                sync_directory(root)
 
 
 if __name__ == "__main__":

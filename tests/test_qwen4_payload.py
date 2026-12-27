@@ -60,6 +60,7 @@ class PreflightTests(unittest.TestCase):
         }
         self.count_path = "/v1/chat/completions/input_tokens"
         self.requests = {}
+        self.enterContext(patch("jarvis.reasoning.get_effort", return_value="low"))
         self.enterContext(patch.object(qwen4, "UnixHTTP", lambda *_: self))
         self.enterContext(patch.object(self.turn, "_runner", side_effect=AssertionError("reload")))
 
@@ -87,7 +88,9 @@ class PreflightTests(unittest.TestCase):
         body = json.loads(request)
         self.assertEqual(body["messages"], self.messages)
         self.assertEqual(body["tools"], tools)
-        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertEqual(body["reasoning_budget_tokens"], 320)
+        self.assertNotIn("chat_template_kwargs", body)
         self.assertEqual(self.turn.window, 16384)
 
     def test_workspace_reasoning_survives_tool_schema(self):
@@ -99,6 +102,55 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(body["temperature"], 0)
         self.assertEqual(body["reasoning_effort"], "low")
         self.assertNotIn("chat_template_kwargs", body)
+
+    def test_reply_budgets_preserve_visible_tokens_and_small_tool_requests(self):
+        tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
+        for limit, effort, budget in (
+            (1, "low", None),
+            (63, "high", None),
+            (64, "low", 32),
+            (128, "low", 64),
+            (255, "high", 127),
+            (256, "low", 128),
+            (640, "low", 320),
+            (1024, "high", 512),
+            (8192, "high", 1024),
+        ):
+            with self.subTest(limit=limit, effort=effort):
+                self.requests.clear()
+                self.turn.response_tokens = limit
+                list(
+                    self.turn.chat_stream(
+                        [{"role": "user", "content": "hello"}], tools, reason=effort
+                    )
+                )
+                request = json.loads(self.requests["/v1/chat/completions"])
+                self.assertEqual(request["max_tokens"], limit)
+                self.assertEqual(request["tools"], tools)
+                if budget is None:
+                    self.assertNotIn("reasoning_effort", request)
+                    self.assertNotIn("reasoning_budget_tokens", request)
+                    self.assertFalse(request["chat_template_kwargs"]["enable_thinking"])
+                else:
+                    self.assertEqual(request["reasoning_effort"], effort)
+                    self.assertEqual(request["reasoning_budget_tokens"], budget)
+
+    def test_high_budget_tracks_available_room_after_token_count(self):
+        self.turn.fit_reply = True
+        self.turn._launch_capacity = 16384
+        self.routes[self.count_path] = b'{"object":"response.input_tokens","input_tokens":16063}'
+        list(self.turn.chat_stream(self.messages, reason="high"))
+        before = json.loads(self.requests[self.count_path])
+        after = json.loads(self.requests["/v1/chat/completions"])
+        self.assertEqual(before["reasoning_budget_tokens"], 1024)
+        self.assertEqual(after, {**before, "reasoning_budget_tokens": 160, "max_tokens": 321})
+        self.assertEqual(self.turn.response_tokens, 4096)
+        self.assertEqual(self.turn.last_reply_limit, 321)
+
+    def test_invalid_effort_cannot_reach_server(self):
+        with self.assertRaisesRegex(qwen4.StreamError, "Low or High"):
+            list(self.turn.chat_stream(self.messages, reason="unknown"))
+        self.assertFalse(self.requests)
 
     def test_native_count_guards_overflow_before_generation(self):
         self.routes[self.count_path] = b'{"input_tokens":127001,"object":"response.input_tokens"}'

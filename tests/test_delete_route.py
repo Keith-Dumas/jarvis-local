@@ -3,7 +3,8 @@
 import fcntl
 import json
 import threading
-from unittest.mock import Mock
+import time
+from unittest.mock import Mock, patch
 
 import test_release
 
@@ -71,6 +72,19 @@ class DeleteRouteTests(test_release.Fixture):
         self.assertEqual(self.request(self.route, self.body)[0], 400)
         self.assertEqual(len(self.db.transcript(self.cid)["messages"]), 2)
 
+    def test_transient_inbox_probe_does_not_block_erasure(self):
+        # Model the watcher's status probe. Release it on the first conflict
+        # rather than racing the HTTP client against a wall-clock delay.
+        with open(str(self.db.path) + ".agent.lock", "a") as probe:
+            fcntl.flock(probe, fcntl.LOCK_EX)
+            with patch("jarvis.web.time", wraps=time) as clock:
+                clock.sleep.side_effect = lambda _: fcntl.flock(probe, fcntl.LOCK_UN)
+                status, payload, _ = self.request(self.route, self.body)
+                self.assertEqual(status, 200, payload)
+                clock.sleep.assert_called()
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.db.transcript(self.cid)
+
     def test_removes_saved_text_and_finished_stream_only_for_matching_chat(self):
         other = self.agent.new_conversation()
         self.db.add_message(other, "user", "different conversation")
@@ -102,17 +116,18 @@ class DeleteRouteTests(test_release.Fixture):
     def test_clears_only_the_deleted_prompt_or_retires_on_failure(self):
         warm = self.app.warm
         warm.conversation = self.cid
+        warm.stop = threading.Event()
+        warm.lease = Mock()
         turn = warm.turn = Mock()
         turn.clear_prompt.return_value = True
         warm.forget_conversation(self.cid + 1)
         turn.clear_prompt.assert_not_called()
-        self.assertEqual(self.request(self.route, self.body)[0], 200)
+        status, payload, _ = self.request(self.route, self.body)
+        self.assertEqual(status, 200, payload)
         turn.clear_prompt.assert_called_once_with()
         self.assertIsNone(warm.conversation)
         self.assertIs(warm.turn, turn)
         warm.conversation = 55
-        warm.stop = threading.Event()
-        warm.lease = Mock()
         turn.clear_prompt.return_value = False
         warm.forget_conversation(55)
         self.assertIsNone(warm.turn)

@@ -1,5 +1,9 @@
 # JARVIS Local
 
+[**Install on Ubuntu Desktop**](DESKTOP_INSTALL.md) · See GitHub Releases for published files · [Add another PC](ADD_PC.md)
+
+When a release includes an installer, choose the **.deb** file for Ubuntu Desktop 26.04 on Intel or AMD. Open it with App Center, then choose **Set up local chat** in JARVIS. A CPU engine is included. Download a model only when you want to chat. You can try searching a sample document immediately.
+
 **Find the message where an idea started. Build it with a local model. Reopen the files and check what changed.**
 
 JARVIS runs on your own Linux computer. Search a conversation with citations,
@@ -7,7 +11,7 @@ draft a tool in **Build software** or build a Minecraft recipe from a form.
 A second computer can check the work. Your library stays available when
 you switch models.
 
-**3.3.0 · Final Linux edition · Single-user prototype · Personal use license**
+**3.3.1 · Ubuntu package revision 5 · Single-user prototype · Personal use license**
 
 [Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_3.md) · [Licensing](#licensing-and-acquisition-inquiries)
 

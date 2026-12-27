@@ -211,6 +211,46 @@ def telemetry():
     return runpy.run_path(str(path))["snapshot"]()
 
 
+def ai_telemetry(body):
+    """Only the authorized AI role can read a sample during a reservation.
+
+    This never calls the role switch, starts a service or releases a permit.
+    Keep ordinary Compute operations, including plain telemetry, interlocked.
+    """
+    if set(body) != {"type", "token"} or not isinstance(body["token"], str):
+        raise ValueError
+    private(ROOT, True)
+    private(RUN, True)
+    helper = ROOT / "role_switch.py"
+    private(helper, limit=65536)
+    role = runpy.run_path(str(helper))
+    agent = ROOT.parent / "jarvis-agent"
+    unit = ROOT.parents[2] / ".config/systemd/user" / role["UNIT"]
+    worker = SimpleNamespace(**globals())
+
+    def check():
+        try:
+            grant = role["_grant"](worker, body, agent, unit)
+        except role["Refused"] as exc:
+            raise ValueError from exc
+        try:
+            marker = read(role["MARKER"])
+        except FileNotFoundError as exc:
+            raise ValueError("AI role not reserved") from exc
+        if (
+            marker != {key: grant[key] for key in ("binding", "agent_expires", "unit_sha256")}
+            or type(marker["agent_expires"]) is not int
+        ):
+            raise ValueError
+        return grant
+
+    before = check()
+    result = telemetry()
+    if check() != before:
+        raise ValueError
+    return {"telemetry": result}
+
+
 def gpu_helper():
     path = ROOT / "gpu_copy.py"
     private(path, limit=65536)
@@ -567,6 +607,8 @@ def request(stream):
     if not 0 < len(line) <= MAX_REQUEST:
         raise ValueError
     body = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
+    if type(body) is dict and body.get("type") == "ai_telemetry":
+        return ai_telemetry(body)
     if type(body) is dict and body.get("type") == "role_switch":
         try:
             private(ROOT, True)

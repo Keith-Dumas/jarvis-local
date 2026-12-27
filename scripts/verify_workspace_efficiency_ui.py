@@ -38,10 +38,13 @@ def exercise(browser, server):
         return page.evaluate("calls.splice(0)")
 
     def hide_and_return():
-        page.evaluate("tabHidden(true)")
+        # A focus refresh queued just before leaving must not poll a hidden tab.
+        page.evaluate("() => { window.dispatchEvent(new Event('focus')); tabHidden(true); }")
         page.clock.fast_forward(60000)
         assert calls() == []
         page.evaluate("tabHidden(false)")
+        # Flush the debounced reasoning preference check in this assertion window.
+        page.clock.fast_forward(100)
 
     expect(page.locator("#home-content .home-metrics")).to_be_visible()
     assert calls() == ["status", "dashboard"]
@@ -75,7 +78,7 @@ def exercise(browser, server):
     hide_and_return()
     expect(page.locator('[data-memory-key="notes.format"] p').first).to_have_text("Fictional memo")
     expect(draft).to_have_value("Local unsaved edit")
-    assert calls() == ["memory-snapshot"]
+    assert sorted(calls()) == ["memory-snapshot", "reasoning"]
 
     # A late read cannot replace the value or review token of a newer read.
     page.evaluate("""() => {
@@ -107,7 +110,7 @@ def exercise(browser, server):
     expect(page.locator("#health-status")).not_to_be_empty()
     assert sorted(calls()) == ["continuity/state", "health"]
     hide_and_return()
-    assert sorted(calls()) == ["continuity/state", "health"]
+    assert sorted(calls()) == ["continuity/state", "health", "reasoning"]
     page.evaluate("selectMemorySection('approved')")
     expect(draft).to_have_value("Local unsaved edit")
     assert not errors, errors

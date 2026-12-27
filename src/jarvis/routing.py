@@ -5,7 +5,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import qwen4
+from .model_setup import STARTERS
 from .model_tiers import TIERS
+
+STARTER_FLOORS = {item.tag: free for _, free, item in STARTERS}
+STARTER_MODELS = tuple(STARTER_FLOORS)
+_STARTER_TAGS = {tag.lower(): tag for tag in STARTER_MODELS}
 
 MODELS = ("qwen3.5:4b", "qwen3.5:9b", "qwen3-coder:30b", "qwen3:30b")
 QWEN_POLICIES = {"qwen4": qwen4.MODEL, "qwen4_abliterated": qwen4.ABLITERATED_MODEL}
@@ -20,7 +25,38 @@ MODEL_POLICIES = {
 }
 
 
+def starter_tag(name):
+    """Match only the finite ASCII starter list. Keep other model names exact."""
+    if isinstance(name, str) and name.isascii():
+        return _STARTER_TAGS.get(name.lower())
+    return None
+
+
+def inventory_names(rows):
+    """Keep Ollama's spelling and discard ambiguous or remote starter entries."""
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows
+    ):
+        raise ValueError("Invalid installed-model inventory")
+    seen = set()
+    excluded = set()
+    for row in rows:
+        tag = starter_tag(row["name"])
+        if tag and (
+            tag in seen
+            or row.get("model", row["name"]) != row["name"]
+            or row.get("remote_host")
+            or row.get("remote_model")
+        ):
+            excluded.add(tag)
+        seen.add(tag)
+    return [row["name"] for row in rows if starter_tag(row["name"]) not in excluded]
+
+
 def minimum_memory_gib(model):
+    starter = starter_tag(model)
+    if starter:
+        return STARTER_FLOORS[starter]
     if qwen4.canonical_model(model):
         return qwen4.MIN_RAM_GIB
     for profile in TIERS.values():
@@ -39,6 +75,10 @@ def available_memory_gib() -> float:
 
 
 def installed_name(model: str, installed: list[str]) -> str | None:
+    tag = starter_tag(model)
+    if tag:
+        matches = [name for name in installed if starter_tag(name) == tag]
+        return matches[0] if len(matches) == 1 else None
     canonical = model if ":" in model else model + ":latest"
     return next((name for name in installed if name == canonical or name == model), None)
 
@@ -87,6 +127,7 @@ class ModelRouter:
             # Guard new aliases/Q8 profiles; retain legacy manual override behavior.
             guarded = (
                 bool(qwen4.canonical_model(selected))
+                or bool(starter_tag(selected))
                 or selected in {p["model"] for p in TIERS.values()}
                 or selected
                 in {
@@ -151,7 +192,7 @@ class ModelRouter:
                 requested = TIERS["balanced"]["model"]
             reason = "Adaptive · " + reason
         if policy == "classic":
-            candidates = [requested, default, MODELS[0], MODELS[1]]
+            candidates = [requested, default, MODELS[0], MODELS[1], *reversed(STARTER_MODELS)]
         else:
             # Never escalate a fixed smaller profile to a larger model.
             level = (

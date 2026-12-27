@@ -41,7 +41,7 @@
       content.inert=flag;
       content.setAttribute('aria-busy',String(flag));
     }
-    async function run(message,call,done){
+    async function run(message,call,done,onFailure){
       if(busy||!live())return;
       const id=current;
       lock(true);status.textContent=message;status.classList.remove('conflict');
@@ -50,13 +50,14 @@
         if(id===current&&live()){lock(false);status.textContent='';done(value);}
       }catch(err){
         if(id===current&&live()){
+          onFailure?.();
           status.classList.add('conflict');status.textContent=err.message||'Check your connection and try again.';
           status.scrollIntoView({block:'nearest'});
         }
       }finally{if(live())lock(false);}
     }
     const apiCall=body=>{
-      if(['prepare','accept','forget','enable'].includes(body?.action))lock(true,true);
+      if(['prepare','accept','forget','enable','cancel'].includes(body?.action))lock(true,true);
       return api('pc-setup',body);
     };
     function start(){
@@ -73,7 +74,8 @@
               row(button('Get kit again',()=>{
                 const data={action:'recover',kind:pc.kind,name:pc.name,revision:pc.revision,confirmed:true};
                 run('Opening your existing kit…',()=>apiCall(data),result=>kit(pc.kind,pc.label,result));
-              }),button('Choose pairing file',()=>importStep(pc.kind,pc.name),'primary')));
+              }),button('Choose pairing file',()=>importStep(pc.kind,pc.name),'primary')),
+              button('Cancel setup',()=>cancelKit(pc),'pc-link'));
             content.append(card);
           }
         }
@@ -92,6 +94,20 @@
         content.append(button('I have a pairing file',()=>importStep(null),'pc-link'));
         if(info.paired.length)content.append(button('Manage paired PCs',manage,'pc-link'));
       });
+    }
+    function cancelKit(pc){
+      clear('Cancel a waiting setup');
+      content.append(node('h3',pc.label),hint(labels[pc.kind][0]+' · Pair by '+date(pc.accept_until)),
+        node('code',pc.fingerprint),
+        node('p','This deletes the waiting key on this computer. You’ll need a new kit to pair it. Existing connections stay in place.'),
+        hint('Already installed the helper? Keep its ZIP and use JARVIS Local → Remove this helper there. Cancelling here leaves its files and SSH permission in place.'),
+        row(button('Keep setup',start),button('Delete waiting key',()=>{
+          const data={action:'cancel',kind:pc.kind,name:pc.name,revision:pc.revision,confirmed:true};
+          run('Cancelling setup…',()=>apiCall(data),result=>{
+            clear('Setup cancelled');
+            content.append(node('p',result.message),button('Back to Add PC',start,'primary'));
+          });
+        })));
     }
     function setup(kind){
       clear('Step 1 of 3 · This computer');
@@ -133,9 +149,13 @@
       const link=node('a','Download setup kit','pc-download');
       link.href=disposable;link.download=linkName(kind);
       const list=node('ol');
-      list.append(node('li','Transfer this latest ZIP to a private empty folder on '+label+'. Avoid stale ZIPs with the same name.'),
-        node('li','Open a terminal there as a normal user. Do not use sudo.'),
-        node('li','Run the command below. Compare the key on that PC with this one before you allow access.'));
+      list.append(node('li','Move the latest ZIP privately to '+label+'. Both PCs need the same private network. The other PC needs OpenSSH Server.'),
+        node('li','On '+label+', find JARVIS Local in Applications. Right-click → Pair this PC and choose the ZIP.'),
+        node('li','Compare the laptop key with the key below. Only approve your own kit if they match.'),
+        node('li','Choose Open folder there. Bring only jarvis-pair.json back to this computer privately.'));
+      const fallback=node('details');
+      fallback.append(node('summary','Using the source download on the other PC?'),
+        hint('Instead of Pair this PC, open a terminal in a new private folder with the original ZIP. Check its exact name and run this as a regular user. Compare the key before approving.'));
       const cmd=node('code','python3 -I '+linkName(kind));
       const copyBtn=button('Copy command',async()=>{
         const text='python3 -I '+linkName(kind);
@@ -147,12 +167,12 @@
         }
       });
       const code=node('code',result.fingerprint);
-      const last=node('p','Keep the new JARVIS-setup folder for removal. Return only jarvis-pair.json here. Do not upload it.');
-      content.append(node('h3','Set up '+label),link,list,cmd,copyBtn,hint('This computer\u2019s key'),code,last,
+      fallback.append(cmd,copyBtn);
+      content.append(node('h3','Set up '+label),link,list,hint('This computer\u2019s key'),code,
         hint(kind==='docs'?'This computer\u2019s IP: '+result.hub_ip+'. Confirm it matches the other PC.':'Compare the key on both PCs to confirm they match.'),
         hint(kind==='ai'?'Type INSTALL to let this PC run AI models.':'Type ALLOW to let this PC help.'),
-        hint('Open the pairing file by '+date(result.accept_until)+'. To download this kit again, open Add PC \u2192 Finish setup.'),
-        button('Choose pairing file',()=>importStep(kind,result.name),'primary'));
+        hint('Pair by '+date(result.accept_until)+'. Keep the ZIP for removal.'),
+        row(button('Back to Add PC',start),button('Choose pairing file',()=>importStep(kind,result.name),'primary')),fallback);
     }
     function importStep(expected,expectedName){
       clear('Step 3 of 3 · This computer');
@@ -178,16 +198,21 @@
       clear('Step 3 of 3 · Confirm the PC');
       const confirm=node('input');confirm.type='checkbox';
       const check=node('label',undefined,'pc-check');check.append(confirm,node('span','The key matches the one on the other PC.'));
+      const retry=hint('Check the other PC is awake, on the same private network, and running SSH. Confirm the address and key again before retrying. If anything differs, stop. You can reopen Add PC to check the list.');
+      retry.hidden=true;
       const accept=button('Connect and test',()=>{
         if(!confirm.checked)return;
+        retry.hidden=true;
         const data={kind,action:'accept',receipt,revision:view.revision,confirmed:true};
-        run('Connecting and checking this PC…',()=>apiCall(data),result=>finish(result.message,kind));
+        run('Connecting and checking this PC…',()=>apiCall(data),result=>finish(result.message,kind),()=>{
+          confirm.checked=false;accept.disabled=true;accept.textContent='Retry connection';retry.hidden=false;
+        });
       },'primary');
       accept.disabled=true;confirm.onchange=()=>{accept.disabled=!confirm.checked;};
       content.append(node('h3',view.label),hint(view.target+' \u00b7 '+labels[kind][0]),
         hint('Access ends '+date(view.expires)+'.'),hint('Other PC key'),node('code',view.fingerprint),check,
         hint(kind==='docs'?'The test sends a short fictional document.':kind==='ai'?'The test checks the model without sending a chat.':'The test reads hardware status. No job starts.'),
-        row(button('Back',()=>importStep(kind,expectedName)),accept));
+        retry,row(button('Back',()=>importStep(kind,expectedName)),accept));
     }
     function finish(message,kind){
       clear('Complete');
@@ -198,7 +223,7 @@
           docs:'In Compute → Document checks, choose a sample file and select this PC under Run on. Choose Preview check before sending.',
           compute:'If this PC reports CPU temperature and has at least four logical threads, try Compute \u2192 Offline benchmark. Choose Compression, two threads and Queue test.'
         };
-        content.append(node('h3','Try it'),hint(next[kind]),hint('Delete both copies of jarvis-pair.json. Keep the extracted installer for removal.'));
+        content.append(node('h3','Try it'),hint(next[kind]),hint('Delete both copies of jarvis-pair.json. Keep the original ZIP for Remove this helper. Source users should keep the extracted setup folder.'));
       }
       content.append(button('Done',()=>panel.close(),'primary'));
       window.dispatchEvent(new CustomEvent('jarvis-pc-added',{detail:{paired:!!kind}}));
@@ -216,7 +241,7 @@
         }
         if(!p.enabled)item.append(button('Forget this PC',()=>{
           clear('Confirm removal');
-          content.append(node('h3','Forget '+p.label+'?'),hint('This removes the local connection and its dedicated key. On the other PC, run this from the original setup folder to remove its grant.'),
+          content.append(node('h3','Forget '+p.label+'?'),hint('This removes the local connection and its dedicated key. On the other PC, right-click JARVIS Local → Remove this helper (ZIP users) or run the command below from the JARVIS-setup folder (source users) to remove its grant.'),
             node('code','python3 -I '+tag[2]+' --remove'),
             row(button('Cancel',manage),button('Forget connection',()=>{
               run('Removing the local connection…',()=>apiCall({action:'forget',kind:p.kind,name:p.name,revision:p.revision,confirmed:true}),result=>finish(result.message));

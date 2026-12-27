@@ -53,6 +53,22 @@ def runtime_resources():
     result = {
         k: data[k] for k in ("threads", "cpu_pct", "cpu_c", "ram_total_mib", "ram_available_mib")
     }
-    fields = ("gpu_pct", "gpu_c", "vram_total_mib", "vram_used_mib", "vram_free_mib")
-    result["gpus"] = [{k: g.get(k) for k in fields} for g in data["gpus"]]
+    fields = (
+        "kind",
+        "gpu_pct",
+        "idle_pct",
+        "gpu_c",
+        "watts",
+        "vram_total_mib",
+        "vram_used_mib",
+        "vram_free_mib",
+    )
+    result["gpus"] = [
+        {**{k: g.get(k) for k in fields}, **({"suspended": True} if g.get("suspended") else {})}
+        for g in data["gpus"]
+    ]
+    if "drives" in data:
+        # Include only the class, capacity and measured throughput, never device labels.
+        disk_fields = ("kind", "size_mib", "read_mib_s", "write_mib_s")
+        result["drives"] = [{k: d.get(k) for k in disk_fields} for d in data["drives"]]
     return dict(as_of=utc_now(), **result)

@@ -91,6 +91,33 @@ class WarmWebFixture(test_release.Fixture):
 
 
 class WarmWebTests(WarmWebFixture):
+    def test_keep_ready_preloads_once_and_manual_unload_wins(self):
+        with patch("jarvis.warm_runner.on_ac", return_value=True):
+            self.assertFalse(self.api("voice")["keep_ready"])
+            self.api("voice/ready", {"enabled": "true"}, 400)
+            self.api("voice/ready", {"enabled": True})
+            self.assertTrue(self.ready()["on_ac"])
+            self.assertTrue(self.api("voice")["keep_ready"])
+            self.api("model-unload", self.model)
+            self.assertIsNone(self.ready())
+            self.assertTrue(self.api("voice")["keep_ready"])
+            self.assertIsNone(self.ready())
+            self.app.preload_on_ac()
+            self.assertTrue(self.ready()["on_ac"])
+            self.api("voice/ready", {"enabled": False})
+            self.assertFalse(self.ready().get("on_ac"))
+            self.assertFalse(self.api("voice")["keep_ready"])
+
+    def test_keep_ready_skips_preload_on_battery_and_is_persistent(self):
+        with patch("jarvis.warm_runner.on_ac", return_value=False):
+            self.api("voice/ready", {"enabled": True})
+            self.assertIsNone(self.ready())
+            other = WebApp(self.agent, "test-auth" * 5)
+            self.addCleanup(other.executor.shutdown)
+            self.assertTrue(other.warm.keep_ready)
+            other.preload_on_ac()
+            self.assertIsNone(other.loading)
+
     def test_stale_cancel_cannot_unload_a_finished_model(self):
         self.launch()
         for intent in ("cancel", None, False, "something-else"):
@@ -100,8 +127,9 @@ class WarmWebTests(WarmWebFixture):
         self.assertIsNone(self.ready())
 
     def test_stale_unload_cannot_cancel_a_new_load(self):
-        with patch.object(self.app, "loading", self.model["model"]), patch.object(
-            self.app, "load_cancel", threading.Event()
+        with (
+            patch.object(self.app, "loading", self.model["model"]),
+            patch.object(self.app, "load_cancel", threading.Event()),
         ):
             self.api("model-unload", self.model | {"intent": "unload"}, 400)
             self.assertFalse(self.app.load_cancel.is_set())

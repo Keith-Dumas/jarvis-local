@@ -45,6 +45,25 @@ class InboxDepthTests(LibraryFixture):
     def find(self, query="Cedar", **kwargs):
         return inbox_lookup.lookup(self.db, self.root, query, **kwargs)
 
+    def test_exact_conversation_beats_a_shorter_title_before_rank_limit(self):
+        # A busy conversation can mention the second one's name often enough
+        # to fill both the ordinary shortlist and all ten Inbox pages.
+        target = self.add(11, "Depot West " + "notes " * 100, thread_id="west")
+        for number in range(12, 96):
+            self.add(number, "Depot West", thread_id="central")
+        with self.db.connect() as c:
+            c.execute("UPDATE import_records SET title='Depot' WHERE thread_id='central'")
+            c.execute("UPDATE import_records SET title='Depot West' WHERE thread_id='west'")
+        for query in ("Depot West", "depot WEST"):
+            with self.subTest(query=query):
+                inbox = self.find(query)
+                library = self.retriever.search(query, semantic=False)
+                self.assertEqual([row["record_id"] for row in inbox], [target])
+                self.assertEqual([row["record_id"] for row in library], [target])
+                self.assertEqual(
+                    self.find(query, label=inbox[0]["source_id"])[0]["record_id"], target
+                )
+
     def test_equal_relevance_uses_event_clock_then_stable_ids_across_pages(self):
         self.add(11, occurred_at="2026-11-01T03:00:02+04:00")
         first = self.find()
@@ -151,7 +170,15 @@ class InboxDepthTests(LibraryFixture):
         start = time.monotonic()
         ticks = iter([start])
         with patch("jarvis.knowledge.monotonic", side_effect=lambda: next(ticks, start + 1)):
-            self.assertTrue(self.find()[0]["time_limited"])
+            limited = self.find()[0]
+        self.assertTrue(limited["time_limited"])
+        # Following a result by label can skip the expensive ranking pass.
+        # It must carry the same sampling warnings as the original search.
+        with patch("jarvis.knowledge._ranked", side_effect=AssertionError):
+            [selected] = self.find(label=limited["source_id"])
+        for field in ("time_limited", "ranking_limited", "search_limited"):
+            self.assertTrue(selected.get(field), field)
+        self.assertTrue(inbox_lookup.preview([selected])[0]["ranking_limited"])
         self.assertNotIn("time_limited", self.find()[0])
 
     def test_cache_is_bounded_and_never_stores_user_text_or_search_phrases(self):

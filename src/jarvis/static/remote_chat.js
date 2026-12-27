@@ -5,7 +5,7 @@
   const button=(text,id,style='quiet')=>{
     const b=node('button',text,style);b.type='button';b.id=id;return b;
   };
-  const call=(method,body)=>api(endpoint+method,body);
+  const call=(method,body,options)=>api(endpoint+method,body,options);
   const usable=d=>d?.enabled===true&&d.online===true&&!d.busy&&typeof d.revision==='string'&&d.revision.length>0;
   function contextFor(turns,text){
     const messages=[{role:'user',content:text}];
@@ -28,12 +28,13 @@
     const title=node('h2','Chat on another PC');title.id='remote-chat-heading';
     const close=button('Close','remote-close');
     head.append(title,close);
-    const info=node('p','Only this chat’s text goes to the selected PC. No tools, files or laptop model. Closing clears the conversation.','rc-info');
+    const info=node('p','The selected PC gets this chat and supported settings. No tools, files or laptop model. Closing clears the conversation.','rc-info');
     const bar=node('div',undefined,'rc-line rc-devices');
     const picker=node('select');picker.id='remote-device';picker.setAttribute('aria-label','Replying PC');
     const refresh=button('Refresh','remote-refresh');
     const clear=button('Clear chat','remote-clear');
-    bar.append(picker,refresh,clear);
+    const reasoning=localReasoning.picker('remote-reasoning');
+    bar.append(picker,reasoning,refresh,clear);
     const health=node('div',undefined,'rc-health');
     const availability=node('span');
     const manage=button('PC roles','remote-compute');
@@ -66,6 +67,7 @@
     let shownPC;
     function sync(){
       const d=current();
+      reasoning.classList.toggle('reasoning-unsupported',d?.reasoning_control!==true||loading||paused||!!loadError);
       const reserved=/reserv|dedicat|compute|mining/i.test(d?.reason||'');
       const ready=!loading&&!loadError&&!paused&&pinnedTo(d)&&usable(d)&&!pcActions.has(d.id);
       const counts=contextFor(turns,input.value.trim());
@@ -190,7 +192,9 @@
       const op={device:d,text,row:message('You',text,'user')};
       task=op;input.value='';status.textContent='';sync();
       try{
-        const result=await call('chat',{device:d.id,revision:d.revision,messages});
+        const result=await call('chat',{device:d.id,revision:d.revision,messages},{
+          canStart:()=>live()&&task===op&&!op.stopping
+        });
         if(typeof result.id!=='string'||!result.id)throw Error('The PC did not accept the message.');
         op.id=result.id;
         if(!live()||task!==op||op.stopping){cancel(op);return;}

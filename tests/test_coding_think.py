@@ -52,10 +52,10 @@ class CodingThinkTests(test_release.Fixture):
                 model=qwen4.ABLITERATED_MODEL,
             )
         route = next(e for e in events if e["type"] == "route")
-        self.assertEqual(
-            "Auto Think" in route["reason"], bool(stream.call_args.kwargs.get("reason"))
-        )
-        return "Auto Think" in route["reason"]
+        self.assertEqual(route["reasoning"], "low")
+        focused = route.get("focused_sampling", False)
+        self.assertEqual(focused, bool(stream.call_args.kwargs.get("greedy")))
+        return focused
 
     def test_writable_request_spends_one_pass_and_keeps_approval(self):
         self.agent.ollama = OllamaClient("http://127.0.0.1:1")

@@ -1,4 +1,51 @@
-# JARVIS Local 3.3.0 · Final Linux edition
+# JARVIS Local 3.3.1 · Linux edition
+
+## Ubuntu package revision 5
+
+- **Home → My PCs → Live hardware** shows processor load, available GPU
+  readings and drive activity. A separate monitoring key can outlast job
+  permission. See [read-only monitoring](COMPUTE.md#keep-monitoring-an-always-on-pc).
+- The public multi-PC examples and guest requests agree on worker names.
+  Personal workstation labels are unnecessary.
+- Reasoning preferences follow the active tab. A hidden tab skips a queued
+  preference request and refreshes when you return.
+- Voice setup explains which features require a separately provisioned
+  private gateway. No phone service or private pairing is installed by this package.
+- Windows testing is separate. See [the compatibility checklist](WINDOWS_READINESS.md).
+
+The revision 5 source passed 3,114 distinct automated tests including ten
+rerun with the optional local tools. All 97 Chromium suites passed with
+the corrected release files. The unpacked package passed a synthetic
+import, a repeat scan, search, authenticated web access and mock chat.
+The earlier graphical VM installation below used revision 4. Revision 5
+still needs a graphical install and upgrade check on a clean desktop.
+
+## Changes since 3.3.0
+
+- [Desktop setup](DESKTOP_INSTALL.md) adds a graphical installer for Ubuntu 26.04 amd64, an optional local model download, progress, cancellation and retry. The source ZIP is for development.
+- **Build here** accepts supported local starters when the native model is missing. A simple request such as “verify it prints 55” can fail even if the script exits successfully. The app can request a corrected revision with fresh approvals.
+- **Add PC** offers file pickers, address and SSH checks, pairing recovery and cancellation. An active helper still needs explicit removal.
+- Owner-only searches keep other participants out of the conversation roster. Exact conversation names survive crowded shortlists.
+- The Ubuntu desktop package includes an Ollama CPU engine. GPU runtimes, models, image generation and other optional services are separate. This is a single-user prototype.
+- On a PC with several eligible starter models, automatic Chat and Build selection now prefer the most capable size that fits after any configured choice. Both keep the installed spelling. Duplicate or remote starter entries are excluded.
+- Chat deletion waits briefly for the inbox scanner to finish and continues to protect an active writer. Busy servers can reuse local connections and monitor shared workers even with more than 1,024 open file descriptors.
+- Arithmetic questions with a short answer format stay out of automatic web search. Public factual questions can still go online. Turn off **Auto web** for an offline chat.
+- For a new Python file with an exact output goal, the model proposes a write. After saving, JARVIS proposes the matching test. Inspect each approval. An unrelated command or path cannot replace that test.
+
+## Previous verification for revision 4
+
+The Linux candidate passed 3,020 distinct offline tests and 94 browser suites.
+We installed the package through the GUI inside an Ubuntu Desktop VM, downloaded
+a Qwen3.5 2B starter and upgraded to package revision 4. After a reboot with the
+VM offline, JARVIS started at sign-in. **Build here** saved a Python script,
+requested separate approval to test it, verified the sum of 1 through 10 was 55
+and listed the script under **My builds**. The small model made mistakes on
+earlier attempts. Check generated code and test the result before relying on it.
+
+This pass did not retest live remote PCs or Windows. The installer is unsigned.
+See [Desktop installation](DESKTOP_INSTALL.md) and [Testing](TESTING.md).
+
+## Original Linux release
 
 A single-user Linux workspace for searchable archives, local chat and software projects.
 Start with the [installation guide](GETTING_STARTED.md) or [find a feature](UNIFIED.md).
@@ -64,7 +111,7 @@ or read the [Windows readiness plan](WINDOWS_READINESS.md). Windows remains unte
 - Auto web keeps questions about notes, notebooks, transcripts and meeting minutes local by default. Release and patch notes can still use public search. Review the outgoing preview before sending. Turn off **Auto web** for sensitive conversations.
 - The Linux installer checks the SQLite features the app uses before creating a virtual environment. A failed background status check disables the import control until a successful refresh.
 
-## Final Linux verification
+## Previous verification for 3.3.0
 
 The release test used a separate copy of the public source with disposable
 home directories and fictional conversations. The five test groups reported 2,949
@@ -89,6 +136,8 @@ The following table records earlier performance measurements. Timing varies
 with the host and workload. See [how to rerun the checks](TESTING.md).
 
 ## Measured results
+
+The following measurements describe 3.3.0.
 
 Tested with Python 3.14 and Chromium on an x86-64 Linux host.
 Separate hardware checks used a GPU worker and a CPU server on a private network. Results depend on the host and workload.

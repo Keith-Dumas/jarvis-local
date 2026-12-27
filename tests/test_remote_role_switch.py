@@ -153,6 +153,25 @@ class RoleSwitchTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(worker.permit(), self.base)
 
+    def test_ai_hardware_read_requires_active_role_and_grant_and_never_switches(self):
+        def read(**kw):
+            body = {"type": "ai_telemetry", "token": TOKEN, **kw}
+            return worker.request(io.BytesIO(json.dumps(body).encode()))
+
+        self.write(self.root / "compute_metrics.py", b"def snapshot(): return {'cpu_pct': 7}")
+        with self.assertRaises(ValueError):
+            read()
+        self.success("ai")
+        for bad in (dict(token="aa" * 32), dict(role="compute"), dict(token=self.base["token"])):
+            with self.assertRaises(ValueError):
+                read(**bad)
+        self.assertEqual(read(), {"telemetry": {"cpu_pct": 7}})
+        self.assertEqual(self.actions, ["start"])
+        self.assertTrue(self.marker.is_file())
+        with patch.object(worker, "telemetry", side_effect=self.marker.unlink):
+            with self.assertRaises(ValueError):
+                read()
+
     def test_tampering_and_malformed_packets_never_reach_systemd(self):
         for kwargs in [
             dict(token=self.base["token"]),

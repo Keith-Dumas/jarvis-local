@@ -247,11 +247,11 @@ function homeDiagnostics(data){
 function homeSetup(hasModel){
   const guides=node('div',undefined,'home-setup');
   for(const [icon,title,text,label,go] of [
-    ['library','Find an answer','Try the sample note, choose Upload to inbox, then search for “Fernlight” once it’s indexed.',
+    ['library','Find an answer','Try a sample note, Upload to inbox, Scan inbox now if automatic scanning is off, then search Fernlight.',
       'Search library',openHomeSearch],
-    ['chat',hasModel?'Start a conversation':'Set up local chat',hasModel
+    ['chat',hasModel?'Start a conversation':'Choose your first model',hasModel
       ?'Open chat and type a question. Leave the model on Auto if you’re unsure.'
-      :'Open Models for setup instructions. Once a model is installed, reload JARVIS.',
+      :'Choose a model for this PC. You can use the library while it downloads.',
       hasModel?'Choose a model':'Check models',()=>selectWorkspaceSection('settings','models')],
     ['memory','Personal memory','See what JARVIS remembers about you. Edit or delete a fact at any time.',
       'Inspect memory',()=>selectMemorySection('approved')]
@@ -507,7 +507,7 @@ async function refreshModelControls(refresh=false){
  const picked=$('model').value;
  if(!state.busy&&Array.isArray(data.models)){
   if(data.ollama_error){
-   state.connectionLabel=data.models.length?'Local models available':'Ollama unavailable';
+   state.connectionLabel=data.models.length?'Local models available':state.setupOffered?'Ready for setup':'Ollama unavailable';
    $('connection').textContent=state.connectionLabel;
   }else if(data.token_budget&&data.qwen4_budget){
    applyChatStatus({...data,model_policy:data.policy});
@@ -516,7 +516,7 @@ async function refreshModelControls(refresh=false){
  const previous=modelControlsData;modelControlsData=data;advice=data.advisor;displayAdvisor('No model advice available.');modelNotice.textContent='Availability checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
  if(picked&&!$('model').value)modelNotice.textContent+=' The selected model is no longer listed. Chat is now set to Auto.';
  modelAvailability.replaceChildren(node('p',(typeof data.available_memory_gib==='number'?data.available_memory_gib.toFixed(1)+' GiB RAM available':'RAM availability unknown')+' · '+(data.native_default?data.qwen4_budget.context_tokens:data.context_tokens).toLocaleString()+' token context'));
- if(data.ollama_error)modelAvailability.append(node('p',data.ollama_error,'conflict'));
+ if(data.ollama_error&&!state.setupOffered)modelAvailability.append(node('p',data.ollama_error,'conflict'));
  if(!data.automatic_routing_enabled)modelAvailability.append(node('p','Automatic routing is disabled in your startup settings. The configured model is used unless you select one manually.','conflict'));
  const editing=modelPreference.dataset.dirty==='true'||modelPreference.contains(document.activeElement);
  if(!editing){modelPolicy.replaceChildren();for(const [id,name] of Object.entries(data.policies)){const option=node('option',modelPolicyDescriptions[id]||name);option.value=id;modelPolicy.append(option);}modelPolicy.value=data.policy;modelPreference.dataset.dirty='false';}
@@ -716,3 +716,120 @@ function attachAnswerEvidence(element,turn,answer){
   evidenceDialog.append(node('p',directProject?'This view preserves the reviewed project notes from this turn. Project wording, status and supporting evidence may since have changed.':directMemory?'This view preserves the result from this turn. Your saved memories may since have changed.':'This view preserves historical context, not a fresh source search. Earlier conversation messages and tool results can also affect generated answers. Sources may since have changed or been withdrawn.','muted'));evidenceDialog.showModal();
  };element.append(button);
 }
+
+// A single owner-only setup flow, reachable from Home, empty Chat and Models.
+(()=>{
+ const modal=node('dialog');modal.id='setup-local-model';modal.setAttribute('aria-labelledby','setup-model-title');
+ const title=node('h2','Set up local chat');title.id='setup-model-title';
+ const description=node('p','Checking this computer…');
+ const label=node('label','Model for this computer');
+ const select=node('select');select.id='setup-model-options';label.htmlFor=select.id;
+ const detail=node('p','','muted');
+ const meter=node('progress');meter.setAttribute('aria-label','Current file');meter.hidden=true;
+ const progress=node('p');progress.setAttribute('role','status');
+ const actions=node('div',undefined,'setup-actions');
+ const download=node('button','Download','primary');
+ const cancel=node('button','Stop download','quiet');
+ const hide=node('button','Close','quiet');
+ const chat=node('button','Start chatting','primary');
+ for(const b of [download,cancel,hide,chat])b.type='button';
+ actions.append(chat,download,cancel,hide);
+ const box=node('div',undefined,'setup-model-body');
+ box.append(title,description,label,select,detail,meter,progress,actions);
+ modal.append(box);document.body.append(modal);
+ let data,timer,request=0;
+ const homeButton=node('button','Set up local chat','primary');homeButton.type='button';homeButton.id='home-model-setup';
+ homeButton.hidden=true;homeBanner.append(homeButton);
+ const setupButton=node('button','Download a local model','quiet');setupButton.type='button';
+ advisorActions.append(setupButton);
+ window.updateSetupButton=()=>{homeButton.hidden=state.hasChatModel!==false;};
+ function matches(tag){
+   return [...$('model').options].filter(o=>o.value.toLowerCase()===tag.toLowerCase());
+ }
+ function choose(){
+   const choice=data?.choices.find(item=>item.tag===select.value);
+   if(!choice){download.disabled=true;detail.textContent='';return;}
+   const found=matches(choice.tag);
+   if(found.length>1){
+     download.hidden=chat.hidden=true;
+     detail.textContent='There are duplicate names for this model. Check your models or choose another size.';
+     return;
+   }
+   const installed=found.length===1;
+   download.textContent='Download '+choice.gb+' GB';
+   download.disabled=installed;chat.hidden=!installed;download.hidden=installed;
+   detail.textContent=(installed?'Already installed. ':choice.fits?'':'Free up some memory before running this model. ')+
+     (installed?'Open Chat to use it.':'Ollama will download these files from its registry. Your chats and library stay here.');
+ }
+ function draw(info){
+   data=info;
+   const active=['starting','downloading'].includes(data.phase);
+   const possible=data.enabled&&data.choices.length>0;
+   description.textContent=!data.enabled?'Setup only supports Ollama on this computer. Your configured server has been left alone.':
+     !possible?'No model fits the detected memory and disk space. Free up space and try again.':
+     data.ram+' GiB RAM · '+(data.managed?'Using the built-in CPU engine.':data.bundled?
+       'Uses local Ollama if available, otherwise the built-in CPU engine.':'Requires Ollama running on this PC.');
+   cancel.hidden=!active;hide.textContent=active?'Run in background':'Close';
+   label.hidden=select.hidden=active||!possible;
+   download.hidden=active||!possible;chat.hidden=true;detail.hidden=active||!possible;
+   if(!active&&possible){
+     const before=select.value;
+     select.replaceChildren(...data.choices.map(c=>{
+       const o=node('option',c.name+' · '+c.quant+' · '+c.gb+' GB'+(c.tag===data.recommended?' · Recommended':''));
+       o.value=c.tag;return o;
+     }));
+     const tag=data.tag||before||data.recommended;
+     if(data.choices.some(c=>c.tag===tag))select.value=tag;
+     choose();
+   }
+   meter.hidden=!active;
+   if(data.total){meter.max=data.total;meter.value=data.downloaded;}
+   else meter.removeAttribute('value');
+   const pct=data.total?' '+Math.floor(100*data.downloaded/data.total)+'% of current file.':'';
+   progress.textContent=(active&&data.tag?data.tag+' · ':'')+data.message+pct;
+   homeButton.textContent=setupButton.textContent=active?'View download':data.phase==='ready'?'Use downloaded model':'Set up local chat';
+   if(active||(data.phase==='ready'&&state.busy))timer=setTimeout(()=>void update(),1300);
+ }
+ async function update(body){
+   clearTimeout(timer);
+   const turn=++request;
+   cancel.disabled=download.disabled=true;
+   try{
+     const info=await api('model-setup',body);
+     if(turn!==request)return;
+     if(!state.busy&&(info.phase==='ready'||(info.phase==='idle'&&data?.phase==='starting')||(!body&&modal.open&&select.options.length===0&&info.phase==='idle'))){
+       const status=await api('status',undefined,{refresh:true});
+       if(turn!==request)return;
+       if(!state.busy)applyChatStatus(status);
+     }
+     draw(info);
+   }catch(error){
+     if(turn!==request)return;
+     progress.textContent=error.message+' Reopen setup to check again.';
+     meter.hidden=true;download.disabled=false;
+   }finally{if(turn===request)cancel.disabled=false;}
+ }
+ function open(){
+   if(modal.open)return;
+   select.replaceChildren();progress.textContent='';description.textContent='Checking this computer…';
+   label.hidden=select.hidden=download.hidden=chat.hidden=cancel.hidden=detail.hidden=meter.hidden=true;
+   hide.textContent='Close';modal.showModal();void update();
+ }
+ select.onchange=choose;
+ download.onclick=()=>{if(select.value&&!download.disabled)void update({tag:select.value});};
+ cancel.onclick=()=>void update({action:'cancel'});
+ hide.onclick=()=>modal.close();
+ chat.onclick=safely(()=>{
+   if(state.busy){progress.textContent='Finish the current chat first.';return;}
+   const found=matches(select.value);
+   const installed=found.length===1&&found[0].value;
+   if(!installed){void update();return;}
+   modal.close();
+   if(!selectWorkspace('chat',{focus:false}))return;
+   $('model').value=installed;$('model').dispatchEvent(new Event('change'));$('prompt').focus();
+ });
+ homeButton.onclick=setupButton.onclick=open;
+ window.openLocalSetup=open;
+ window.resumeModelSetup=()=>{if(!request)void update();};
+ window.updateSetupButton();
+})();

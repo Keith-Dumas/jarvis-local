@@ -20,6 +20,8 @@ ROOT = Path.home() / ".local/share/jarvis-agent"
 SOCKET = ROOT / "run/model.sock"
 CONTEXT_TOKENS = 8192
 MAX_DRAFT_TOKENS = 8192
+MIN_REASONING_REPLY = 128
+REASONING_BUDGETS = {"low": 256, "high": 1024}
 EXTENDED_CONTEXT = {
     "nine": (16384, 32768),
     "gemma12-heretic": (16384, 32768),
@@ -44,6 +46,7 @@ REASONING_CPU = (
 )
 JSON_GUIDE = " When an answer must be JSON, return raw valid JSON only. Start with the first JSON character, end with the last and never wrap it in Markdown or backticks."
 REASONING_GPU = ("nine", "qwen4-35-iq3")
+REASONING_PROFILES = frozenset(REASONING_GPU + REASONING_CPU)
 TWO_SHARD = ("qwen4-35-iq3", "qwen4-35-iq4-cpu")
 PROFILES = {
     "qwen4-35-iq4-cpu": (
@@ -365,6 +368,8 @@ def answer(body):
     if body == {"type": "health"}:
         if call("/health").get("status") != "ok":
             raise ValueError
+        if profile in REASONING_PROFILES:
+            extended["reasoning_control"] = True
         if context != CONTEXT_TOKENS:
             check_slot(context)
             extended["context_tokens"] = context
@@ -390,6 +395,16 @@ def answer(body):
         # Unmodified hubs check reductions against the original 8K window.
         context = CONTEXT_TOKENS
     allowed = {"type", "prompt", "limit", *extended}
+    effort = None
+    if "reasoning_effort" in body:
+        effort = body["reasoning_effort"]
+        if (
+            profile not in REASONING_PROFILES
+            or type(effort) is not str
+            or effort not in REASONING_BUDGETS
+        ):
+            raise ValueError("Unsupported reasoning setting")
+        allowed.add("reasoning_effort")
     deadline = None
     if "guest_ms" in body:
         duration = body["guest_ms"]
@@ -413,6 +428,9 @@ def answer(body):
         if extended:
             check_slot(context)
         limit = body["limit"]
+        # An older hub sends no effort. Keep its short, direct verdicts and
+        # let the server enforce its original 256-token default in that case.
+        controlled = effort is not None and limit >= MIN_REASONING_REPLY
         request = dict(
             model="jarvis-worker",
             temperature=0,
@@ -420,7 +438,8 @@ def answer(body):
             cache_prompt=False,
             chat_template_kwargs={
                 "enable_thinking": (
-                    (profile in REASONING_GPU and limit >= 512)
+                    controlled
+                    or (profile in REASONING_GPU and limit >= 512)
                     or (profile in REASONING_CPU and limit >= 320)
                 )
             },
@@ -433,6 +452,10 @@ def answer(body):
                 {"role": "user", "content": prompt},
             ],
         )
+        if controlled and profile in TWO_SHARD:
+            # Only the Qwen 4 profiles have a verified effort-aware template.
+            # Count the same template that will be used for generation.
+            request["reasoning_effort"] = effort
         # Always check a reasoning CPU prompt using its own tokenizer and template.
         # Qwen's byte fallback bounds short inputs. Leave 1 KiB for the fixed
         # system message and template, then count exactly if this could be tight.
@@ -440,11 +463,15 @@ def answer(body):
         count = None
         if extended or profile in REASONING_CPU or len(prompt.encode()) + 1024 + limit > capacity:
             count = prompt_tokens(request)
-            # Preserve room for the 256-token reasoning budget and an answer.
+            # Preserve enough room for a useful answer.
             # Never truncate the task or ask the model to shift out instructions.
             if count is None or capacity - count < min(limit, 512):
                 return dict(error="context_limit", **extended)
             limit = min(limit, capacity - count)
+        if controlled:
+            # An adaptive allowance is part of the fitted reply, never extra
+            # tokens on top of it. Leave at least two thirds for the answer.
+            request["reasoning_budget_tokens"] = min(REASONING_BUDGETS[effort], limit // 3)
         max_chars = MAX_RESPONSE_CHARS if limit > LEGACY_DRAFT_TOKENS else 16000
         if deadline is None:
             reply = call("/v1/chat/completions", dict(request, max_tokens=limit))

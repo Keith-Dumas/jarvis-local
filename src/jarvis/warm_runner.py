@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import closing
 
+from . import compute_spare_guard
 from .runtime import memory_snapshot
 
 # End the lease early under memory pressure or on a competing model request.
@@ -18,6 +19,14 @@ MAX_WARM_WINDOW = 131072
 LARGE_IDLE_SECONDS = 180
 LARGE_MIN_TOTAL_GIB = 44
 LARGE_MIN_AVAILABLE_GIB = 16
+
+
+def on_ac():
+    """Extend idle time only when an external supply can be confirmed."""
+    try:
+        return compute_spare_guard._plugged_in()
+    except (OSError, ValueError):
+        return False
 
 
 def _room_for_idle(window):
@@ -94,6 +103,22 @@ class WarmSlot:
         self.lock = threading.RLock()
         self.turn = None
         self.closed = False
+        self.keep_ready = False
+        self.on_ac = False
+
+    def set_keep_ready(self, enabled):
+        with self.lock:
+            self.keep_ready = enabled
+            self.on_ac = False
+            if self.turn and self._live():
+                self._check_power(time.monotonic())
+
+    def _check_power(self, now):
+        # Renew only a still-valid normal lease. Never resurrect an unloaded
+        # model or retain an expanded cache past its short safety limit.
+        self.on_ac = self.keep_ready and self.turn.window <= MAX_WARM_WINDOW and on_ac() is True
+        if self.on_ac and self.until - now <= self.seconds / 2:
+            self.until = now + self.seconds
 
     def _release(self):
         turn, self.turn = self.turn, None
@@ -128,6 +153,8 @@ class WarmSlot:
                     "context_tokens": self.turn.window,
                     "idle_seconds_left": max(0, int(self.until - time.monotonic())),
                 }
+                if self.on_ac:
+                    info["on_ac"] = True
                 if self.turn.window > MAX_WARM_WINDOW:
                     info["same_chat_only"] = True
                 return info
@@ -272,6 +299,7 @@ class WarmSlot:
                 turn.parked = True
                 turn.progress = None
                 self.turn = turn
+                self._check_power(time.monotonic())
                 threading.Thread(
                     target=self._watch, args=(self.stop, stamp), daemon=True, name="jarvis-idle"
                 ).start()
@@ -301,6 +329,7 @@ class WarmSlot:
                     if now >= next_check:
                         if not _room_for_idle(self.turn.window):
                             break
+                        self._check_power(now)
                         next_check = now + 2
                 except OSError:
                     break

@@ -371,7 +371,9 @@
       let result;
       if(instant)result=await api('prompt-studio/quick',data);
       else{
-        const ticket=await api('prompt-studio/start',{...data,device:writer.value,revision:remote?.revision||''});
+        const ticket=await api('prompt-studio/start',{...data,device:writer.value,revision:remote?.revision||''},{
+          canStart:()=>task===run&&session===run.owner&&current()
+        });
         if(typeof ticket.id!=='string'||!ticket.id)throw Error('Writer unavailable.');
         run.id=ticket.id;
         if(task!==run||!current()){stopJob(run.id,run.owner);return;}
@@ -645,7 +647,7 @@
     const role=pc.switch_role.mode;
     const ready=role==='compute'&&!data.stopped&&pc.state==='online'&&!pc.busy;
     const tip=ready?'Choose Animation or AI, select a video, then check Use the remote GPU too.':
-      role==='ai'?'For both GPUs, switch the GPU PC from AI to Compute below.':
+      role==='ai'?'For both GPUs, switch the GPU PC from AI to Compute in Live hardware.':
       'The GPU PC is unavailable for rendering. You can still use the laptop.';
     gpuState.textContent=tip+' Only selected frames go to the GPU PC. Audio stays here.';
   };

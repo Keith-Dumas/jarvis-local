@@ -60,7 +60,9 @@ class ModRoutes(unittest.TestCase):
         }
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)) as conn:
             conn.request(method, BASE + action, body=content, headers=headers)
-            if "Content-Length" in headers:
+            # The oversized header must be rejected before a body is read.
+            # Half-close only the deliberately truncated, in-range upload.
+            if "Content-Length" in headers and int(headers["Content-Length"]) <= MAX_ARCHIVE_BYTES:
                 conn.sock.shutdown(socket.SHUT_WR)
             response = conn.getresponse()
             raw = response.read()
@@ -109,7 +111,7 @@ class ModRoutes(unittest.TestCase):
             self.send("inspect", body, 400)
         self.send("inspect", mod, 400, {"Content-Type": "text/plain"})
         self.send("inspect", mod, 400, {"Content-Encoding": "gzip"})
-        self.send("inspect", b"x", 400, {"Content-Length": str(MAX_ARCHIVE_BYTES + 1)})
+        self.send("inspect", b"", 400, {"Content-Length": str(MAX_ARCHIVE_BYTES + 1)})
         self.send("inspect", mod[:-2], 400, {"Content-Length": str(len(mod))})
         self.compile.assert_not_called()
         self.assertEqual(list(self.workspace.iterdir()), [])

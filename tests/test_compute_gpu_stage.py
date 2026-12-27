@@ -399,8 +399,13 @@ class StageTests(unittest.TestCase):
             card = dict(gpu_c=47, vram_free_mib=640)
             sample["gpus"] = [card]
             self.assertEqual(cli.probe(registry, "sample", wildrig=True)[1], "stamp")
+            integrated = dict(vendor="Intel", kind="integrated", gpu_c=None)
+            sample["gpus"] = [integrated, card]
+            self.assertEqual(cli.probe(registry, "sample", wildrig=True)[1], "stamp")
             for cards in (
                 [],
+                [integrated],
+                [integrated, dict(card, gpu_c=48)],
                 [card, card],
                 [dict(card, gpu_c=48)],
                 [dict(card, gpu_c=None)],

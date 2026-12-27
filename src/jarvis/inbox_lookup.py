@@ -52,6 +52,7 @@ TIMELINE_INSTRUCTION = (
 # ownership decisions. The database remains authoritative on every use.
 _HINTS = OrderedDict()
 _LOCK = Lock()
+_COVERAGE_FLAGS = ("search_limited", "partial_match", "ranking_limited", "time_limited")
 
 
 _PAGE_SIZE = 8
@@ -197,18 +198,15 @@ def lookup(
         hits = [indexed[key] for key in labels]
     if hints:
         for hit, hint in zip(hits, hints, strict=True):
-            if hint[1]:
-                hit["search_limited"] = True
-            if hint[2]:
-                hit["partial_match"] = True
+            for flag in hint[1]:
+                hit[flag] = True
     else:
         with _LOCK:
             for item in hits:
                 key = (signature, item["source_id"])
                 _HINTS[key] = (
                     item["id"],
-                    bool(item.get("search_limited")),
-                    bool(item.get("partial_match")),
+                    tuple(flag for flag in _COVERAGE_FLAGS if item.get(flag)),
                 )
                 _HINTS.move_to_end(key)
             while len(_HINTS) > 128:

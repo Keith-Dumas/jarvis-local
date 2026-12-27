@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import compute_dual, compute_nodes, compute_pool, compute_records
+from . import compute_dual, compute_gpu, compute_nodes, compute_pool, compute_records
 from . import compute_spare_guard as guard
 from .compute_pool_stream import MESSAGES, now
 
@@ -356,9 +356,9 @@ class Spare:
             # Never wake the NVIDIA device to draw the card. Reuse available
             # readings and let the isolated worker enforce live startup limits.
             hint = ""
-            if gpu and cards and not busy:
-                card = cards[0]
-                if len(cards) != 1 or card.get("name") != "NVIDIA GeForce RTX 4050 Laptop GPU":
+            if gpu and cards is not None and not busy:
+                card = compute_gpu.single_nvidia(cards)
+                if card.get("name") != "NVIDIA GeForce RTX 4050 Laptop GPU":
                     hint = "This profile requires one RTX 4050 Laptop GPU."
                 elif (card.get("gpu_c") or 0) >= 48:
                     hint = "Wait for the GPU to cool below 48 °C."

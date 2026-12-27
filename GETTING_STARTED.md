@@ -7,6 +7,8 @@ the source on one Linux computer without a model, GPU or second device.
 
 ## 1. Install on Linux
 
+For Ubuntu Desktop 26.04 on Intel or AMD, follow the [graphical installer guide](DESKTOP_INSTALL.md) if you have the desktop package. The steps below are for a source checkout.
+
 Start in the folder containing `pyproject.toml`. Use your own Linux account
 and a private directory outside any shared folder. You need Python 3.11 or
 newer with `venv`, pip and SQLite with FTS5 and JSON, plus a browser. The app uses
@@ -29,7 +31,7 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `3.3.0` for this edition. The installer creates a
+Expect `3.3.1` for this edition. The installer creates a
 private `.venv`, verifies the launcher and leaves existing environments alone.
 It does not download models, initialize your library, scan files or start the
 server. [Open the app](#2-open-the-app-privately) once installation succeeds.
@@ -149,7 +151,9 @@ after a file leaves the inbox. Importing does not train a model.
 
 ## 4. Add a local chat model
 
-On **Home**, select **Choose model** beside Shortcuts. If Chat has no model
+**Desktop package** · Choose **Set up local chat** on Home, review the suggested model and download size, then choose **Download → Start chatting**. [Desktop instructions](DESKTOP_INSTALL.md#download-your-first-model) include a short software project to try next.
+
+**Source installation** · On **Home**, select **Choose model** beside Shortcuts. If Chat has no model
 yet, select **Recommend a model** there. You can also press **Ctrl K** and
 search for **Recommend a model** from any main screen. Choose everyday use,
 speed or coding. [Read the estimate](MODEL_TOOLS.md#pick-a-model-for-this-pc)

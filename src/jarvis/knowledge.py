@@ -21,6 +21,12 @@ FILTERED_JOINS = """ FROM import_records r{index}
  CROSS JOIN chunks c ON c.document_id=d.id """
 DATE_JOINS = FILTERED_JOINS.format(index=" INDEXED BY import_records_event_date")
 
+# Prioritize exact titles before taking the shortlist. Otherwise a shorter
+# conversation title can match enough mentions to crowd out the requested
+# conversation before named_selection sees it.
+_TITLE_PRIORITY = """CASE WHEN length(r.title)>=4 AND instr(lower(?),lower(r.title))>0
+    THEN CASE WHEN r.title=? COLLATE NOCASE THEN 0 ELSE 1 END ELSE 2 END"""
+
 
 # The project_members view expands entire linked exports and OCR children.
 # Conversation windows contain only messages. Each is a direct member via a
@@ -359,15 +365,14 @@ def _inbox_window(c, terms, query, where, args, limit, base, deadline):
     # Reserve time for reading the winners. An interrupted query still fails
     # explicitly if it never reaches a batch boundary.
     cursor = c.execute(
-        """SELECT CASE WHEN length(r.title)>=4 AND instr(lower(?),lower(r.title))>0
-                       THEN 0 ELSE 1 END, bm25(chunks_fts),
+        f"""SELECT {_TITLE_PRIORITY}, bm25(chunks_fts),
                   coalesce(-julianday(r.occurred_at),0), c.id
            FROM chunks_fts CROSS JOIN chunks c ON c.id=chunks_fts.rowid
            CROSS JOIN import_records r INDEXED BY import_records_document ON r.document_id=c.document_id
            WHERE chunks_fts MATCH ? AND """
         + where
         + " ORDER BY chunks_fts.rowid DESC LIMIT ?",
-        [query, terms, *args, RANK_WINDOW + 1],
+        [query, query.strip(), terms, *args, RANK_WINDOW + 1],
     )
     ranked = []
     limited = False
@@ -403,11 +408,10 @@ def _inbox_window(c, terms, query, where, args, limit, base, deadline):
 
 def _window(connection, terms, query, where, args, limit):
     sql = (
-        """
+        f"""
         WITH eligible AS MATERIALIZED (
             SELECT c.id AS chunk_id,bm25(chunks_fts) AS rank,julianday(r.occurred_at) AS event_time,
-              CASE WHEN length(r.title)>=4 AND instr(lower(?),lower(r.title))>0
-                   THEN 0 ELSE 1 END AS title_priority,
+              {_TITLE_PRIORITY} AS title_priority,
               CASE WHEN r.kind IN ('attachment','media','file') THEN 1 ELSE 0 END AS media
             FROM chunks_fts CROSS JOIN chunks c ON c.id=chunks_fts.rowid
             LEFT JOIN import_records r ON r.document_id=c.document_id
@@ -429,7 +433,8 @@ def _window(connection, terms, query, where, args, limit):
         """
     )
     rows = []
-    for row in connection.execute(sql, [query, terms, *args, RANK_WINDOW + 1, RANK_WINDOW, limit]):
+    params = [query, query.strip(), terms, *args, RANK_WINDOW + 1, RANK_WINDOW, limit]
+    for row in connection.execute(sql, params):
         item = dict(row)
         if item.pop("matched") > RANK_WINDOW:
             item["search_limited"] = True

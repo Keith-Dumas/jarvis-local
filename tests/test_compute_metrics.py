@@ -13,7 +13,7 @@ from jarvis import compute_metrics as metrics
 class MetricsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name in ("_HWMON", "_PCI", "_PROC"):
+        for name in ("_HWMON", "_PCI", "_PROC", "_DRM", "_BLOCK"):
             self.enterContext(patch.object(metrics, name, self.root / name))
         self.gpu = self.enterContext(patch.object(metrics.subprocess, "run"))
         self.gpu.return_value.stdout = (
@@ -64,6 +64,104 @@ class MetricsTests(unittest.TestCase):
         self.put(folder / "temp1_input", "68000")
         self.put(folder / "temp2_input", "73500")
         self.assertEqual(metrics._temperature(), 73.5)
+
+    def test_drm_mixed_inventory_does_not_double_count_or_assign_dedicated_vram(self):
+        card = metrics._DRM / "card0"
+        self.put(card / "device/vendor", "0x8086")
+        self.put(card / "device/device", "0x5912")
+        self.put(card / "gt/gt0/rc6_residency_ms", "90000")
+        self.put(metrics._DRM / "card0-HDMI-1/device/vendor", "0x8086")
+        self.put(metrics._DRM / "card1/device/vendor", "0x10de")
+        self.put(metrics._DRM / "card2/device/vendor", "0x1002")
+        self.put(metrics._DRM / "card2/device/gpu_busy_percent", "67")
+        self.put(metrics._DRM / "card2/device/hwmon/hwmon2/temp1_input", "32100")
+        with patch.object(metrics.time, "monotonic", side_effect=[5, 6]):
+            cards = metrics._drm_start()
+            self.put(card / "gt/gt0/rc6_residency_ms", "90910")
+            intel, amd = metrics._graphics(cards)
+        self.assertEqual(intel["idle_pct"], 91)
+        self.assertIsNone(intel["gpu_pct"])
+        self.assertIsNone(intel["vram_total_mib"])
+        self.assertEqual(intel["name"], "Intel HD Graphics 630")
+        self.assertEqual(amd["gpu_pct"], 67)
+        self.assertEqual(amd["gpu_c"], 32.1)
+        sample = metrics.snapshot()
+        self.assertEqual(len(sample["gpus"]), 4)
+        for update in (
+            dict(idle_pct=101),
+            dict(kind="GPU"),
+            dict(vendor=""),
+            dict(vram_total_mib=8),
+        ):
+            with self.assertRaises(ValueError):
+                metrics.normalize(dict(sample, gpus=[dict(intel, **update)]))
+
+    def test_deep_idle_missing_reset_disabled_and_clock_granularity(self):
+        for last in (None, (2, 50), (1.01, 102), (2, 5000)):
+            self.assertIsNone(metrics._idle_pct((1, 100), last))
+        self.assertEqual(metrics._idle_pct((1, 100), (2, 1102)), 100)
+        self.put(metrics._DRM / "card1/power/rc6_enable", "0")
+        self.put(metrics._DRM / "card1/power/rc6_residency_ms", "10")
+        self.assertIsNone(metrics._idle_counter(metrics._DRM / "card1"))
+
+    def test_sleeping_intel_gpu_is_reported_without_reading_wakeup_sensors(self):
+        card = metrics._DRM / "card0"
+        self.put(card / "device/vendor", "0x8086")
+        self.put(card / "device/device", "0x5912")
+        self.put(card / "device/power/runtime_status", "suspended")
+        with patch.object(metrics, "_counter", side_effect=AssertionError("GPU wake")):
+            sample = metrics.snapshot()
+        row = sample["gpus"][-1]
+        self.assertIs(row["suspended"], True)
+        self.assertIsNone(row["idle_pct"])
+        self.assertIsNone(row["gpu_pct"])
+        for update in (dict(suspended=1), dict(idle_pct=99), dict(gpu_pct=0)):
+            with self.assertRaises(ValueError):
+                metrics.normalize(dict(sample, gpus=[dict(row, **update)]))
+
+    def test_disk_rates_exclude_stacked_devices_and_survive_reset(self):
+        disk = metrics._BLOCK / "nvme0n1"
+        for name in ("nvme0n1", "nvme0n1p1", "dm-0", "loop22", "zram0", "md0", "sda1", "sdb"):
+            self.put(metrics._BLOCK / name / "size", "0" if name == "sdb" else "2097152")
+            self.put(metrics._BLOCK / name / "stat", "1 2 2048 2 1 2 1024 2 0 0 0")
+        self.put(disk / "serial", "SECRET")
+        with patch.object(metrics.time, "monotonic", side_effect=[10, 12, 13]):
+            start = metrics._disk_start()
+            self.put(disk / "stat", "1 2 6144 2 1 2 2048 2 0 0 0")
+            (row,) = metrics._disks(start)
+            self.assertEqual(
+                row,
+                dict(
+                    name="nvme0n1",
+                    kind="NVMe",
+                    size_mib=1024,
+                    read_mib=3,
+                    write_mib=1,
+                    read_mib_s=1,
+                    write_mib_s=0.25,
+                ),
+            )
+            self.put(disk / "stat", "1 2 1 2 1 2 0 2 0 0 0")
+            (reset,) = metrics._disks(start)
+            self.assertIsNone(reset["read_mib_s"])
+            self.assertIsNone(reset["write_mib_s"])
+        sample = metrics.snapshot()
+        self.assertNotIn("SECRET", json.dumps(sample))
+        legacy = {k: v for k, v in sample.items() if k != "drives"}
+        self.assertEqual(metrics.normalize(legacy), legacy)
+        for bad in (
+            None,
+            [row, row],
+            [dict(row, name="../sda")],
+            [dict(row, read_mib_s=-1)],
+            [dict(row, write_mib_s=float("nan"))],
+            [dict(row, serial="SECRET")],
+        ):
+            with self.assertRaises(ValueError):
+                metrics.normalize(dict(legacy, drives=bad))
+        self.put(disk / "stat", "bad")
+        (missing,) = metrics._disks(metrics._disk_start())
+        self.assertIsNone(missing["read_mib"])
 
     def test_proc_load_excludes_duplicate_guest_and_does_not_count_iowait_as_busy(self):
         self.put(metrics._PROC / "stat", "cpu 10 0 5 20 5 0 0 0 88 10\ncpu0 9 9")

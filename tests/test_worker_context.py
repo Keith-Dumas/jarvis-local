@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from jarvis import agent_nodes as nodes
+from jarvis.reasoning import save_effort
 
 BRIDGE = Path(__file__).resolve().parents[1] / "deploy/agents/worker.py"
 spec = importlib.util.spec_from_file_location("context_worker", BRIDGE)
@@ -78,7 +79,11 @@ class WorkerContextTests(unittest.TestCase):
         )
 
     def test_legacy_protocol_is_identical_in_both_directions(self):
-        self.assertNotIn("context_tokens", self.registry.describe()[0])
+        # Legacy health replies predate both effort selection and extended slots.
+        health = worker.answer({"type": "health"})
+        self.assertIs(health.pop("reasoning_control"), True)
+        with patch.object(nodes, "exchange", return_value=(health, 1, 2)):
+            self.assertNotIn("context_tokens", self.registry.describe()[0])
         self.assertEqual(self.ask()["token_limit"], 8192 - 32 - self.count)
         legacy = dict(type="ask", prompt="Synthetic prompt", limit=8192)
         self.assertEqual(self.wire[-1], legacy)
@@ -87,6 +92,134 @@ class WorkerContextTests(unittest.TestCase):
         reply = worker.answer(legacy)
         self.assertNotIn("context_tokens", reply)
         self.assertEqual(reply["token_limit"], 8192 - 32 - self.count)
+
+    def test_effort_is_selected_per_ask_even_with_a_cached_probe(self):
+        self.assertEqual(nodes.MIN_REASONING_REPLY, worker.MIN_REASONING_REPLY)
+        self.assertEqual(nodes.REASONING_PROFILES, worker.REASONING_PROFILES)
+        self.assertTrue(self.registry.describe()[0]["reasoning_control"])
+        self.ask()
+        self.assertEqual(self.wire[-1]["reasoning_effort"], "low")
+        self.assertEqual(self.calls[-1][1]["reasoning_budget_tokens"], 256)
+        save_effort(self.home, "high")
+        self.ask()
+        self.assertEqual(self.wire[-1]["reasoning_effort"], "high")
+        self.assertEqual(self.calls[-1][1]["reasoning_budget_tokens"], 1024)
+        self.assertNotIn("reasoning_effort", self.calls[-1][1])  # Qwen 3.5 template
+        self.assertEqual(self.wire.count({"type": "health"}), 1)
+
+    def test_effort_cannot_replace_a_token_limit_or_smuggle_request_fields(self):
+        request = dict(type="ask", prompt="Synthetic prompt", limit=512)
+        for invalid in ("", "auto", "LOW", "max", "high ", 1, True, None, [], {}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                worker.answer(dict(request, reasoning_effort=invalid))
+        for field in ("reasoning_budget_tokens", "reasoning_control", "chat_template_kwargs"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                worker.answer(dict(request, reasoning_effort="low", **{field: 9999}))
+        self.assertEqual(self.calls, [])
+
+    def test_guest_deadline_and_high_effort_share_one_bounded_reply(self):
+        save_effort(self.home, "high")
+        self.install(32768)
+        reply = dict(
+            choices=[
+                dict(
+                    finish_reason="stop",
+                    message=dict(content="Visible reply", reasoning_content="Hidden draft"),
+                )
+            ],
+        )
+        end = time.monotonic() + 120
+        with patch.object(worker, "_stream_chat", return_value=reply) as stream:
+            result = self.registry.ask(
+                "cedar",
+                "Synthetic prompt",
+                threading.Event(),
+                4096,
+                allow_partial=True,
+                deadline=end,
+            )
+        request, deadline, _ = stream.call_args.args
+        self.assertLess(deadline, end)
+        self.assertEqual(self.wire[-1]["reasoning_effort"], "high")
+        self.assertEqual(request["reasoning_budget_tokens"], 1024)
+        self.assertEqual(request["max_tokens"], result["token_limit"])
+        self.assertEqual(result["token_limit"], 4096)
+        self.assertEqual(result["answer"], "Visible reply")
+        self.assertNotIn("Hidden draft", str(result))
+
+    def test_old_and_unknown_capabilities_do_not_receive_an_effort(self):
+        health = worker.answer({"type": "health"})
+        health.pop("reasoning_control")
+        for extra in ({}, *({"reasoning_control": x} for x in (False, "yes", 1, None, []))):
+            self.registry._invalidate_health("cedar")
+            with patch.object(nodes, "exchange", return_value=(dict(health, **extra), 1, 2)):
+                self.assertNotIn("reasoning_control", self.registry.describe()[0])
+            with patch.object(nodes, "get_effort", return_value="high") as choice:
+                self.ask(limit=192)
+                choice.assert_not_called()
+            self.assertNotIn("reasoning_effort", self.wire[-1])
+            self.assertFalse(self.calls[-1][1]["chat_template_kwargs"]["enable_thinking"])
+            self.assertNotIn("reasoning_budget_tokens", self.calls[-1][1])
+
+    def test_only_supported_profiles_negotiate_and_only_qwen4_gets_template_effort(self):
+        for profile in worker.PROFILES:
+            with self.subTest(profile=profile):
+                (self.home / "profile").write_text(f"{profile} {self.expires}\n")
+                nodes.save(self.registry.root, dict(self.item, profile=profile))
+                row = self.registry.describe()[0]
+                enabled = profile in worker.REASONING_PROFILES
+                self.assertEqual(row.get("reasoning_control", False), enabled)
+                with patch.object(nodes, "get_effort", return_value="high"):
+                    self.ask(limit=192)
+                request = self.calls[-1][1]
+                self.assertIs(request["chat_template_kwargs"]["enable_thinking"], enabled)
+                self.assertEqual(request.get("reasoning_budget_tokens"), 64 if enabled else None)
+                self.assertEqual(
+                    request.get("reasoning_effort"), "high" if profile in worker.TWO_SHARD else None
+                )
+                if not enabled:
+                    self.assertNotIn("reasoning_effort", self.wire[-1])
+                    with self.assertRaises(ValueError):
+                        worker.answer(dict(self.wire[-1], reasoning_effort="high"))
+                    # A generic skill or spoofed feature cannot extend this profile.
+                    health = dict(worker.answer({"type": "health"}), reasoning_control=True)
+                    with patch.object(nodes, "exchange", return_value=(health, 1, 2)):
+                        self.assertNotIn(
+                            "reasoning_control",
+                            self.registry._health(dict(self.item, profile=profile)),
+                        )
+
+    def test_reasoning_budget_scales_after_fitting_and_keeps_drafts_bounded(self):
+        profile = "qwen4-35-iq4-cpu"
+        (self.home / "profile").write_text(f"{profile} {self.expires}\n")
+        nodes.save(self.registry.root, dict(self.item, profile=profile))
+        self.install(16384)
+        for effort, maximum in (("low", 256), ("high", 1024)):
+            for limit in (127, 128, 192, 300, 1024, 8192):
+                with (
+                    self.subTest(effort=effort, limit=limit),
+                    patch.object(nodes, "get_effort", return_value=effort),
+                ):
+                    self.ask(limit)
+                    count, generation = self.calls[-2:]
+                    self.assertEqual(count[0], worker.COUNT_PATH)
+                    turn = generation[1]
+                    self.assertEqual(turn["max_tokens"], limit)
+                    self.assertEqual(count[1].get("reasoning_effort"), turn.get("reasoning_effort"))
+                    if limit < 128:
+                        self.assertFalse(turn["chat_template_kwargs"]["enable_thinking"])
+                        self.assertNotIn("reasoning_effort", turn)
+                        self.assertNotIn("reasoning_budget_tokens", turn)
+                    else:
+                        self.assertEqual(turn["reasoning_effort"], effort)
+                        self.assertEqual(turn["reasoning_budget_tokens"], min(maximum, limit // 3))
+        self.count = 16384 - 32 - 512
+        self.finish = "length"
+        with patch.object(nodes, "get_effort", return_value="high"):
+            reply = self.ask()
+        self.assertTrue(reply["partial"])
+        self.assertEqual(reply["token_limit"], 512)
+        self.assertEqual(self.calls[-1][1]["reasoning_budget_tokens"], 170)
 
     def test_negotiated_window_and_exact_reductions_apply_to_answers_and_drafts(self):
         for size in (16384, 32768):
@@ -126,6 +259,9 @@ class WorkerContextTests(unittest.TestCase):
         self.assertEqual(call["messages"][0]["content"], previous + worker.JSON_GUIDE)
         self.assertTrue(call["chat_template_kwargs"]["enable_thinking"])
         self.ask(limit=300)
+        self.assertTrue(self.calls[-1][1]["chat_template_kwargs"]["enable_thinking"])
+        self.assertEqual(self.calls[-1][1]["reasoning_budget_tokens"], 100)
+        worker.answer(dict(type="ask", prompt="Legacy hub.", limit=300))
         self.assertFalse(self.calls[-1][1]["chat_template_kwargs"]["enable_thinking"])
 
     def test_cascade_negotiates_cpu_slot_without_changing_reply_ceiling(self):

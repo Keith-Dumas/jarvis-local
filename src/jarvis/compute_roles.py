@@ -125,6 +125,25 @@ def _pair(root, name):
     )
 
 
+def telemetry_pair(root, item):
+    """Validate an AI hold separately from the capability to schedule work."""
+    if item["enabled"] or not nodes.role_held(root, item["id"]):
+        return None
+    try:
+        try:
+            (root / "devices" / item["id"] / "paused").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return None
+        pair = _pair(root, item["id"])
+        if pair.mode == "ai" and pair.agent["enabled"] and pair.pc == item:
+            return pair
+    except INVALID:
+        pass
+    return None
+
+
 def using_ai(root, name, endpoint):
     try:
         pair = _pair(root, name)

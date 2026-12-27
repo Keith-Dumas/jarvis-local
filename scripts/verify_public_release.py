@@ -23,7 +23,15 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 TEXT = {".css", ".html", ".js", ".md", ".py", ".service", ".sh", ".sql", ".svg", ".toml"}
-SPECIAL = {".gitignore", "LICENSE", "NOTICE"}
+SPECIAL = {
+    ".gitignore",
+    "LICENSE",
+    "NOTICE",
+    "deploy/desktop/control",
+    "deploy/desktop/wheels.sha256",
+    "deploy/desktop/jarvis-local.desktop",
+    "deploy/desktop/jarvis-setup.desktop",
+}
 MEDIA = {".png": b"\x89PNG\r\n\x1a\n", ".webm": b"\x1aE\xdf\xa3"}
 MASKED = re.compile(r"(?:[\w+-]+@users\.noreply\.github\.com|noreply@github\.com)")
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]{1,128}@([\w.-]{1,180}\.[a-z]{2,24})\b")

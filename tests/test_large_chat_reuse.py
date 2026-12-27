@@ -7,7 +7,25 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from jarvis import warm_runner
+from jarvis import compute_spare_guard, warm_runner
+
+
+class PowerSupplyTests(unittest.TestCase):
+    def test_missing_malformed_disconnected_and_discharging_power_are_not_ac(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(compute_spare_guard, "_SYS", root))
+        self.assertIs(warm_runner.on_ac(), False)
+        mains = root / "class/power_supply/AC"
+        mains.mkdir(parents=True)
+        (mains / "type").write_text("Mains\n")
+        for online in ("unknown", "0", "1"):
+            (mains / "online").write_text(online + "\n")
+            self.assertIs(warm_runner.on_ac(), online == "1")
+        battery = mains.with_name("BAT0")
+        battery.mkdir()
+        (battery / "type").write_text("Battery\n")
+        (battery / "status").write_text("Discharging\n")
+        self.assertIs(warm_runner.on_ac(), False)
 
 
 class LargeChatReuseTests(unittest.TestCase):
@@ -17,6 +35,7 @@ class LargeChatReuseTests(unittest.TestCase):
         self.memory = self.enterContext(
             patch.object(warm_runner, "memory_snapshot", return_value=self.ram())
         )
+        self.power = self.enterContext(patch.object(warm_runner, "on_ac", return_value=False))
         self.addCleanup(self.slot.drop)
         self.budget = {"context_tokens": 1048576, "response_tokens": 32768}
 
@@ -37,6 +56,144 @@ class LargeChatReuseTests(unittest.TestCase):
             clear_prompt=Mock(return_value=True),
             resources=Mock(),
         )
+
+    def fake_clock(self):
+        self.tick = Mock(return_value=1000)
+        self.enterContext(patch.object(warm_runner, "time", SimpleNamespace(monotonic=self.tick)))
+
+    def guard_tick(self, elapsed):
+        """Observe one memory check, then wait on the slot lock for the whole guard tick."""
+        checked = threading.Event()
+
+        def sample():
+            checked.set()
+            return self.memory.return_value
+
+        with self.slot.lock:
+            self.memory.side_effect = sample
+            self.tick.return_value += elapsed
+        self.assertTrue(checked.wait(4))
+        return self.slot.snapshot()
+
+    def test_ac_power_alone_does_not_change_default_half_hour_expiry(self):
+        self.fake_clock()
+        self.power.return_value = True
+        turn = self.runner(131072)
+        self.assertTrue(self.slot.park(1, turn))
+        status = self.guard_tick(901)
+        self.assertFalse(status.get("on_ac"))
+        self.assertEqual(status["idle_seconds_left"], 899)
+        self.power.assert_not_called()
+        self.tick.return_value += 899
+        self.assertIsNone(self.slot.take(1, turn.model, self.budget, threading.Event()))
+        turn.resources.close.assert_called_once_with()
+
+    def test_enabling_keep_ready_cannot_resurrect_expired_weights(self):
+        self.fake_clock()
+        self.power.return_value = True
+        turn = self.runner(65536)
+        with self.slot.lock:
+            self.assertTrue(self.slot.park(1, turn))
+            self.tick.return_value += 1800
+            self.slot.set_keep_ready(True)
+            self.assertIsNone(self.slot.snapshot())
+            self.assertIsNone(self.slot.take(1, turn.model, self.budget, threading.Event()))
+            turn.resources.close.assert_called_once_with()
+
+    def test_opt_in_extends_only_in_second_half_and_opt_out_stops_renewal(self):
+        self.fake_clock()
+        self.power.return_value = True
+        turn = self.runner(131072)
+        self.assertTrue(self.slot.park(1, turn))
+        self.slot.set_keep_ready(True)
+        early = self.guard_tick(899)
+        self.assertIs(early["on_ac"], True)
+        self.assertEqual(early["idle_seconds_left"], 901)
+        renewed = self.guard_tick(3)
+        self.assertEqual(renewed["idle_seconds_left"], 1800)
+        self.assertIs(renewed["on_ac"], True)
+        self.assertEqual(self.guard_tick(901)["idle_seconds_left"], 1800)
+        turn.resources.close.assert_not_called()
+        self.slot.set_keep_ready(False)
+        normal = self.guard_tick(901)
+        self.assertFalse(normal.get("on_ac"))
+        self.assertEqual(normal["idle_seconds_left"], 899)
+        self.tick.return_value += 899
+        self.assertIsNone(self.slot.take(1, turn.model, self.budget, threading.Event()))
+        turn.resources.close.assert_called_once_with()
+
+    def test_absent_or_unknown_power_does_not_extend_a_lease(self):
+        self.fake_clock()
+        self.slot.set_keep_ready(True)
+        for supply in (False, None):
+            with self.subTest(supply=supply):
+                self.power.return_value = True
+                turn = self.runner(32768)
+                self.assertTrue(self.slot.park(1, turn))
+                self.assertIs(self.guard_tick(3)["on_ac"], True)
+                self.power.return_value = supply
+                status = self.guard_tick(900)
+                self.assertFalse(status.get("on_ac"))
+                self.assertEqual(status["idle_seconds_left"], 897)
+                self.tick.return_value += 897
+                self.assertIsNone(self.slot.take(1, turn.model, self.budget, threading.Event()))
+                turn.resources.close.assert_called_once_with()
+
+    def test_ac_opt_in_never_extends_large_windows(self):
+        self.fake_clock()
+        self.slot.set_keep_ready(True)
+        self.power.return_value = True
+        for window in (131073, 1048576):
+            with self.subTest(window=window):
+                turn = self.runner(window)
+                self.assertTrue(self.slot.park(1, turn))
+                status = self.guard_tick(91)
+                self.assertIs(status["same_chat_only"], True)
+                self.assertFalse(status.get("on_ac"))
+                self.assertEqual(status["idle_seconds_left"], 89)
+                self.tick.return_value += 89
+                self.assertIsNone(self.slot.take(1, turn.model, self.budget, threading.Event()))
+                turn.resources.close.assert_called_once_with()
+
+    def test_ac_opt_in_respects_manual_unload_and_competing_client(self):
+        self.slot.set_keep_ready(True)
+        for external in (False, True):
+            with self.subTest(external=external):
+                checked = threading.Event()
+
+                def plugged_in():
+                    checked.set()
+                    return True
+
+                self.power.side_effect = plugged_in
+                turn = self.runner(65536)
+                self.assertTrue(self.slot.park(None, turn))
+                self.assertTrue(checked.wait(4))
+                self.assertIs(self.slot.snapshot()["on_ac"], True)
+                if external:
+                    warm_runner.release_idle(self.slot.database)
+                else:
+                    self.slot.drop(turn.model)
+                self.assertIsNone(self.slot.snapshot())
+                turn.resources.close.assert_called_once_with()
+
+    def test_ac_power_cannot_override_low_or_unknown_memory(self):
+        self.fake_clock()
+        self.slot.set_keep_ready(True)
+        self.power.return_value = True
+        for memory in (self.ram(available=9.99), {"state": "unavailable"}):
+            with self.subTest(memory=memory):
+                closed = threading.Event()
+                turn = self.runner(131072)
+                turn.resources.close.side_effect = closed.set
+                self.memory.return_value = self.ram()
+                self.assertTrue(self.slot.park(1, turn))
+                self.assertIs(self.guard_tick(3)["on_ac"], True)
+                self.memory.return_value = memory
+                self.tick.return_value += 900
+                self.assertTrue(closed.wait(4))
+                self.assertIsNone(self.slot.snapshot())
+                turn.resources.close.assert_called_once_with()
 
     def test_same_chat_keeps_loaded_window_and_rebinds_stop(self):
         for window in (131073, 262144, 524288, 1048576):

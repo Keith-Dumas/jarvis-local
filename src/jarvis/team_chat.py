@@ -204,8 +204,7 @@ class TeamChat:
                     raise ValueError(_CHANGED)
                 if not row["enabled"] or not row["online"] or row["busy"]:
                     raise ValueError("PC unavailable. Refresh the list or choose the laptop.")
-                # Negotiate the worker's real ceiling. Supported workers
-                # skip extended reasoning for tiny verdicts.
+                # Brief verdicts include any reasoning in the worker ceiling.
                 limits[name] = (
                     300 if direct else row.get("draft_tokens", agent_nodes.LEGACY_DRAFT_TOKENS)
                 )

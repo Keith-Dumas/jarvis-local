@@ -143,7 +143,8 @@
 @container agents (max-width:350px) {
   #agent-panel .task-heading .agent-library-actions button { padding-inline:6px; }
   #agent-panel .task-heading .agent-library-actions svg { display:none; }
-  #agent-panel #agent-mode { flex:1; min-width:0; }
+  #agent-panel #agent-mode { flex:1 1 132px; min-width:min(132px,100%); }
+  #agent-panel .agent-toolbar #agent-length { flex-basis:auto; margin-left:auto; }
   #agent-panel .agent-toolbar { gap:4px; }
   #agent-panel[data-mode=solo] .agent-submit #agent-recipients { flex-basis:46%; }
   #agent-panel[data-mode=solo] .agent-submit #agent-build-app { flex:0 0 46%; }

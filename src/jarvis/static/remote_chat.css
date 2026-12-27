@@ -18,7 +18,7 @@
 #remote-chat .rc-status:empty {display:none}
 #remote-chat .rc-status,#remote-chat .rc-omitted {color:var(--attention)}
 #remote-chat .rc-devices {flex-wrap:wrap}
-#remote-chat select {flex:1 1 210px;min-width:0;height:41px;border-radius:10px}
+#remote-chat #remote-device {flex:1 1 210px;min-width:0;height:41px;border-radius:10px}
 #remote-chat select:disabled {color:var(--text);opacity:.8}
 #remote-chat .rc-health {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
 #remote-chat .rc-health span {min-width:0;overflow-wrap:anywhere}
@@ -57,7 +57,7 @@
   #remote-chat[open] {gap:9px}
   #remote-chat h2 {font-size:18px}
   #remote-chat .rc-line {gap:7px}
-  #remote-chat .rc-devices select {flex-basis:100%;width:100%}
+  #remote-chat #remote-device {flex-basis:100%;width:100%}
   #remote-chat .rc-devices button {flex:1}
   #remote-chat .rc-log {padding:10px;scrollbar-gutter:auto}
   #remote-chat .rc-empty strong {font-size:15px}

@@ -67,6 +67,10 @@ class SwitchTests(test_qwen_warm.WarmWebFixture):
         )
 
     def remote(self, root, item, body, cancel, timeout):
+        if body["type"] == "ai_telemetry":
+            self.assertEqual(body, {"type": "ai_telemetry", "token": self.token})
+            self.assertFalse(item["enabled"])
+            return {"telemetry": test_compute.SAMPLE}, 0, 0
         if body == {"type": "telemetry"}:
             return {"telemetry": test_compute.SAMPLE}, 0, 0
         self.assertEqual(set(body), {"type", "role", "issued", "token", "nonce"})
@@ -199,6 +203,27 @@ class SwitchTests(test_qwen_warm.WarmWebFixture):
         self.assertEqual(self.calls, ["ai", "compute"])
         self.assertIsNone(self.m.trials.thread)
         self.assertIsNone(self.m.pool.active_device())
+
+    def test_read_only_ai_sample_never_unlocks_compute_or_crosses_pause(self):
+        self.api("compute/role", self.action())
+        self.exchange.reset_mock()
+        data = self.api("compute")
+        row = data["devices"][1]
+        self.assertEqual(row["state"], "disabled")
+        self.assertIsNotNone(row["telemetry"])
+        self.assertNotIn(self.token, json.dumps(data))
+        self.assertFalse(data["trial"]["eligible"])
+        self.assertEqual(self.exchange.call_args.args[2]["type"], "ai_telemetry")
+        self.api("compute", test_compute.QUEUE, 400)
+        self.app.team.pause_remote(True)
+        self.assertIsNone(self.api("compute")["devices"][1]["telemetry"])
+        self.exchange.assert_called_once()
+        self.app.team.pause_remote(False)
+        self.assertIsNotNone(self.api("compute")["devices"][1]["telemetry"])
+        self.assertEqual(self.exchange.call_count, 2)
+        self.grant.unlink()
+        self.assertIsNone(self.api("compute")["devices"][1]["telemetry"])
+        self.assertEqual(self.exchange.call_count, 2)
 
     def test_paused_compute_role_does_not_resume_after_round_trip(self):
         self.api("compute", test_compute.PAUSE)

@@ -593,6 +593,10 @@ class TaskTools(test_release.Fixture):
         for query, name in [
             ("What time is it on this computer?", "current_time"),
             ("How much RAM and VRAM is available right now?", "runtime_resources"),
+            ("Show my iGPU load", "runtime_resources"),
+            ("What's my integrated graphics usage now?", "runtime_resources"),
+            ("Check local SSD read and write speeds", "runtime_resources"),
+            ("Show me my disk read/write rates right now", "runtime_resources"),
             ("list my workspace files", "list_files"),
             ("Show files in my inbox", "inbox_list"),
             ("How many records do I have indexed?", "library_status"),
@@ -600,6 +604,8 @@ class TaskTools(test_release.Fixture):
             self.assertIsNone(read_hint(query, set()))
             self.assertEqual(read_hint(query, {name}), name)
         self.assertIsNone(read_hint("what time is it and overwrite game.rs", {"current_time"}))
+        for query in ("Check the remote PC GPU load", "Show disk activity and delete the file"):
+            self.assertIsNone(read_hint(query, {"runtime_resources"}))
 
     def test_short_edit_uses_last_build_only(self):
         self.ask("Create demo.py", step(write("demo.py", "print(1)")), step(text="Draft"))
@@ -974,6 +980,157 @@ class TaskTools(test_release.Fixture):
         self.assertNotIn(digest, str(self.rounds))
         self.assertNotIn(digest, str(self.db.context_history(self.chat, 20, 65000)))
         self.assertNotIn(digest, str(self.events))
+
+    def test_real_wrong_output_triggers_approved_repair_and_recheck(self):
+        ready, why = self.tools.sandbox.doctor()
+        if not ready:
+            self.skipTest(why)
+        self.agent.settings = replace(self.settings, max_tool_rounds=8)
+        run = action("run_command", argv=["python3", "count.py"])
+        answer = self.ask(
+            "/build Write count.py and verify it prints 55.",
+            step(write("count.py", "print(sum(range(10)))")),
+            step(run),
+            step(action("run_command", argv=["python3", "-m", "py_compile", "count.py"])),
+            step(text="Everything passed."),
+            step(write("count.py", "print(sum(range(11)))", overwrite=True)),
+            step(text="Fixed."),
+            step(run),
+            step(text="The output was 45."),
+        )
+        initial = json.loads(self.rounds[2][2]["content"])
+        self.assertEqual(initial["result"]["returncode"], 0)
+        self.assertEqual(initial["output_check"], {"expected": "55", "matched": False})
+        self.assertIn("output check failed", initial["next_step"])
+        self.assertIn("diagnostics", self.rounds[4][0])
+        self.assertIn("No targeted check", self.rounds[6][0])
+        self.assertTrue(json.loads(self.rounds[7][2]["content"])["output_check"]["matched"])
+        self.assertIn("The output was 55.", answer)
+        self.assertNotIn("The output was 45.", answer)
+        self.assertEqual(
+            [c.args[0] for c in self.approve.call_args_list],
+            ["write_file", "run_command", "run_command", "write_file", "run_command"],
+        )
+        self.assertTrue(self.receipts()[0]["success"])
+
+    def test_wrong_output_in_a_continuation_does_not_certify_the_file(self):
+        (self.workspace / "demo.py").write_text("print('hello')")
+        self.agent.settings = replace(self.settings, max_tool_rounds=5)
+        with patch(
+            "jarvis.tools.CommandSandbox.run",
+            return_value={"returncode": 0, "output": "HELLO\n"},
+        ):
+            answer = self.ask(
+                self.draft(change='Update the greeting. Verify that it prints exactly "Hello".'),
+                step(action("read_file", path="demo.py")),
+                step(write("demo.py", "print('HELLO')", overwrite=True)),
+                step(action("run_command", argv=["python3", "demo.py"])),
+                step(text="All fine."),
+                step(text="Everything works."),
+            )
+        self.assertIn('did not match "Hello"', answer)
+        self.assertIn("read_file again", self.rounds[-1][0])
+        self.assertFalse(self.receipts()[0]["success"])
+        self.assertEqual(self.approve.call_count, 2)
+
+    def test_nonzero_exit_on_previous_revision_does_not_block_runtime_recheck(self):
+        self.agent.settings = replace(self.settings, max_tool_rounds=8)
+        run = action("run_command", argv=["python3", "demo.py"])
+        compile_file = action("run_command", argv=["python3", "-m", "py_compile", "demo.py"])
+        checks = [
+            {"returncode": 1, "output": "ValueError"},
+            {"returncode": 0},
+            {"returncode": 0, "output": "55\n"},
+        ]
+        with patch.object(self.tools.sandbox, "run", side_effect=checks) as sandbox:
+            answer = self.ask(
+                "/build Write demo.py and verify it prints 55.",
+                step(write("demo.py", "raise ValueError()")),
+                step(run),
+                step(write("demo.py", "print(55)", overwrite=True)),
+                step(compile_file),
+                step(text="Done."),
+                step(run),
+                step(text="Done."),
+            )
+        self.assertEqual(sandbox.call_count, 3)
+        self.assertIn("Only Python syntax", self.rounds[5][0])
+        self.assertIn("The output was 55.", answer)
+        self.assertEqual(self.receipts()[0]["kind"], "script")
+
+    def test_failed_repair_gets_no_additional_nudge_or_unapproved_execution(self):
+        self.agent.settings = replace(self.settings, max_tool_rounds=8)
+        run = action("run_command", argv=["python3", "demo.py"])
+        with patch.object(
+            self.tools.sandbox, "run", return_value={"returncode": 0, "output": "5\n\n"}
+        ) as sandbox:
+            answer = self.ask(
+                "/build Write demo.py and verify it prints 5.",
+                step(write("demo.py", "print('5\\n')")),
+                step(run),
+                step(text="Done."),
+                step(write("demo.py", "print('5\\n')", overwrite=True)),
+                step(run),
+                step(text="All good."),
+            )
+        self.assertEqual(sandbox.call_count, 2)
+        self.assertEqual(self.approve.call_count, 4)
+        self.assertEqual(len(self.rounds), 6)
+        self.assertIn("did not match", answer)
+        self.assertFalse(self.receipts()[0]["success"])
+
+    def test_explicit_output_goal_is_single_target_and_never_adds_a_permission(self):
+        for instruction in (
+            "Update demo.py then verify it prints 5 or 6.",
+            "Write demo.py then verify it prints 5. Verify it prints 6.",
+            "Write demo.py then verify it prints 5 when run with 2 and 3.",
+            'Write demo.py. Include "Then verify it prints 5. See docs." in help.',
+            "Write demo.py. No commands. Verify it prints 5.",
+            "Write demo.rs and verify it prints 5.",
+        ):
+            with self.subTest(prompt=instruction):
+                task = coding_task(
+                    "/build " + instruction, {"write_file", "run_command"}, {"python3"}
+                )
+                self.assertIsNone(task.output_goal)
+        task = coding_task("/build Write demo.py and verify it prints 5.", {"write_file"}, set())
+        self.assertEqual(task.names, {"write_file"})
+        self.assertIsNone(task.host_operation())
+
+    def test_output_check_is_bound_to_named_script_and_no_arguments(self):
+        self.agent.settings = replace(self.settings, max_tool_rounds=6)
+        with patch.object(self.tools.sandbox, "run", return_value={"returncode": 0, "output": "5"}):
+            answer = self.ask(
+                "/build Write demo.py and verify it prints 5.",
+                step(write("demo.py", "print(6)"), write("other.py", "print(5)")),
+                step(action("run_command", argv=["python3", "other.py"])),
+                step(action("run_command", argv=["python3", "demo.py", "--self-test"])),
+                step(text="Verified."),
+                step(text="Done."),
+            )
+        self.assertIn("output comparison is still missing", answer)
+        self.assertIn("without arguments", self.rounds[4][0])
+        self.assertNotIn("output_check", str(self.rounds))
+        self.assertEqual(self.approve.call_count, 4)
+
+    def test_explicit_syntax_only_blocks_runtime_before_approval_and_accepts_compiler(self):
+        with patch.object(self.tools.sandbox, "run", return_value={"returncode": 0}) as sandbox:
+            answer = self.ask(
+                "/build Create app.py and run a syntax check only.",
+                step(write("app.py", "raise RuntimeError('must not run')")),
+                step(
+                    action("run_command", argv=["python3", "app.py"]),
+                    action("run_command", argv=["python3", "-m", "py_compile", "other.py"]),
+                    action("run_command", argv=["python3", "-c", "print(42)"]),
+                ),
+                step(action("run_command", argv=["python3", "-m", "py_compile", "app.py"])),
+                step(text="Done."),
+            )
+        self.assertEqual(self.approve.call_count, 2)
+        sandbox.assert_called_once()
+        self.assertEqual(sandbox.call_args.args[0], ["python3", "-m", "py_compile", "app.py"])
+        self.assertIn("Syntax check only", self.rounds[2][2]["content"])
+        self.assertIn("syntax only", answer)
 
     def test_explicit_no_commands_and_no_verification_are_respected(self):
         for end in ("Do not verify it", "No commands", "Don't check it"):

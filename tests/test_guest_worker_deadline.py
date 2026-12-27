@@ -87,7 +87,9 @@ class DeadlineTests(unittest.TestCase):
     def test_partial_has_a_time_label_and_no_invented_decode_statistics(self):
         result = self.ask()
         request = self.exchange.call_args.args[2]
-        self.assertEqual(request, dict(ASK, context_tokens=16384, guest_ms=115000))
+        self.assertEqual(
+            request, dict(ASK, context_tokens=16384, guest_ms=115000, reasoning_effort="low")
+        )
         self.assertTrue(result["partial"])
         self.assertEqual(result["answer"], "Visible text.")
         self.assertEqual(result["limit_reason"], "time")
@@ -106,6 +108,7 @@ class DeadlineTests(unittest.TestCase):
             self.assertEqual(self.exchange.call_args.args[4], nodes.MAX_GENERATION_SECONDS + 20)
 
     def test_legacy_workers_and_unknown_versions_receive_no_new_fields(self):
+        self.health.pop("reasoning_control")
         for unsupported in (None, "true", 1, False):
             self.health["guest_deadline"] = unsupported
             self.install()

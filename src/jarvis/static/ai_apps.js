@@ -419,7 +419,7 @@ function openAIApp({idea='',id='',reviewId='',onSaved=null}={}){
     busy='model';sync();say(message);
     stop.focus({preventScroll:true});
     try{
-      const ticket=await api(route,body);
+      const ticket=await api(route,body,{canStart:()=>task===job&&current()});
       if(typeof ticket.id!=='string'||!ticket.id)throw Error('Could not start this task.');
       job.id=ticket.id;
       if(task!==job||!current()){stopJob(job);return;}

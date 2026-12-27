@@ -45,6 +45,18 @@ const computeView=(()=>{
     if(seconds<60)return 'Up less than 1 min';
     return seconds<3600?'Up '+Math.floor(seconds/60)+' min':'Up '+Math.floor(seconds/3600)+' h';
   };
+  function monitorAccess(d){
+    const ends=stamp(d.expires,true);
+    const monitoring=stamp(d.monitor_expires,true);
+    if(d.monitor_only){
+      if(d.monitor_state==='expired')return 'Monitoring permission expired. No jobs allowed.';
+      const jobs=d.state==='expired'?'Job access expired. ':'No jobs allowed. ';
+      return jobs+(monitoring?'Monitoring access continues until '+monitoring+'.':'');
+    }
+    if(!monitoring||!ends)return '';
+    return 'Job access ends '+ends+'. '+
+      (d.monitor_expires>d.expires?'Monitoring continues until ':'Monitoring ends ')+monitoring+'.';
+  }
 
   function metric(label,value,pct){
     const cell=node('div',undefined,'compute-metric');
@@ -67,6 +79,64 @@ const computeView=(()=>{
     readings.append(...fields);
     part.append(node('h5',name),readings);
     return part;
+  }
+  function graphics(gpu){
+    const shared=gpu.kind==='integrated';
+    const title=gpu.name||(gpu.vendor?gpu.vendor+' GPU':'GPU');
+    const power=Number.isFinite(gpu.watts)?' · '+num(gpu.watts,' W',1):'';
+    const fields=[];
+    // A GPU can be awake without doing work. Never infer load from deep idle.
+    if(gpu.suspended===true)fields.push(metric('Power','Asleep'));
+    else if(Number.isFinite(gpu.gpu_pct)||!Number.isFinite(gpu.idle_pct))
+      fields.push(metric('GPU load',num(gpu.gpu_pct,'%',1),gpu.gpu_pct));
+    if(Number.isFinite(gpu.idle_pct))fields.push(metric('Deep idle',num(gpu.idle_pct,'%',1)));
+    if(!shared||Number.isFinite(gpu.gpu_c))fields.push(metric('GPU temp',num(gpu.gpu_c,' °C',1)));
+    if(!shared)fields.push(memory('VRAM used',gpu.vram_used_mib,gpu.vram_total_mib));
+    const part=component(title+power,fields);
+    const heading=part.querySelector('h5');
+    if(shared){
+      heading.append(node('span','Integrated · Shared RAM','compute-chip'));
+      part.classList.add('compute-integrated');
+    }
+    else if(gpu.kind==='discrete'||(!gpu.kind&&Number.isFinite(gpu.vram_total_mib)))
+      heading.append(node('span','Dedicated','compute-chip'));
+    if(Number.isFinite(gpu.idle_pct))
+      part.append(node('small','Deep idle measures time in a low-power state.','muted compute-idle'));
+    return part;
+  }
+  function volume(mib,rate=false){
+    if(!Number.isFinite(mib)||mib<0)return '—';
+    const units=['KiB','MiB','GiB','TiB'];
+    let value=mib,index=1;
+    if(value>0&&value<1){value*=1024;index--;}
+    while(value>=1024&&index<units.length-1){value/=1024;index++;}
+    return (value>0&&value<0.1?'<0.1':num(value,'',1))+' '+units[index]+(rate?'/s':'');
+  }
+  function storage(drives,host){
+    if(!Array.isArray(drives)||!drives.length){
+      const text=!host&&!Array.isArray(drives)?'This worker needs a sensor update for drive readings.':
+        'No drive readings reported.';
+      return node('small',text,'muted');
+    }
+    const table=node('table',undefined,'compute-storage');
+    table.setAttribute('aria-label','Drive activity');
+    const head=table.createTHead().insertRow(), body=table.createTBody();
+    for(const title of ['Drive','Read','Write']){
+      const th=node('th',title);th.scope='col';head.append(th);
+    }
+    for(const drive of drives){
+      const row=body.insertRow(), name=node('th',drive.name||'Drive');
+      name.scope='row';
+      const kind=drive.kind==='NVMe'?'NVMe SSD':drive.kind;
+      name.append(node('small',[kind,volume(drive.size_mib)].filter(Boolean).join(' · '),'muted'));
+      row.append(name);
+      for(const key of ['read','write']){
+        const cell=row.insertCell(), total=drive[key+'_mib'];
+        cell.append(volume(drive[key+'_mib_s'],true));
+        if(Number.isFinite(total))cell.append(node('small',volume(total)+' total','muted'));
+      }
+    }
+    return table;
   }
 
   // A model can take tens of seconds to load. Lock only this PC and keep
@@ -108,7 +178,7 @@ const computeView=(()=>{
   function roleControls(card,d,inline){
     const role=d.switch_role, previous=card.querySelector('.compute-role');
     const paused=inline?.paused??(d.remote_paused===true);
-    if(!d.id||!d.role_error&&(d.state==='expired'||!role&&!d.dedicated)){
+    if(d.monitor_only||!d.id||!d.role_error&&(d.state==='expired'||!role&&!d.dedicated)){
       previous?.remove();
       return;
     }
@@ -197,33 +267,33 @@ const computeView=(()=>{
       if(!inline&&role.mode==='ai'&&role.ready)add('Open Agents',()=>selectWorkspace('agents'),'primary');
     }
   }
-  function device(card,d){
+  function device(card,d,readOnly=false){
     const body=node('div',undefined,'compute-readings');
     const head=node('div',undefined,'compute-row');
     const identity=node('div',undefined,'compute-name');
     const host=d.kind==='host';
     const label=node('div');
-    const role=host?'Host':d.role_error?'Worker · Role locked':d.switch_role?.mode==='ai'?'Worker · AI mode':
+    card.setAttribute('aria-label',d.label||d.id||'Computer');
+    const role=host?'Host':d.monitor_only?'Monitoring only':d.role_error?'Worker · Role locked':d.switch_role?.mode==='ai'?'Worker · AI mode':
       d.switch_role?.mode==='pending'?'Worker · Switch pending':d.switch_role?.mode==='compute'?'Worker · Compute mode':d.dedicated===true?'Worker · Mining only':'Worker';
     label.append(node('small',role),node('h4',d.label||d.id||'Computer'));
     identity.append(uiIcon(host?'logo':'computers',22),label);
     const observed=stamp(d.observed_at);
     const stale=observed&&Date.now()/1000-d.observed_at>45;
-    const online=d.state==='online'&&!stale;
-    const status=stale&&d.state==='online'?'Stale':online?(d.busy?'Busy':'Online'):
-      ({offline:'Offline',disabled:'Paused',expired:'Expired',unsupported:'Unsupported'})[d.state]||'Unavailable';
+    const sensorState=d.monitor_only?d.monitor_state:d.state;
+    // An AI worker can share sensors while Compute jobs remain disabled.
+    // Leave the original state untouched for all job and role controls.
+    const aiOnly=!d.monitor_only&&d.state==='disabled'&&!d.role_error&&d.switch_role?.mode==='ai';
+    const reported=sensorState==='online'||(aiOnly&&d.telemetry&&observed);
+    const online=reported&&!stale;
+    const status=stale&&reported?'Stale':online?(d.busy?'Busy':'Online'):aiOnly?'Unavailable':
+      ({offline:'Offline',disabled:'Paused',expired:'Expired',unsupported:'Unsupported'})[sensorState]||'Unavailable';
     head.append(identity,node('span',status,'compute-state'+(online?' online':'')));
     body.append(head);
     const t=d.telemetry;
-    if(pausedForAI(d)&&d.state!=='expired'){
-      body.append(node('p',d.role_error?'Compute controls are unavailable until setup is repaired.':
-        d.switch_role.mode==='pending'?'Both roles are paused until this PC confirms the change.':
-        'Compute is paused while this PC is assigned to AI.','muted'));
-    }else if(!online||!t){
-      body.append(node('p',stale&&d.state==='online'?'Readings are out of date. Check the connection.':
-        reasons[d.state]||reasons.unavailable,'muted'));
-    }else{
-      const used=Number.isFinite(t.ram_available_mib)?t.ram_total_mib-t.ram_available_mib:null;
+    if(online&&t){
+      const used=Number.isFinite(t.ram_total_mib)&&Number.isFinite(t.ram_available_mib)
+        ?t.ram_total_mib-t.ram_available_mib:null;
       const threads=Number.isInteger(t.threads)&&t.threads>0?' · '+t.threads+' threads':'';
       body.append(component((t.cpu||'CPU')+threads,[
         metric('CPU load',num(t.cpu_pct,'%',1),t.cpu_pct),
@@ -232,19 +302,28 @@ const computeView=(()=>{
       ]));
       const gpus=Array.isArray(t.gpus)?t.gpus.filter(Boolean):[];
       if(!gpus.length)body.append(node('p','No GPU readings reported.','muted'));
-      for(const gpu of gpus){
-        const power=Number.isFinite(gpu.watts)?' · '+num(gpu.watts,' W',1):'';
-        body.append(component((gpu.name||'GPU')+power,[
-          metric('GPU load',num(gpu.gpu_pct,'%',1),gpu.gpu_pct),
-          metric('GPU temp',num(gpu.gpu_c,' °C',1)),
-          memory('VRAM used',gpu.vram_used_mib,gpu.vram_total_mib)
-        ]));
-      }
+      for(const gpu of gpus)body.append(graphics(gpu));
+      body.append(storage(t.drives,host));
+    }else if(d.monitor_only&&sensorState==='disabled'){
+      body.append(node('p','Hardware monitoring is paused.','muted'));
+    }else if(d.monitor_only&&sensorState==='expired'){
+      body.append(node('p','Renew monitoring to see new readings.','muted'));
+    }else if(aiOnly||!pausedForAI(d)||sensorState!=='disabled'){
+      body.append(node('p',stale&&reported?'Readings are out of date. Check the connection.':
+        aiOnly?reasons.unavailable:reasons[sensorState]||reasons.unavailable,'muted'));
     }
     const foot=[observed?'Observed '+observed:'',online?uptime(t?.uptime_s):''].filter(Boolean);
     if(foot.length)body.append(node('small',foot.join(' · '),'muted'));
+    const access=monitorAccess(d);
+    if(access)body.append(node('small',access,'muted'));
+    if(!d.monitor_only&&pausedForAI(d)&&d.state!=='expired'){
+      body.append(node('small',d.role_error?'Compute controls are unavailable until setup is repaired.':
+        d.switch_role.mode==='pending'?'Both roles are paused until this PC confirms the change.':
+        'Compute jobs are paused in AI mode.','muted'));
+    }
     if(!card.firstChild)card.append(body);
     else card.firstChild.replaceWith(body);
+    if(readOnly)return;
     // Keep each button in place during polling, including keyboard focus.
     if(host){
       if(!card.querySelector('.compute-permit'))card.append(node('p','This device monitors the hub. Tests run on worker PCs.','muted compute-permit'));
@@ -254,26 +333,83 @@ const computeView=(()=>{
     const footer=card.querySelector('.compute-permit')||node('div',undefined,'compute-row compute-permit');
     const metadata=node('div'), expires=stamp(d.expires,true);
     const names=profiles(d).map(key=>jobs[key].name);
-    if(online&&!pausedForAI(d))metadata.append(node('strong',names.join(' · ')||'Monitoring only'));
-    if(expires)metadata.append(node('small',(d.state==='expired'?'Expired ':'Key expires ')+expires,'muted'));
+    if(online&&!pausedForAI(d)&&!d.monitor_only)metadata.append(node('strong',names.join(' · ')||'Monitoring only'));
+    if(expires&&!access)metadata.append(node('small',(d.state==='expired'?'Expired ':'Key expires ')+expires,'muted'));
     if(!footer.firstChild)footer.append(metadata);
     else footer.firstChild.replaceWith(metadata);
     if(!footer.parentElement)card.append(footer);
-    if(d.state==='expired'||!d.id||pausedForAI(d)||roleBusy(d)){
+    if(sensorState==='expired'||!d.id||pausedForAI(d)||roleBusy(d)){
       footer.querySelector('button')?.remove();
       return;
     }
-    const action=d.state==='disabled'?'resume':'pause', text=action==='pause'?'Pause':'Resume';
+    const action=sensorState==='disabled'?'resume':'pause';
+    const text=(action==='pause'?'Pause':'Resume')+(d.monitor_only?' monitoring':'');
     const button=footer.querySelector('button')||node('button',undefined,'quiet');
     button.type='button';
     button.textContent=text;
-    button.setAttribute('aria-label',text+' '+(d.label||d.id));
-    button.onclick=()=>update(action,{device:d.id});
+    button.setAttribute('aria-label',text+(d.monitor_only?' for ':' ')+(d.label||d.id));
+    button.onclick=()=>update(d.monitor_only?action+'-monitor':action,{device:d.id});
     if(!button.parentElement)footer.append(button);
   }
   let offeredSetup=false, focusTarget=null;
+  function openHardware(){
+    if(!selectWorkspace('compute',{focus:false}))return;
+    const panel=$('compute-hardware');
+    panel.open=true;
+    panel.querySelector('summary').focus({preventScroll:true});
+    $('workspace-view').scrollTop=0;
+  }
+  // While a chat is running or a tool dialog is open, keep the current
+  // screen and its drafts. This compact view has no job controls.
+  function hardwarePreview(dialog,button){
+    const section=node('section');
+    section.id='pc-live-hardware';
+    section.setAttribute('aria-label','Live hardware');
+    section.hidden=true;
+    button.setAttribute('aria-controls',section.id);
+    button.setAttribute('aria-expanded','false');
+    dialog.querySelector('.computer-title').after(section);
+    const owner=state.token;
+    const visible=()=>dialog.open&&!section.hidden&&state.token===owner&&!$('shell').hidden&&!document.hidden;
+    let pending=false,timer;
+    async function check(){
+      clearTimeout(timer);
+      if(!visible()||pending)return;
+      pending=true;
+      try{
+        const {devices}=await api('compute');
+        if(!visible())return;
+        section.replaceChildren(...devices.filter(Boolean).map(row=>{
+          const card=node('article',undefined,'compute-card');
+          device(card,row,true);
+          return card;
+        }));
+        if(!section.childElementCount)section.textContent='No hardware readings available.';
+        else section.prepend(node('small',$('compute-note').textContent,'muted'));
+      }catch{
+        if(visible())section.textContent='Hardware readings unavailable. Select Refresh to retry.';
+      }finally{
+        pending=false;
+        if(visible())timer=setTimeout(check,12000);
+      }
+    }
+    button.onclick=()=>{
+      section.hidden=!section.hidden;
+      button.setAttribute('aria-expanded',String(!section.hidden));
+      section.textContent=section.hidden?'':'Reading hardware…';
+      dialog.scrollTop=0;
+      void check();
+    };
+    document.addEventListener('visibilitychange',check);
+    dialog.addEventListener('pc-refresh',check);
+    dialog.addEventListener('close',()=>{
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange',check);
+    },{once:true});
+  }
   function focusDevice(id){
     if(!visible()||!id)return;
+    $('compute-hardware').open=true;
     focusTarget=id;
     if(!reading&&!writing&&current)focusCard();
   }
@@ -501,7 +637,7 @@ const computeView=(()=>{
       target?'Choose a job supported by this worker. Each test runs once after 10 idle seconds.':
       eligible.length?'Choose an online worker to see its available jobs.':
       !jobList.hidden?'No worker is free. Check each job below.':
-      'No worker is ready. Add a worker PC or check the devices below.';
+      'No worker is ready. Add a worker PC or check Live hardware.';
     if(!busy&&suggested)guide.textContent+=' The recommended setting for this PC is '+suggested+' CPU threads.';
   }
   function showTrial(data,rows){
@@ -767,7 +903,7 @@ const computeView=(()=>{
   }
   function availability(rows){
     // A previously offered job must not survive the beginning of a role change.
-    const unavailable=new Set(rows.filter(d=>pausedForAI(d)||roleBusy(d)).map(d=>d.id));
+    const unavailable=new Set(rows.filter(d=>d.monitor_only||pausedForAI(d)||roleBusy(d)).map(d=>d.id));
     return row=>unavailable.size&&Array.isArray(row?.eligible)
       ? {...row,eligible:row.eligible.filter(item=>!unavailable.has(item?.id))}:row;
   }
@@ -846,7 +982,7 @@ const computeView=(()=>{
         controls();
         // A test scheduled hours ahead does not need a two-second polling loop.
         const ticking=spareActive(current?.spare)||['checking','starting','running','stopping','unconfirmed'].includes(current?.pool?.state)||latest(current).some(job=>testing(job)&&!(job.state==='scheduled'&&job.seconds_left>60));
-        const delay=action==='resume'?250:uncertain||ticking?2000:12000;
+        const delay=action==='resume'||action==='resume-monitor'?250:uncertain||ticking?2000:12000;
         if(visible())timer=setTimeout(()=>update(),delay);
       }
     }
@@ -887,7 +1023,7 @@ const computeView=(()=>{
     trigger.setAttribute('aria-haspopup','dialog');
     trigger.onclick=()=>window.addPC.open();
   }
-  window.computeView={refresh:refreshAll,focusDevice,roleControls};
+  window.computeView={refresh:refreshAll,focusDevice,roleControls,openHardware,hardwarePreview,monitorAccess};
   return {refresh:refreshAll,activate(enabled){
     active=enabled;
     clearTimeout(timer);

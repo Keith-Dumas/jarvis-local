@@ -28,6 +28,7 @@ from . import (
     build_shelf,
     build_verify,
     coder,
+    codex_chat,
     compute,
     continuity_web,
     customize_web,
@@ -38,6 +39,7 @@ from . import (
     learning_web,
     model_capacity,
     model_controls,
+    model_setup,
     ocr_web,
     organizer_web,
     page_access,
@@ -48,11 +50,14 @@ from . import (
     protection,
     qwen4,
     qwen4_adapters,
+    reasoning,
     recovery_web,
     shared_chat,
     task_notebook,
     team_chat,
     utilities,
+    voice,
+    warm_runner,
 )
 from .agent import JarvisAgent
 from .approvals import ApprovalBroker
@@ -64,7 +69,7 @@ from .import_service import ImportService, InboxWatcher
 from .ollama import OllamaClient, new_qwen_turn
 from .profile import ProfileService, token
 from .projects import ProjectService
-from .routing import MODELS, QWEN_POLICIES
+from .routing import MODELS, QWEN_POLICIES, STARTER_MODELS
 from .runtime import snapshot as runtime_snapshot
 from .streaming import Cancelled
 from .task_tools import coding_task, local_guide
@@ -86,6 +91,8 @@ class Job:
     think: bool = False
     web_query: str | None = None
     research: bool = False
+    voice_turn: voice.Turn | None = None
+    consult: codex_chat.Consultation | None = None
 
     def request_cancel(self):
         if not self.done.is_set():
@@ -99,9 +106,16 @@ class WebApp:
     def __init__(self, agent: JarvisAgent, token: str | None = None):
         self.agent = agent
         self.display_inventory = model_controls.DisplayInventory()
+        self.model_setup = model_setup.ModelSetup(agent.settings)
         # Keep the spawning thread alive while an idle model is available.
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-chat")
         self.warm = WarmSlot(agent.settings.database)
+        self.ready_lock = threading.Lock()
+        with agent.database.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE name='qwen_ready_on_ac'"
+            ).fetchone()
+        self.warm.set_keep_ready(bool(row and row[0] == "1"))
         self.loading = self.load_error = None
         self.load_cancel = threading.Event()
         if isinstance(agent.ollama, OllamaClient):
@@ -143,6 +157,7 @@ class WebApp:
         self.utilities = utilities.Checks(self)
         self.team_chat = team_chat.TeamChat(self)
         self.shared_chat = shared_chat.SharedChat(self)
+        self.voice = voice.VoiceSession(self)
 
     @staticmethod
     def _token(path: Path) -> str:
@@ -170,12 +185,19 @@ class WebApp:
             if self.active is not None or self.loading or self.laptop_reserved():
                 raise ValueError("Wait for the current request to finish before deleting a chat.")
             with open(str(self.agent.settings.database) + ".agent.lock", "a") as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise ValueError(
-                        "Another local request is running. Try again shortly."
-                    ) from None
+                # The inbox watcher and health checks briefly probe this lock.
+                # Allow 100 ms for a probe to finish, then reject a busy writer.
+                # Revalidate the reviewed transcript only after owning both locks.
+                for attempt in range(6):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if attempt == 5:
+                            raise ValueError(
+                                "Another local request is running. Try again shortly."
+                            ) from None
+                        time.sleep(0.02)
                 self.agent.database.delete_conversation(
                     conversation_id,
                     updated_at=updated_at,
@@ -193,6 +215,7 @@ class WebApp:
                             except queue.Empty:
                                 break
                 self.warm.forget_conversation(conversation_id)
+        self.voice.deleted(conversation_id)
 
     def laptop_reserved(self):
         # The app lock prevents another dispatch. A finishing task can still
@@ -220,11 +243,43 @@ class WebApp:
                 "installed": bool(default and qwen4.assets(default)),
             }
 
-    def load(self, model):
+    def set_keep_ready(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("Choose whether to keep Qwen ready.")
+        with self.ready_lock:
+            with self.agent.database.connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO app_settings(name, value) VALUES ('qwen_ready_on_ac', ?)",
+                    ("1" if enabled else "0",),
+                )
+            self.warm.set_keep_ready(enabled)
+            if enabled:
+                self.preload_on_ac()
+
+    def preload_on_ac(self):
+        # One attempt at startup or opt-in only. No polling that could undo
+        # a later Unload or interrupt a competing model or background job.
+        if not self.warm.keep_ready or not warm_runner.on_ac():
+            return
+        if not isinstance(self.agent.ollama, OllamaClient):
+            return
+        try:
+            state = self.model_state()
+            if state["installed"] and not (
+                state["idle"] or state["loading"] or state["active"] or state["agent_running"]
+            ):
+                self.load(state["default_model"], automatic=True)
+        except (ValueError, OSError):
+            # A normal send will recheck availability and report setup errors.
+            return
+
+    def load(self, model, *, automatic=False):
         alias = qwen4.canonical_model(model)
         if not alias or not isinstance(self.agent.ollama, OllamaClient) or not qwen4.assets(alias):
             raise ValueError("Choose an installed local Qwen 4 model")
         with self.lock:
+            if automatic and (not self.warm.keep_ready or self.warm.snapshot()):
+                return
             if self.active or self.loading or self.team.running:
                 raise ValueError("Wait for loading or the current reply to finish")
             cancel = threading.Event()
@@ -271,7 +326,16 @@ class WebApp:
                     timeout=self.agent.ollama.timeout,
                 )
                 turn.adapter = adapter
-                turn._grow(qwen4.request_window(context, reply, 4096, 2), time.monotonic() + 120)
+                initial = qwen4.request_window(context, reply, 4096, 2)
+                if (
+                    self.warm.keep_ready
+                    and model == qwen4.ABLITERATED_MODEL
+                    and warm_runner.on_ac()
+                ):
+                    # The verified speculative decoder runs at 64K. Larger text
+                    # and tool requests can still expand to the stored budget.
+                    initial = min(65536, initial)
+                turn._grow(initial, time.monotonic() + 120)
                 if not self.warm.park(None, turn):
                     raise ValueError(
                         "Preloading needs an available NVIDIA GPU. You can still send a message."
@@ -306,7 +370,7 @@ class WebApp:
             self.load_error = cleanup_error if failed else None
             self.loading = None
 
-    def start_build(self, prompt, review_id=None):
+    def start_build(self, prompt, review_id=None, starter=None):
         """A browser-only, laptop-local build in a fresh personal conversation."""
         if type(prompt) is not str or not prompt.strip() or len(prompt) > 12000:
             raise ValueError("Enter a workspace task of up to 12,000 characters.")
@@ -325,9 +389,12 @@ class WebApp:
             raise ValueError("This workspace is read-only. File creation is disabled.")
         if not coding_task(task, allowed, tools.ALLOWED_COMMANDS):
             raise ValueError("This request asks for advice or no changes. Use a text task instead.")
-        if not qwen4.assets(agents.MODEL):
-            raise ValueError("Build here needs local Qwen 4. Check Models first.")
-        return self.start(task, None, agents.MODEL, build_prompt=prompt, review_id=review_id)
+        model = agents.MODEL
+        if not qwen4.assets(model):
+            from .agent import build_starter
+
+            model = build_starter(self.agent, starter)
+        return self.start(task, None, model, build_prompt=prompt, review_id=review_id)
 
     def start(
         self,
@@ -341,6 +408,7 @@ class WebApp:
         think=False,
         web_query=None,
         research=False,
+        voice_turn=None,
     ):
         if project_id is not None and (
             not isinstance(project_id, str) or not re.fullmatch("[0-9a-f]{32}", project_id)
@@ -356,8 +424,21 @@ class WebApp:
         limit = model_controls.prompt_limit(budget, self.token_budget_defaults)
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > limit:
             raise ValueError(f"Enter a message of up to {limit:,} characters for this model")
-        if any(key and key in prompt for key in (self.token, self.agent_token)):
+        if any(
+            key and key in prompt
+            for key in (
+                self.token,
+                self.agent_token,
+                voice.read_key(self.agent.settings.home) if voice.KEY.search(prompt) else None,
+            )
+        ):
             raise ValueError("Remove JARVIS authentication tokens from your message.")
+        voice.reject_phone_secret(prompt, unquote(prompt))
+        consult = codex_chat.prepare(
+            self,
+            prompt,
+            conflict=any(x is not None for x in (project_id, web_query, build_prompt, review_id)),
+        )
         if type(research) is not bool or (research and web_query is None):
             raise ValueError("Page research requires a public web query and a boolean choice.")
         if web_query is not None:
@@ -423,6 +504,8 @@ class WebApp:
                 raise ValueError("Invalid conversation ID")
             self.agent.database.conversation(conversation_id)
             project = ProjectService(self.agent.database).for_conversation(conversation_id)
+            if consult and project:
+                raise ValueError("Use Ask Codex in a personal chat.")
             if project_id is not None and (not project or project["id"] != project_id):
                 raise ValueError(
                     "This conversation belongs to a different scope; start a new project chat"
@@ -434,7 +517,13 @@ class WebApp:
                 think=think,
                 web_query=web_query,
                 research=research,
+                voice_turn=voice_turn,
+                consult=consult,
             )
+            if voice_turn is not None:
+                voice_turn.job = job
+                job.streaming = True
+                job.attached.set()
             if waiting_for_load:
                 job.waiting = {"type": "waiting", "state": "waiting", "reason": "Loading model"}
                 job.events.put_nowait(dict(job.waiting))
@@ -462,6 +551,9 @@ class WebApp:
                 job.waiting = dict(event) if event.get("state") == "waiting" else None
             elif event["type"] in {"route", "delta", "done", "error"}:
                 job.waiting = None
+            if job.voice_turn is not None:
+                job.voice_turn.emit(event)
+                return
             try:
                 job.events.put(event, timeout=2)
             except queue.Full as exc:
@@ -494,11 +586,18 @@ class WebApp:
                     **({"think": True} if job.think else {}),
                     **({"web_query": job.web_query} if job.web_query is not None else {}),
                     **({"research": True} if job.research else {}),
+                    **({"spoken": True} if job.voice_turn and job.voice_turn.spoken else {}),
+                    **({"consult": job.consult} if job.consult else {}),
                 )
             emit({"type": "done", "answer": answer})
         except BaseException as exc:
             try:
-                job.events.put_nowait({"type": "error", "error": str(exc) or "Turn interrupted"})
+                if job.voice_turn is not None:
+                    job.voice_turn.emit({"type": "error"})
+                else:
+                    job.events.put_nowait(
+                        {"type": "error", "error": str(exc) or "Turn interrupted"}
+                    )
             except queue.Full:
                 pass
         finally:
@@ -506,6 +605,7 @@ class WebApp:
             job.build_review = None
             job.web_query = None
             job.research = False
+            job.voice_turn = job.consult = None
             with self.lock:
                 if self.active == job.id:
                     self.active = None
@@ -551,6 +651,7 @@ class LocalServer(ThreadingHTTPServer):
         for job in list(self.app.jobs.values()):
             job.request_cancel()
         self.app.protection.stop()
+        self.app.model_setup.close()
         self.app.utilities.close()
         self.app.shared_chat.shutdown()
         self.app.team_chat.close()
@@ -625,7 +726,7 @@ _ASSETS = frozenset(
     """
     protection.js protection.css protection_devices.js protection_devices.css
     defense.js defense.css security_entry.css security_drills.js security_drills.css customize.js customize.css prompt_studio.js prompt_studio.css remote_chat.js remote_chat.css
-    auto-web.js app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
+    voice.js voice.css auto-web.js app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
     ai_apps.js ai_apps.css build_verify.js build_verify.css task_notebook.js task_notebook.css
     write_review.js write_review.css model_chat.js model_chat.css quick_tokens.css simple_nav.css
     operations.js build_shelf.js build_shelf.css organizer.js instagram-people.js learning.js phone.js computers.js pc_setup.js pc_setup.css
@@ -836,6 +937,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site") not in {None, "none", "same-origin"}:
             raise PermissionError("Cross-site requests are blocked")
         path = urlsplit(self.path).path
+        if path == voice.ASK or "X-Jarvis-Voice" in self.headers:
+            voice.guard(self)
+            return
         # This exact GET route consumes a short-lived, single-use capability.
         # Host, Origin, and Fetch-Site checks above still apply to downloads.
         ticket_download = self.command == "GET" and re.fullmatch(
@@ -912,6 +1016,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._asset("index.html" if path == "/" else path[1:])
                 return
             db = app.agent.database
+            if path.startswith("/api/voice") and voice.route(self, method, path):
+                return
             if desktop_hub.route(self, method, path):
                 return
             if ai_apps.route(self, method, path):
@@ -978,11 +1084,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(
                     {
                         "version": __version__,
+                        "reasoning": reasoning.get_effort(app.agent.settings.home),
                         "display_name": Path.home().name.capitalize()
                         if re.fullmatch(r"[a-zA-Z]{1,20}", Path.home().name)
                         else "",
                         "models": models,
                         "routes": MODELS,
+                        "starter_models": STARTER_MODELS,
+                        "setup_pending": not self.agent_client and app.model_setup.pending(),
+                        "setup_offered": bool(
+                            not self.agent_client
+                            and not models
+                            and error
+                            and app.model_setup.bundled
+                            and not app.model_setup.marker.exists()
+                        ),
                         "workspace": str(app.agent.settings.workspace),
                         "inbox": str(app.agent.settings.inbox),
                         "policy": app.agent.tools.policy,
@@ -1006,6 +1122,10 @@ class Handler(BaseHTTPRequestHandler):
                         "access": app.agent.tools.catalog_access(),
                     }
                 )
+            elif method == "GET" and path == "/api/model-setup":
+                self._json(app.model_setup.snapshot())
+            elif method == "GET" and path == "/api/reasoning":
+                self._json({"reasoning": reasoning.get_effort(app.agent.settings.home)})
             elif method == "GET" and path == "/api/model-state":
                 self._json(app.model_state())
             elif method == "GET" and path == "/api/chat-tokens":
@@ -1135,6 +1255,13 @@ class Handler(BaseHTTPRequestHandler):
                     fields = {"token", "url", "confirm"}
                     self._keys(body, fields, fields)
                     self._json(app.page_previews.read(**body))
+                elif path == "/api/model-setup":
+                    if body == {"action": "cancel"}:
+                        app.model_setup.stop()
+                    else:
+                        self._keys(body, {"tag"}, {"tag"})
+                        app.model_setup.start(body["tag"])
+                    self._json(app.model_setup.snapshot(), 202)
                 elif path == "/api/model-capacity":
                     self._keys(body, {"model"}, {"model"})
                     self._json(model_capacity.check(app, body["model"]))
@@ -1178,6 +1305,11 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             unload(body["model"])
                     self._json({"ok": True})
+                elif path == "/api/reasoning":
+                    self._keys(body, {"reasoning"}, {"reasoning"})
+                    with app.lock:
+                        level = reasoning.save_effort(app.agent.settings.home, body["reasoning"])
+                    self._json({"reasoning": level})
                 elif path == "/api/model-settings":
                     allowed = {"policy", "context_tokens", "response_tokens", "scope"}
                     self._keys(body, allowed, set())
@@ -1296,7 +1428,15 @@ class Handler(BaseHTTPRequestHandler):
         # A tab can close while an expired session's last poll is being rejected.
         # This write runs inside an exception handler, outside the transport catch above.
         try:
-            self._json({"error": message}, status)
+            if getattr(self, "path", "") == voice.ASK:
+                raw = {
+                    400: b"Dictate one question of up to 2,000 characters.",
+                    403: b"Check your private JARVIS voice key and try again.",
+                }.get(status, b"Voice is unavailable. Try again shortly.")
+                self._headers(status, "text/plain; charset=utf-8", len(raw))
+                self.wfile.write(raw)
+            else:
+                self._json({"error": message}, status)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
 

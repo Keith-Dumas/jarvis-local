@@ -48,10 +48,13 @@ def route(handler, method, path):
         if not isinstance(body["name"], str) or not isinstance(body["label"], str):
             raise ValueError("Give this computer a short name.")
         result = module.prepare(monitor, **body)
-    elif action == "recover":
+    elif action in ("recover", "cancel"):
         fields = {"name", "revision", "confirmed"}
         handler._keys(body, fields, fields)
-        result = quick_pc.recover(monitor, kind, module.repack, **body)
+        if action == "cancel":
+            result = quick_pc.cancel(monitor, kind, **body)
+        else:
+            result = quick_pc.recover(monitor, kind, module.repack, **body)
     elif action == "preview":
         handler._keys(body, {"receipt"}, {"receipt"})
         result = module.preview(monitor, **body)

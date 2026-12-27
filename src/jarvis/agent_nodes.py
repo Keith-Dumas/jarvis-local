@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import compute_dedicated, compute_nodes
 from .agent_requests import parse_proposal
+from .reasoning import get_effort
 from .streaming import Cancelled
 
 MAX_WORKERS = 8
@@ -28,6 +29,19 @@ MAX_RETRY_SECONDS = 60
 LEGACY_DRAFT_TOKENS = 1536
 CONTEXT_TOKENS = 8192
 MAX_DRAFT_TOKENS = 8192
+MIN_REASONING_REPLY = 128
+REASONING_PROFILES = frozenset(
+    (
+        "nine",
+        "qwen4-35-iq3",
+        "qwen4-35-iq4-cpu",
+        "horizon",
+        "horizon-heretic",
+        "horizon7-heretic",
+        "gemma12-heretic",
+        "cascade30-heretic",
+    )
+)
 EXTENDED_CONTEXT = {
     "nine": (16384, 32768),
     "gemma12-heretic": (16384, 32768),
@@ -465,6 +479,13 @@ class Registry:
                 row["draft_tokens"] = MAX_DRAFT_TOKENS
                 if result.get("guest_deadline") is True:
                     row["guest_deadline"] = True
+                # A general "reasoning" skill does not imply wire protocol
+                # support. Older bridges reject unknown request fields.
+                if (
+                    item["profile"] in REASONING_PROFILES
+                    and result.get("reasoning_control") is True
+                ):
+                    row["reasoning_control"] = True
             if context != CONTEXT_TOKENS:
                 row["context_tokens"] = context
         except MiningOnly:
@@ -683,6 +704,10 @@ class Registry:
             request = dict(type="ask", prompt=prompt, limit=limit)
             if context != CONTEXT_TOKENS:
                 request["context_tokens"] = context
+            if row.get("reasoning_control") is True and limit >= MIN_REASONING_REPLY:
+                # Keep the owner's choice local to the hub and read it for each
+                # new task, even when reusing a cached health check.
+                request["reasoning_effort"] = get_effort(self.root.parent)
             if deadline is not None and row.get("guest_deadline") is True:
                 # Do not send a clock reading across machines. Reserve time for
                 # the SSH handshake and for returning the bounded JSON response.

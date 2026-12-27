@@ -34,16 +34,25 @@ CONTEXT_SECONDS = 0.5
 # Only narrow direct first-person questions. A mention of Instagram as a
 # topic, quoted text or a question about another person is not a scope.
 _PLATFORM = r"(?:on|in|from|to) (?:my )?(instagram|chatgpt|github)(?: (?:messages|chats|export))?"
+# A short requested field ("which pickup gate") may precede the first-person
+# verb. Keep the topic after the verb as the search key. The field need not
+# occur verbatim in the reply, and it must never remove the sender filter.
+_QUESTION = (
+    r"(?:what|which)"
+    r"(?: (?!(?:did|have|and|or|but|on|in|from|to|github|instagram|chatgpt) )[\w'-]+){0,4}"
+)
+_MODIFIER = r"(?:(?:last|recently|most recently|personally|explicitly) )?"
 _OWNER_TOPIC = re.compile(
-    r"what (?:(?:did i (?:last )?(?:say|write|ask|post|mention|tell you|decide|confirm|approve|choose|agree)"
-    r"|have i (?:said|written|asked|posted|mentioned|told you|decided|confirmed|approved|chosen|agreed)"
+    rf"{_QUESTION} (?:(?:did i {_MODIFIER}(?:say|write|ask|post|mention|tell you|decide|confirm|approve|choose|agree)"
+    rf"|have i {_MODIFIER}(?:said|written|asked|posted|mentioned|told you|decided|confirmed|approved|chosen|agreed)"
     r"|was my (?:last |latest )?decision)"
     rf"(?: {_PLATFORM})?|(?:did i (?:ask|tell)|have i (?:asked|told)) (chatgpt)) "
     rf"(?:about|regarding) (.+?)(?: {_PLATFORM})?",
     flags=re.I,
 )
 _OWNER_CHOICE = re.compile(
-    r"what (?:did i (?:last )?(?:decide|agree|confirm|choose)|have i (?:decided|agreed|confirmed|chosen))"
+    rf"{_QUESTION} (?:did i {_MODIFIER}(?:decide|agree|confirm|choose|approve|authorize)"
+    rf"|have i {_MODIFIER}(?:decided|agreed|confirmed|chosen|approved|authorized))"
     rf"(?: {_PLATFORM})? (?:on|for) (.+?)(?: {_PLATFORM})?",
     flags=re.I,
 )
@@ -210,7 +219,9 @@ class Retriever:
             if limited:
                 item["search_limited"] = True
             item["author_is_self"] = bool(item.get("author_is_self"))
-            if item.get("kind") == "message" and item.get("thread_id"):
+            # The roster samples all speakers, including people outside an
+            # owner-only request. Keep the verified author on the hit itself.
+            if not owner_only and item.get("kind") == "message" and item.get("thread_id"):
                 key = (item["platform"], item["thread_id"])
                 if key not in conversations:
                     conversations[key] = conversation_attribution(

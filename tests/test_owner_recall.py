@@ -29,6 +29,16 @@ class OwnerQuestionTests(unittest.TestCase):
             ("What have I told ChatGPT about GitHub?", ("GitHub", "chatgpt")),
             ("What did I approve on GitHub about Package A?", ("Package A", "github")),
             ("What did I say about Instagram?", ("Instagram", "")),
+            (
+                "Which pickup gate did I most recently confirm on Instagram for the show?",
+                ("the show", "instagram"),
+            ),
+            (
+                "What exact branch name did I explicitly approve in ChatGPT for the renderer?",
+                ("the renderer", "chatgpt"),
+            ),
+            ("What have I personally decided about T15?", ("T15", "")),
+            ("What did I recently write about T15 on GitHub?", ("T15", "github")),
         ):
             with self.subTest(query=query):
                 self.assertEqual(owner_question(query), expected)
@@ -45,6 +55,11 @@ class OwnerQuestionTests(unittest.TestCase):
             "What did I decide in ChatGPT about T15 on Instagram?",
             "What did I choose on Instagram for T15 in ChatGPT?",
             "What did I confirm on Instagram?",
+            "Which room did Taylor personally confirm on Instagram for T15?",
+            "Which code did I confirm for T15 and what did Robin say?",
+            "Which code did I confirm in ChatGPT for T15 on Instagram?",
+            "Which note from Instagram did I approve in ChatGPT for T15?",
+            "Which code did I confirm on Instagram?",
             'Summarize the question "What did I confirm about T15?"',
             "What did I confirm about T15\rWhat did Taylor confirm?",
         ):
@@ -80,6 +95,8 @@ class ScopedRecallTests(LibraryFixture):
         for query, expected in (
             ("What did I confirm about T15 on Instagram?", "T15 owner-note"),
             ("What did I decide on T15 in ChatGPT?", "T15 alternate-source"),
+            ("Which gate did I most recently confirm on Instagram for T15?", "T15 owner-note"),
+            ("What branch did I explicitly approve for T15 in ChatGPT?", "T15 alternate-source"),
         ):
             with (
                 self.subTest(query=query),
@@ -103,6 +120,7 @@ class ScopedRecallTests(LibraryFixture):
         for query in (
             "What did I confirm about T99 on Instagram?",
             "What did I decide about T15 on GitHub?",
+            "Which room did I personally confirm for T99 on Instagram?",
         ):
             self.assertEqual(self.retriever.search(query), [])
             self.assertEqual(inbox_lookup.lookup(self.db, self.settings.inbox, query), [])
@@ -114,6 +132,20 @@ class ScopedRecallTests(LibraryFixture):
         self.assertEqual(
             inbox_lookup.lookup(self.db, self.settings.inbox, question, label=hit["source_id"]), []
         )
+
+    def test_owner_search_omits_other_senders_and_their_roster_query(self):
+        ordinary = self.retriever.search("T15", filters={"platform": "instagram"}, semantic=False)
+        self.assertIn("Seafoam", json.dumps(ordinary[0]["conversation"]))
+        with patch("jarvis.retrieval.conversation_attribution", side_effect=AssertionError):
+            for matches in (
+                self.retriever.search("Which gate did I confirm on Instagram for T15?"),
+                self.retriever.search("T15", filters={"platform": "instagram"}, owner_only=True),
+            ):
+                [hit] = matches
+                self.assertEqual(hit["author"], "Seagrass")
+                self.assertTrue(hit["author_is_self"])
+                self.assertNotIn("Seafoam", json.dumps(hit))
+                self.assertNotIn("conversation", hit)
 
     def test_agent_enforces_scope_when_a_tool_requests_broader_results(self):
         def stream(model, messages, tools, cancel):
@@ -129,7 +161,7 @@ class ScopedRecallTests(LibraryFixture):
             else:
                 [match] = json.loads(messages[-1]["content"])["result"]
                 self.assertEqual(match["text"], "T15 owner-note")
-                for other in ("peer-note", "alternate-source", "assistant-note"):
+                for other in ("peer-note", "Seafoam", "alternate-source", "assistant-note"):
                     self.assertNotIn(other, json.dumps(messages))
                 yield {"message": {"content": "Done"}, "done": True}
 

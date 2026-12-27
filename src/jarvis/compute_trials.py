@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from . import compute_dedicated, compute_metrics, compute_nodes
+from . import compute_dedicated, compute_gpu, compute_metrics, compute_nodes
 from .compute_records import Records
 from .streaming import Cancelled
 
@@ -162,10 +162,14 @@ class Trials:
             try:
                 item, stamp = self.registry._read(row["id"], with_stamp=True)
                 grant = _grant(self.home, item, stamp)
+                cards = (row.get("telemetry") or {}).get("gpus", [])
+                card = compute_gpu.single_nvidia(cards)
+                has_cuda = (card.get("name") or "").startswith("NVIDIA ")
                 profiles = [
                     p
                     for p in grant["profiles"]
                     if grant["expires"] > time.time() + _IDLE + PROFILES[p][3] + 5
+                    and (p != "gpu-copy" or has_cuda)
                 ]
                 if profiles:
                     eligible.append(dict(id=row["id"], label=row["label"], profiles=profiles))
@@ -278,11 +282,9 @@ class Trials:
             ):
                 return False
             if threads == 1:
-                if len(stats["gpus"]) != 1:
-                    return False
-                gpu = stats["gpus"][0]
+                gpu = compute_gpu.single_nvidia(stats["gpus"])
                 if (
-                    not (gpu["name"] or "").startswith("NVIDIA")
+                    not (gpu.get("name") or "").startswith("NVIDIA ")
                     or not 0 < (gpu["gpu_c"] or 0) < 65
                     or gpu["gpu_pct"] is None
                     or gpu["gpu_pct"] >= 20

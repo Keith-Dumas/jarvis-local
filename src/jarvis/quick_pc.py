@@ -314,19 +314,35 @@ def waiting(home, kind):
             return []
 
 
-def recover(monitor, kind, pack, *, name, revision, confirmed):
-    """Repackage the original invitation without replacing keys or extending access."""
+def _waiting_kit(monitor, kind, name, revision, confirmed):
+    """Resolve an exact pending card while the caller holds the pairing lock."""
     if confirmed is not True or not isinstance(revision, str):
         raise ValueError("Confirm the waiting setup kit first.")
+    path = _pending(monitor.home.parent, kind, name)
+    invite = _invite(path, kind)
+    if revision != _waiting_card(path, invite)["revision"]:
+        raise ValueError("This kit changed. Refresh the list and try again.")
+    return path, invite
+
+
+def cancel(monitor, kind, *, name, revision, confirmed):
+    """Retire an unpaired local key only. In-flight accepts must recheck it before saving."""
     with _LOCK:
         try:
-            path = _pending(monitor.home.parent, kind, name)
-            invite = _invite(path, kind)
-            card = _waiting_card(path, invite)
-            if revision != card["revision"]:
-                raise ValueError("This kit changed. Refresh the list and try again.")
+            path, _ = _waiting_kit(monitor, kind, name, revision, confirmed)
+            retire(path)
+        except OSError:
+            raise ValueError("Check the waiting list and private pairing folder.") from None
+    return dict(message="Setup cancelled on this computer. The old pairing file cannot connect.")
+
+
+def recover(monitor, kind, pack, *, name, revision, confirmed):
+    """Repackage the original invitation without replacing keys or extending access."""
+    with _LOCK:
+        try:
+            path, invite = _waiting_kit(monitor, kind, name, revision, confirmed)
             result = pack(monitor, invite)
-            if _waiting_card(path, _invite(path, kind)) != card:
+            if _waiting_card(path, _invite(path, kind))["revision"] != revision:
                 raise ValueError("This kit changed. Refresh the list and try again.")
             return result
         except OSError:

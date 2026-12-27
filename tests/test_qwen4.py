@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from jarvis import qwen4
+from jarvis import qwen4, reasoning
 from jarvis.agent import JarvisAgent
 from jarvis.config import Settings
 from jarvis.model_controls import save_policy
@@ -82,7 +82,11 @@ class Qwen4Tests(unittest.TestCase):
         self.runner.chmod(0o700)
         self.folder = self.install_checkpoint(qwen4.MODEL)
         self.marker = self.folder / "provenance.json"
-        self.enterContext(patch.dict(os.environ, {"JARVIS_QWEN4_HOME": str(self.root)}))
+        self.enterContext(
+            patch.dict(
+                os.environ, {"JARVIS_QWEN4_HOME": str(self.root), "JARVIS_HOME": str(self.root)}
+            )
+        )
         self.enterContext(
             patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 24})
         )
@@ -239,6 +243,26 @@ class Qwen4Tests(unittest.TestCase):
         self.assertEqual(launch["args"][launch["args"].index("-b") + 1], "256")
         self.assertEqual(launch["args"][launch["args"].index("-ub") + 1], "128")
 
+    def test_quick_phone_reply_keeps_low_and_does_not_change_following_turns(self):
+        messages = [{"role": "user", "content": "Hello."}]
+        incoming = self.folder / "incoming.json"
+        with self.client.qwen_turn(threading.Event()) as turn:
+            previous = turn.response_tokens
+            list(turn.chat_stream(messages, short_voice=True, reason="low"))
+            low = json.loads(incoming.read_text())
+            self.assertEqual(low["reasoning_budget_tokens"], 64)
+            self.assertEqual(low["max_tokens"], min(previous, 8192))
+            self.assertEqual(low["temperature"], 0)
+            self.assertEqual(turn.response_tokens, previous)
+            list(turn.chat_stream(messages, short_voice=True, reason="high"))
+            high = json.loads(incoming.read_text())
+            self.assertEqual(high["reasoning_budget_tokens"], 1024)
+            self.assertEqual(high["max_tokens"], previous)
+            list(turn.chat_stream(messages, reason="low"))
+            normal = json.loads(incoming.read_text())
+            self.assertEqual(normal["reasoning_budget_tokens"], 320)
+            self.assertNotIn("temperature", normal)
+
     def test_agent_sampling_is_per_call(self):
         messages = [{"role": "user", "content": "Synthetic task"}]
         with self.client.qwen_turn(threading.Event()) as turn:
@@ -248,14 +272,47 @@ class Qwen4Tests(unittest.TestCase):
             list(self.client.chat_stream(qwen4.MODEL, messages, native_turn=turn, greedy=True))
             continuation = json.loads(incoming.read_text())
             self.assertEqual(continuation["temperature"], 0)
-            self.assertNotIn("reasoning_effort", continuation)
+            self.assertEqual(continuation["reasoning_effort"], "low")
+            self.assertEqual(continuation["reasoning_budget_tokens"], 320)
             list(turn.chat_stream(messages, greedy=True, reason=True))
             self.assertEqual(json.loads(incoming.read_text())["reasoning_effort"], "low")
             list(turn.chat_stream(messages))
             default = json.loads(incoming.read_text())
             self.assertNotIn("temperature", default)
-            self.assertNotIn("reasoning_effort", default)
-            self.assertFalse(default["chat_template_kwargs"]["enable_thinking"])
+            self.assertEqual(default["reasoning_effort"], "low")
+            self.assertNotIn("chat_template_kwargs", default)
+
+    def test_reasoning_switches_on_the_same_runner_without_changing_reply_limit(self):
+        messages = [{"role": "user", "content": "Synthetic task"}]
+        with self.client.qwen_turn(threading.Event()) as turn:
+            for setting, reason, expected in (
+                ("low", None, "low"),
+                ("high", False, "high"),
+                ("high", True, "high"),
+                ("low", "high", "high"),
+                ("high", "low", "low"),
+                ("high", "direct", None),
+                ("low", False, "low"),
+            ):
+                with self.subTest(setting=setting, reason=reason):
+                    reasoning.save_effort(self.root, setting)
+                    list(turn.chat_stream(messages, reason=reason))
+                    request = json.loads((self.folder / "incoming.json").read_text())
+                    self.assertEqual(request["max_tokens"], 2048)
+                    self.assertEqual(turn.last_reply_limit, 2048)
+                    self.assertEqual(request.get("reasoning_effort"), expected)
+                    if expected:
+                        self.assertNotIn("chat_template_kwargs", request)
+                        self.assertEqual(
+                            request["reasoning_budget_tokens"], 1024 if expected == "high" else 320
+                        )
+                    else:
+                        self.assertFalse(request["chat_template_kwargs"]["enable_thinking"])
+                        self.assertNotIn("reasoning_budget_tokens", request)
+            self.assertEqual(
+                len(set((self.folder / "request-launches.txt").read_text().splitlines())), 1
+            )
+        self.assert_cleanup()
 
     def test_agent_reply_fits_each_prompt_without_reloading_or_changing_budget(self):
         large = [{"role": "system", "content": "x" * 9000}]
@@ -293,7 +350,7 @@ class Qwen4Tests(unittest.TestCase):
         messages = [{"role": "user", "content": "x" * 8500}]
         with (
             self.client.qwen_turn(threading.Event()) as turn,
-            patch.object(turn, "_prompt_tokens", side_effect=[7800, 7810]) as count,
+            patch.object(turn, "_prompt_tokens", side_effect=[8130, 8140]) as count,
         ):
             turn.fit_reply = True
             list(turn.chat_stream(messages, reason=True))
@@ -301,9 +358,10 @@ class Qwen4Tests(unittest.TestCase):
             self.assertEqual(first["reasoning_effort"], "low")
             self.assertFalse(second["chat_template_kwargs"]["enable_thinking"])
             self.assertNotIn("reasoning_effort", second)
+            self.assertNotIn("reasoning_budget_tokens", second)
             sent = json.loads((self.folder / "incoming.json").read_text())
-            self.assertEqual(sent, {**second, "max_tokens": 382})
-            self.assertEqual(turn.last_reply_limit, 382)
+            self.assertEqual(sent, {**second, "max_tokens": 52})
+            self.assertEqual(turn.last_reply_limit, 52)
         self.assert_cleanup()
 
     def test_agent_refuses_unverified_or_full_prompt_and_resets_previous_limit(self):
@@ -320,7 +378,7 @@ class Qwen4Tests(unittest.TestCase):
                     list(turn.chat_stream([{"role": "user", "content": "x" * 9500}]))
                 self.assertEqual(turn.last_reply_limit, 0)
             with (
-                patch.object(turn, "_prompt_tokens", side_effect=[7800, None]),
+                patch.object(turn, "_prompt_tokens", side_effect=[8130, None]),
                 self.assertRaisesRegex(StreamError, "verify the prompt size"),
             ):
                 list(turn.chat_stream([{"role": "user", "content": "x" * 9500}], reason=True))
@@ -551,8 +609,9 @@ class Qwen4Tests(unittest.TestCase):
         for counts, expected, reason in (
             ([95], 32673, False),
             ([None, 95], 32673, False),
-            ([32500, 32513], 255, True),
-            ([32768], None, False),
+            ([32500], 268, True),
+            ([32707, 32713], 55, True),
+            ([32768, 32768], None, False),
             ([None, None], None, False),
         ):
             with (
@@ -580,7 +639,14 @@ class Qwen4Tests(unittest.TestCase):
                     self.assertEqual(request["messages"], task)
                     self.assertEqual(request["max_tokens"], expected)
                     self.assertEqual(turn.last_reply_limit, expected)
-                    self.assertNotIn("reasoning_effort", request)
+                    if expected < 64:
+                        self.assertNotIn("reasoning_effort", request)
+                        self.assertNotIn("reasoning_budget_tokens", request)
+                    else:
+                        self.assertEqual(request["reasoning_effort"], "low")
+                        self.assertEqual(
+                            request["reasoning_budget_tokens"], min(320, expected // 2)
+                        )
                 self.assertEqual(turn.window, 32768)
                 self.assertEqual(turn.response_tokens, 32768)
             self.assert_cleanup()
@@ -594,6 +660,9 @@ class Qwen4Tests(unittest.TestCase):
                 result[-1]["message"]["tool_calls"][0]["function"]["name"], "write_file"
             )
             request = json.loads((self.folder / "incoming.json").read_text())
+            self.assertFalse(request["chat_template_kwargs"]["enable_thinking"])
+            self.assertNotIn("reasoning_effort", request)
+            self.assertNotIn("reasoning_budget_tokens", request)
             self.assertEqual(
                 request["tools"], [s for s in schemas if s["function"]["name"] == "write_file"]
             )
@@ -717,6 +786,135 @@ class Qwen4Tests(unittest.TestCase):
                 self.assertEqual("draft-mtp" in args, expected)
                 self.assertEqual(args[args.index("-b") + 1], "512" if expected else "256")
                 self.assertEqual(args[args.index("-ub") + 1], "256" if expected else "128")
+
+    def test_expert_cache_is_optional_and_preserves_desktop_headroom(self):
+        card = {
+            "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+            "total_vram_bytes": 6141 * 2**20,
+            "used_vram_bytes": 40 * 2**20,
+        }
+        gpu = {"state": "observed", "devices": [card]}
+        for setting, used, ram, expected in (
+            ("", 40, 40, 0),
+            ("invalid", 40, 40, 0),
+            ("4096", 40, 40, 0),
+            ("1024", 40, 40, 1024),
+            ("1024", 120, 40, 768),
+            ("768", 40, 40, 768),
+            ("1024", 330, 40, 0),
+            ("1024", 40, 31, 0),
+        ):
+            with (
+                self.subTest(setting=setting, used=used, ram=ram),
+                patch.dict(os.environ, {"JARVIS_QWEN4_EXPERT_CACHE_MIB": setting}),
+            ):
+                card["used_vram_bytes"] = used * 2**20
+                self.assertEqual(qwen4._expert_cache_mib(gpu, {"available_gib": ram}), expected)
+        with patch.dict(os.environ, {"JARVIS_QWEN4_EXPERT_CACHE_MIB": "1024"}):
+            card["name"] = None
+            self.assertEqual(qwen4._expert_cache_mib(gpu, {"available_gib": 40}), 0)
+            card["name"] = "Other device"
+            self.assertEqual(qwen4._expert_cache_mib(gpu, {"available_gib": 40}), 0)
+            self.assertEqual(qwen4._expert_cache_mib({}, {"available_gib": 40}), 0)
+
+    def test_expert_cache_targets_only_the_tuned_mtp_slot(self):
+        for context, model, mtp, cpu, expected in (
+            (65536, qwen4.ABLITERATED_MODEL, True, False, True),
+            (65536, qwen4.MODEL, True, False, False),
+            (65536, qwen4.ABLITERATED_MODEL, False, False, False),
+            (16384, qwen4.ABLITERATED_MODEL, True, False, False),
+            (131072, qwen4.ABLITERATED_MODEL, False, False, False),
+            (16384, qwen4.ABLITERATED_MODEL, False, True, False),
+        ):
+            args = qwen4.server_args(
+                self.runner,
+                self.folder,
+                self.root / "chat.sock",
+                context,
+                mtp=mtp,
+                cpu=cpu,
+                alias=model,
+                expert_cache_mib=1024,
+            )
+            for flag in ("--moe-cache-mib", "--cpu-moe", "--moe-cache-cpu-share"):
+                self.assertEqual(flag in args, expected)
+            self.assertEqual(args[args.index("--fit") + 1], "off" if cpu or expected else "on")
+            if expected:
+                for flag in ("-t", "--threads-batch"):
+                    self.assertEqual(args[args.index(flag) + 1], str(min(os.cpu_count() or 8, 12)))
+                self.assertEqual(args[args.index("--moe-cache-mib") + 1], "1024")
+                self.assertEqual(args[args.index("--moe-cache-cpu-share") + 1], "1.0")
+                self.assertEqual(args[args.index("--gpu-layers") + 1], "all")
+
+    def test_resident_experts_require_ac_and_memory_and_keep_embeddings_lazy(self):
+        for choice, cache, total, free, ac, expected in (
+            ("1", 1024, 46, 39, True, True),
+            ("", 1024, 46, 39, True, False),
+            ("1", 1024, 46, 39, False, False),
+            ("1", 1024, 46, 37, True, False),
+            ("1", 1024, 42, 40, True, False),
+            ("1", 768, 46, 40, True, False),
+            ("1", 0, 46, 40, True, False),
+        ):
+            with (
+                self.subTest(choice=choice, cache=cache, total=total, free=free, ac=ac),
+                patch.dict(os.environ, {"JARVIS_QWEN4_RESIDENT_EXPERTS": choice}),
+                patch.object(qwen4.warm_runner, "on_ac", return_value=ac),
+            ):
+                enabled = qwen4._resident_experts(
+                    cache, {"total_gib": total, "available_gib": free}
+                )
+                self.assertIs(enabled, expected)
+                args = qwen4.server_args(
+                    self.runner,
+                    self.folder,
+                    self.root / "chat.sock",
+                    65536,
+                    mtp=True,
+                    alias=qwen4.ABLITERATED_MODEL,
+                    expert_cache_mib=cache,
+                    resident_experts=enabled,
+                )
+                self.assertEqual(
+                    args[args.index("--load-mode") + 1], "none" if expected else "mmap"
+                )
+                self.assertEqual(args[args.index("--lazy-mode") + 1], "on")
+
+    def test_expert_cache_startup_failure_retries_once_before_submission(self):
+        model = qwen4.ABLITERATED_MODEL
+        folder = self.install_checkpoint(model)
+        card = {
+            "name": "RTX 4050 Laptop GPU",
+            "total_vram_bytes": 6141 * 2**20,
+            "used_vram_bytes": 40 * 2**20,
+        }
+        args_seen = []
+        real = qwen4.server_args
+
+        def capture(*args, **kwargs):
+            cmd = real(*args, **kwargs)
+            args_seen.append(cmd)
+            if "--moe-cache-mib" in cmd:
+                return ["/bin/false"]
+            return cmd
+
+        with (
+            patch.dict(os.environ, {"JARVIS_QWEN4_EXPERT_CACHE_MIB": "1024"}),
+            patch.object(
+                qwen4, "gpu_snapshot", return_value={"state": "observed", "devices": [card]}
+            ),
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 40}),
+            patch.object(qwen4, "server_args", side_effect=capture),
+            qwen4.ModelTurn(
+                threading.Event(), context=65536, response_tokens=8192, timeout=5, model=model
+            ) as turn,
+        ):
+            turn._grow(65536, time.monotonic() + 5)
+            self.assertEqual(len(args_seen), 2)
+            self.assertIn("--moe-cache-mib", args_seen[0])
+            self.assertNotIn("--moe-cache-mib", args_seen[1])
+            self.assertTrue((folder / "launch.json").is_file())
+            self.assertFalse((folder / "incoming.json").exists())
 
     def test_draft_depth_and_threads_are_specific_to_the_measured_profile(self):
         sc117 = qwen4.ABLITERATED_MODEL
@@ -1093,7 +1291,11 @@ class Qwen4Tests(unittest.TestCase):
             b'data: {"choices":[{"delta":{"content":"Cedar"},"finish_reason":"stop"}]}\n'
             b"data: [DONE]\n"
         )
-        interim, visible, done = qwen4._read_events(BytesIO(data))
+        callbacks = []
+        interim, visible, done = qwen4._read_events(
+            BytesIO(data), on_reasoning=lambda: callbacks.append("thinking")
+        )
+        self.assertEqual(callbacks, ["thinking"])
         self.assertEqual(interim["timings"], {"predicted_n": 2})
         self.assertEqual(interim["message"], {"role": "assistant", "content": ""})
         self.assertEqual(visible["message"], {"role": "assistant", "content": "Cedar"})

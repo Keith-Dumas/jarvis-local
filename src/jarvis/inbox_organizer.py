@@ -128,11 +128,11 @@ class InboxOrganizer:
                 except FileNotFoundError:
                     continue
                 is_dir = stat.S_ISDIR(s.st_mode)
-                if s.st_dev != device or not (
+                child = str(Path(path) / entry.name)
+                if not self.files.same_mount_entry(child, s, device) or not (
                     is_dir or stat.S_ISREG(s.st_mode) and s.st_nlink == 1
                 ):
                     continue
-                child = str(Path(path) / entry.name)
                 if (child + ("/" if is_dir else "")).startswith(private):
                     continue
                 if is_dir and instagram_image_path(child + "/"):

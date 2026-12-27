@@ -88,6 +88,7 @@ class _Binding:
     workers: tuple
     files: tuple
     expires: int
+    reasoning_control: bool = False
 
 
 def _binding(app):
@@ -136,7 +137,15 @@ def _binding(app):
             revisions.append((name, agent_nodes.revision(name, stamp)))
         if expires - time.time() < 180:
             raise _Unavailable("Renew the paired PC permissions before using shared chat.")
-        return _Binding(folder, role, pair.revision, tuple(revisions), tuple(files), expires)
+        return _Binding(
+            folder,
+            role,
+            pair.revision,
+            tuple(revisions),
+            tuple(files),
+            expires,
+            plan.get("reasoning_control") is True,
+        )
     except compute_roles.INVALID:
         raise _Unavailable(_CHANGED) from None
 
@@ -345,7 +354,10 @@ class SharedChat:
             ):
                 raise ValueError("Shared session ended or changed. Start a new chat.")
             if method == "status":
-                return self._snapshot(scoped, why)
+                result = self._snapshot(scoped, why)
+                if not why and getattr(binding, "reasoning_control", False) is True:
+                    result["reasoning_control"] = True
+                return result
             if method in ("close", "cancel"):
                 if self.busy():
                     self._stop()
@@ -464,6 +476,12 @@ class SharedChat:
         deadline = time.monotonic() + 150
         buffered = bytearray()
         launched = ready = sent = False
+        # Separate polls avoid waking the reader continuously on writable stdin.
+        # Unlike select(), poll accepts pipe descriptors above 1023.
+        readable = select.poll()
+        readable.register(proc.stdout, select.POLLIN)
+        writable = select.poll()
+        writable.register(proc.stdin, select.POLLOUT)
         while True:
             now = time.monotonic()
             if self.stop.is_set():
@@ -488,7 +506,7 @@ class SharedChat:
                     while view:
                         if self.stop.is_set() or gate.is_set() or time.monotonic() >= deadline:
                             raise _Unavailable("Could not finish sending the message.")
-                        if select.select([], [proc.stdin], [], 0.3)[1]:
+                        if writable.poll(300):
                             view = view[os.write(proc.stdin.fileno(), view[:4096]) :]
                     with self.app.lock:
                         if not self.stop.is_set():
@@ -496,7 +514,7 @@ class SharedChat:
                             self.stage = "Writing a reply…"
                     sent = True
                     deadline = time.monotonic() + 600
-            if not select.select([proc.stdout], [], [], 0.3)[0]:
+            if not readable.poll(300):
                 continue
             chunk = os.read(proc.stdout.fileno(), 32768)
             if not chunk or len(buffered) + len(chunk) > 196608:

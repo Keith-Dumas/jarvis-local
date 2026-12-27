@@ -100,7 +100,10 @@ class WorkerDraftTests(unittest.TestCase):
                 result = self.registry.ask("cedar", ASK["prompt"], self.cancel, ceiling)
                 self.assertEqual(result["answer"], TEXT)
                 self.assertEqual(result.get("token_limit"), 8040 if upgraded else None)
-                self.assertEqual(exchange.call_args.args[2], dict(ASK, limit=ceiling))
+                expected = dict(ASK, limit=ceiling)
+                if upgraded:
+                    expected["reasoning_effort"] = "low"
+                self.assertEqual(exchange.call_args.args[2], expected)
                 self.assertEqual(exchange.call_args.args[-1], 1820 if upgraded else 440)
                 exchange.reset_mock()
                 for invalid in (ceiling + 1, True, 0, "1", 8192.0):

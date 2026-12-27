@@ -48,14 +48,39 @@ def run(registry, name):
     if (item, stamp) not in registry._snapshots():
         raise ValueError("Choose an enrolled Compute PC.")
     code = source(INSTALLER).decode()
-    payload = dict(
-        source=base64.b64encode(source(METRICS)).decode(),
-        permit=nodes.grant(registry.root, item, stamp),
-    )
+    payload = dict(source=base64.b64encode(source(METRICS)).decode())
+    request = {"type": "telemetry"}
+    if not item["enabled"]:
+        from jarvis.compute_roles import telemetry_pair
+
+        pair = telemetry_pair(registry.root, item)
+        if not pair:
+            raise ValueError("Paused or unverified PC. No telemetry update sent.")
+        current, revision, token = nodes._load(registry.root, name)
+        if current != item or revision != stamp:
+            raise ValueError("Registration changed")
+        payload.update(
+            permit=dict(token=token, expires=item["expires"], profiles=item["profiles"]),
+            role_token=pair.token,
+            worker=base64.b64encode(source(INSTALLER.with_name("worker.py"))).decode(),
+        )
+        request = {"type": "ai_telemetry", "token": pair.token}
+    else:
+        payload["permit"] = nodes.grant(registry.root, item, stamp)
+    pins = []
+    if "quick_pin" in item:
+        from jarvis.quick_pc import pin_options
+
+        pins = pin_options(
+            registry.root / "devices" / name / "known_hosts",
+            item["target"],
+            expected=item["quick_pin"],
+        )
     # Only the fixed, standalone installer is in argv. The original permit stays on stdin.
     result = subprocess.run(
         [
             *nodes.SSH,
+            *pins,
             *nodes.ssh_target(registry.root.parent, item["target"]),
             "/usr/bin/python3 -I -c " + shlex.quote(code),
         ],
@@ -71,12 +96,14 @@ def run(registry, name):
     try:
         if not registry._current(item, stamp):
             raise ValueError
-        reply, _, _ = nodes.exchange(
-            registry.root, item, {"type": "telemetry"}, threading.Event(), 6
-        )
+        reply, _, _ = nodes.exchange(registry.root, item, request, threading.Event(), 6)
         if set(reply) != {"telemetry"} or not registry._current(item, stamp):
             raise ValueError
         compute_metrics.normalize(reply["telemetry"])
+        # The dashboard accepts older workers, but an acknowledged update must
+        # actually serve the new schema. A diskless system reports an empty list.
+        if "drives" not in reply["telemetry"]:
+            raise ValueError
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, RecursionError):
         raise ValueError(
             "Telemetry installed but verification failed. Check the registration and restricted key."

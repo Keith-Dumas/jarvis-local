@@ -257,6 +257,44 @@ class ToolCatalogMatrix(test_release.Fixture):
         self.assertNotIn(PRIVATE_TEXT, json.dumps(library))
         self.assertNotIn(self.archive.name, json.dumps(library))
 
+    def test_runtime_reports_integrated_idle_and_drive_rates_without_names(self):
+        intel = dict(
+            name="Fixture Graphics",
+            vendor="Intel",
+            kind="integrated",
+            idle_pct=98.5,
+            gpu_pct=None,
+            gpu_c=None,
+            watts=None,
+            vram_total_mib=None,
+            vram_used_mib=None,
+        )
+        drive = dict(
+            name="nvme0n1",
+            kind="NVMe",
+            size_mib=1024000,
+            read_mib_s=0.0,
+            write_mib_s=None,
+            read_mib=48,
+            write_mib=32,
+        )
+        self.metrics.return_value = dict(
+            RESOURCES, gpus=[*RESOURCES["gpus"], intel], drives=[drive]
+        )
+        runtime = self.invoke("runtime_resources")
+        self.assertNotIn("Fixture", json.dumps(runtime))
+        self.assertNotIn("nvme0n1", json.dumps(runtime))
+        self.assertEqual(runtime["gpus"][0]["vram_free_mib"], 4807)
+        graphics = runtime["gpus"][1]
+        self.assertEqual(graphics["kind"], "integrated")
+        self.assertEqual(graphics["idle_pct"], 98.5)
+        self.assertIsNone(graphics["gpu_pct"])
+        self.assertIsNone(graphics["vram_total_mib"])
+        self.assertEqual(
+            runtime["drives"],
+            [dict(kind="NVMe", size_mib=1024000, read_mib_s=0.0, write_mib_s=None)],
+        )
+
     def test_remote_proposals_stay_limited_to_three_existing_operations(self):
         for name, args in self.args.items():
             with self.subTest(tool=name):

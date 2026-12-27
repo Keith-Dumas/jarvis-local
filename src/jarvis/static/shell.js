@@ -503,6 +503,7 @@ function installQuickFind(){
     models:'choose change select ai model qwen inference load unload switch local provider',tokens:'many available check number change adjust set use model increase decrease tps context speed limits reply replies output max maximum window length size performance',
     recovery:'backups restore',learning:'train training ai model qwen fine tune adapters examples feedback',
     runtime:'check inspect why model slow hardware gpu cuda ram usage cpu running unload computer specs',chat:'personal private local conversations load qwen',
+    hardware:'check show pcs computers devices usage load cpu processor ram memory gpu integrated graphics igpu vram video dedicated temperature drives disk storage ssd nvme reads writes speed stats monitor sensors',
     newchat:'start create fresh blank new conversation', savedchats:'view all find previous old open reopen history conversations',
     pcs:'turn on off load unload power cancel start stop ai laptop qwen models switch change pc roles gpu compute servers',
     'add-pc':'add pair join another pc computer new worker connect linux setup',
@@ -565,6 +566,7 @@ function installQuickFind(){
       all.push({view,id:'savedchats',title:'Saved chats',group:'Chat',run:showAllConversations});
       all.push({view:'chat',id:'modelchat',title:'Model Chat',group:'Chat',run:hsafe(launchModelChat)});
     }
+    if(view==='compute')all.push({view,id:'hardware',title:'Live hardware',group:'Compute',run:()=>window.computeView.openHardware()});
     if(view==='agents'){
       // Jump to a review surface or an empty editor. Never grant or run an action.
       all.push({view,id:'builder',title:'Build software',group:'Agents',run:()=>$('home-build').click()});
@@ -640,10 +642,10 @@ function installQuickFind(){
       // Match the requested action, not the first group containing “model”.
       let target;
       if(['inbox','import','import files'].includes(intent))target='imports';
+      else if(/^(check )?(hardware|gpu|cpu|ram|igpu|ssd)( load| usage)?$/.test(intent))target='hardware';
       else if(words.includes('load')||words.includes('unload')||/^turn (on|off) /.test(intent))target='pcs';
       else if(/^(web|internet|search web|search online|search internet)$/.test(intent))target='websearch';
       else if(/^(search|find) (imported )?(messages?|documents?|records?)$/.test(intent))target='search';
-      else if(['hardware','check hardware','gpu','ram','cpu'].includes(intent))target='runtime';
       else if(words.includes('ai')&&words.includes('app'))target='aiapps';
       else if(['make','build','write','create','develop'].includes(words[0])&&words.some(word=>['app','application','program','script','code','software','game','website'].includes(word)))target='builder';
       else if(/^(change|choose|switch|select) (ai )?models?$/.test(intent))target='models';
@@ -755,7 +757,7 @@ function installGettingStarted(){
   }
 
   const example='What do you remember about me? Show the sources for each fact.';
-  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen prepares when selected and loads on send if needed. Use Load, Cancel or Unload at the top of the page to control your laptop model. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
+  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen prepares when selected and loads on send if needed. Use Load, Cancel or Unload at the top of the page to control your laptop model. Choose Keep Qwen ready on AC in Chat → Voice to extend the normal 30-minute idle time. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
   const sample=node('span','“'+example+'”','guide-example');
   chat.append(sample);
   const start=workspaceAction('',()=>{
@@ -882,8 +884,8 @@ function installGettingStarted(){
   topic('settings','Customize JARVIS',
     'In Settings, use Customize JARVIS to choose colors, text size and spacing. Ask Qwen to suggest a look or set it manually. Preview changes, then Apply or Undo in this browser.',
     link('Open settings','settings'));
-  topic('compute','Test a spare computer',
-    'Web research chooses where to read public pages when a research PC is paired. Open Check a Python project to preview files and run an offline check on a paired PC. Open Document checks to check a text or JSONL file on the laptop or a trusted PC. Stop Compute blocks remote checks, benchmarks and mining. Laptop document checks remain available.',
+  topic('compute','Check hardware or test a spare computer',
+    'Choose My PCs → Live hardware to see CPU, RAM, graphics and drive activity on this laptop and PCs paired for Compute. Web research chooses where to read public pages. Check a Python project previews files for offline testing. Document checks can run on the laptop or a trusted PC. Stop Compute blocks remote checks, benchmarks and mining. Laptop document checks remain available.',
     link('Open Compute','compute'));
   topic('activity','Check jobs, ratings and saved changes',
     'Inspect queued work in Activity. Open Tool audit to check completed and blocked requests. Rate a finished reply in Chat. A rating does not approve a training example. Check Memory history before correcting a saved fact.',

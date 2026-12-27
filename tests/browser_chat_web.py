@@ -50,7 +50,16 @@ def check(page, f):
     preview = page.locator("#chat-web-preview")
     public = page.locator("#chat-web-public")
     expect(auto).to_have_attribute("aria-pressed", "true")
-    expect(preview).to_be_hidden()
+    for arithmetic in (
+        "What is 12 plus 7? Give just the number.",
+        "What is 12 percent of 50?",
+        "What is 12 plus 7? Just a number please.",
+        "What is (12 + 7) * 2? Only the result.",
+    ):
+        draft.fill(arithmetic)
+        expect(preview).to_be_hidden()
+        expect(public).to_have_text("")
+    draft.fill("")
 
     def lookup(query, *, progress, **kwargs):
         progress("reading")

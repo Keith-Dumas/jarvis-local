@@ -43,9 +43,18 @@ class BuildCheck:
     success: bool
     stopped: bool
     output: str
+    expected: str | None = None
 
     def summary(self):
-        if self.kind == "compile" and self.path.endswith(".rs"):
+        if self.expected is not None and not self.success:
+            what = (
+                "The script exited with code 0, but the output did not match "
+                + json.dumps(self.expected)
+                + "."
+            )
+            if re.fullmatch(r"-?\d{1,90}(?:\.\d{1,32})?", self.output):
+                what += f" The output was {self.output}."
+        elif self.kind == "compile" and self.path.endswith(".rs"):
             what = (
                 "Rust compiled in the sandbox. The binary was discarded without running it."
                 if self.success
@@ -63,6 +72,8 @@ class BuildCheck:
             if self.success and self.kind == "script":
                 if re.fullmatch(r"-?\d{1,90}(?:\.\d{1,32})?", self.output):
                     what += f" The output was {self.output}."
+                elif self.expected is not None:
+                    what += " The output matched the requested text."
                 else:
                     what += " This confirms the program exited normally."
             if self.success and self.kind == "test":
@@ -72,23 +83,15 @@ class BuildCheck:
         return f"{display_path(self.path)} · {what}"
 
 
-def targeted_check(args, result, saved, workspace: Workspace):
-    """Attribute an exit code only to an unambiguous saved entry point.
-
-    A project-wide discovery command can find any other workspace's tests. Even
-    with an explicit target, report only the runner's exit, never a test count
-    parsed from arbitrary program output.
-    """
+def command_target(args, saved, workspace: Workspace):
+    """Recognize only commands with a single unambiguous saved entry point."""
     argv = args.get("argv")
     cwd = args.get("cwd", ".")
-    value = result.get("result")
     if (
         not isinstance(argv, list)
         or len(argv) < 2
         or not all(isinstance(x, str) for x in argv)
         or not isinstance(cwd, str)
-        or not isinstance(value, dict)
-        or type(value.get("returncode")) is not int
     ):
         return None
     command, *tail = argv
@@ -131,9 +134,40 @@ def targeted_check(args, result, saved, workspace: Workspace):
         return None
     if path not in saved:
         return None
+    return kind, path
+
+
+def targeted_check(args, result, saved, workspace: Workspace, *, output_goal=None):
+    """Attribute an exit code only to an unambiguous saved entry point.
+
+    A project-wide discovery command can find any other workspace's tests. Even
+    with an explicit target, report only the runner's exit, never a test count
+    parsed from arbitrary program output.
+    """
+    value = result.get("result")
+    if not isinstance(value, dict) or type(value.get("returncode")) is not int:
+        return None
+    target = command_target(args, saved, workspace)
+    if not target:
+        return None
+    kind, path = target
     stopped = bool(value.get("stopped"))
     passed = bool(result.get("ok")) and value["returncode"] == 0 and not stopped
-    return BuildCheck(kind, path, passed, stopped, value.get("output", "").strip())
+    output = value.get("output", "")
+    expected = None
+    # An explicit one-line goal applies only to the requested entry point
+    # with no additional arguments. A self-test can have different output.
+    if (
+        passed
+        and kind == "script"
+        and len(args["argv"]) == 2
+        and output_goal
+        and path == output_goal[0]
+    ):
+        expected = output_goal[1]
+        passed = output in (expected, expected + "\n", expected + "\r\n")
+    shown = output.removesuffix("\n").removesuffix("\r") if expected is not None else output.strip()
+    return BuildCheck(kind, path, passed, stopped, shown, expected)
 
 
 def unchanged(files: Workspace, digests: dict[str, str]) -> bool:

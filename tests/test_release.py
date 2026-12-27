@@ -642,6 +642,37 @@ class AgentTests(Fixture):
         self.db.rename_conversation(cid, "Renamed")
         self.assertEqual(self.db.conversation(cid)["title"], "Renamed")
 
+    def test_legacy_reasoning_is_not_replayed_and_original_rows_are_unchanged(self):
+        cid = self.agent.new_conversation()
+        key = self.db.start_turn(cid, {}, [])
+        self.db.add_message(cid, "user", "Question", turn_id=key)
+        self.db.add_message(cid, "assistant", "Answer", {"thinking": "old trace"}, key)
+        self.db.finish_turn(key, "complete")
+        before = self.db.transcript(cid)
+        self.assertIn("old trace", str(before))
+        self.assertEqual(
+            self.db.context_history(cid, 20, 18000),
+            [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}],
+        )
+        self.assertEqual(self.db.transcript(cid), before)
+
+    def test_streamed_reasoning_stays_out_of_transcripts_and_future_turns(self):
+        cid = self.agent.new_conversation()
+        with patch.object(
+            self.provider,
+            "chat_stream",
+            return_value=iter(
+                [
+                    {"message": {"thinking": "trace sentinel", "content": ""}},
+                    {"message": {"content": "Visible answer."}, "done": True},
+                ]
+            ),
+        ):
+            self.agent.ask("hello", cid, lambda *_: False)
+        self.assertNotIn("trace sentinel", str(self.db.transcript(cid)))
+        self.assertNotIn("trace sentinel", str(self.db.context_history(cid, 20, 18000)))
+        self.assertIn("Visible answer.", str(self.db.transcript(cid)))
+
     def test_empty_index_avoids_embedding(self):
         cid = self.agent.new_conversation()
         self.agent.ask("hello", cid, lambda *_: False)
@@ -866,7 +897,31 @@ class WebTests(Fixture):
         connection.close()
         return status, raw, head
 
-    def test_think_is_opt_in_validated_before_saving_and_resets_between_jobs(self):
+    def test_reasoning_owner_preference_survives_invalid_requests(self):
+        def effort():
+            code, data, _ = self.request("/api/status")
+            self.assertEqual(code, 200)
+            return json.loads(data)["reasoning"]
+
+        self.assertEqual(effort(), "low")
+        url = "/api/reasoning"
+        high = {"reasoning": "high"}
+        for token in ("", self.app.agent_token):
+            code, _, _ = self.request(url, high, {"Authorization": "Bearer " + token})
+            self.assertEqual(code, 403)
+        self.assertEqual(effort(), "low")
+        code, data, _ = self.request(url, high)
+        self.assertEqual((code, json.loads(data)), (200, high))
+        for invalid in ({}, {"reasoning": "off"}, {"reasoning": True}, {**high, "model": "x"}):
+            self.assertEqual(self.request(url, invalid)[0], 400)
+        self.assertEqual(effort(), "high")
+        code, data, _ = self.request(url)
+        self.assertEqual((code, json.loads(data)), (200, high))
+        self.assertFalse(self.app.jobs)
+        self.assertEqual(self.request(url, {"reasoning": "low"})[0], 200)
+        self.assertEqual(effort(), "low")
+
+    def test_legacy_think_hint_is_validated_and_resets_between_jobs(self):
         base = {"prompt": "Compare these numbers", "model": "jarvis-qwen4:latest"}
         for invalid in ({"think": "false"}, {"think": 1}, {"think": True, "model": MODELS[0]}):
             code, _, _ = self.request("/api/chat", {**base, **invalid})

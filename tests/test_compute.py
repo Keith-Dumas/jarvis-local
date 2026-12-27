@@ -66,6 +66,33 @@ class ComputeWebTests(test_qwen_warm.WarmWebFixture):
         self.enterContext(patch.object(agent_nodes, "exchange", side_effect=AssertionError))
         self.folder = self.hub / "devices" / "cedar"
 
+    def test_bursts_between_samples_and_restart_or_replacement(self):
+        disk = dict(
+            name="sda",
+            kind="SSD",
+            size_mib=2048,
+            read_mib=2,
+            write_mib=10,
+            read_mib_s=0,
+            write_mib_s=0,
+        )
+        before = dict(SAMPLE, drives=[disk])
+        now = dict(disk, read_mib=34, write_mib=26)
+        after = dict(SAMPLE, uptime_s=508, drives=[now.copy()])
+        compute._drive_interval(after, before, 8)
+        self.assertEqual(after["drives"][0], dict(now, read_mib_s=4, write_mib_s=2))
+        for uptime, change, seconds in (
+            (1, {}, 8),
+            (508, {"name": "sdb"}, 8),
+            (508, {"size_mib": 4096}, 8),
+            (508, {"read_mib": 0}, 8),
+            (508, {"read_mib": None}, 8),
+            (599, {}, 99),
+        ):
+            drive = dict(now, **change)
+            compute._drive_interval(dict(after, uptime_s=uptime, drives=[drive]), before, seconds)
+            self.assertEqual(drive, dict(now, **change))
+
     def settle(self):
         thread = self.m.trials.thread
         thread.join(3)
@@ -159,6 +186,42 @@ class ComputeWebTests(test_qwen_warm.WarmWebFixture):
         self.assertEqual(self.remote.call_args.args[2], {"type": "telemetry"})
         for secret in (item["target"], item["token"], str(self.hub), self.app.token):
             self.assertNotIn(secret, json.dumps(first))
+
+    def test_independent_monitor_never_restores_work_or_uses_compute_credential(self):
+        from jarvis import monitor_nodes
+
+        permit = ("read-only", int(time.time()) + 400)
+        with (
+            patch.object(self.m, "_monitor", side_effect=lambda item: permit if item else None),
+            patch.object(monitor_nodes, "registration", return_value=permit),
+            patch.object(monitor_nodes, "snapshot", return_value=SAMPLE) as readings,
+        ):
+            pause = dict(action="pause-monitor", device="cedar")
+            resume = dict(action="resume-monitor", device="cedar")
+            add_worker(self.hub)
+            self.api("compute", pause, 400)
+            self.api("compute", resume, 400)
+            add_worker(self.hub, expires=10)
+            data = self.api("compute")
+            row = data["devices"][1]
+            self.assertTrue(row["monitor_only"])
+            self.assertEqual((row["state"], row["monitor_state"]), ("expired", "online"))
+            self.assertIsNotNone(row["telemetry"])
+            self.assertFalse(row["profiles"])
+            self.assertFalse(data["trial"]["eligible"])
+            self.api("compute", QUEUE, 400)
+            self.api("compute", RESUME, 400)
+            self.api("compute", pause)
+            self.assertEqual(self.api("compute")["devices"][1]["monitor_state"], "disabled")
+            self.api("compute", resume)
+            self.assertEqual(self.api("compute")["devices"][1]["monitor_state"], "online")
+            self.api("compute", STOP)
+            self.assertIsNone(self.api("compute")["devices"][1]["telemetry"])
+            self.api("compute", RESET)
+            self.app.team.pause_remote(True)
+            self.assertIsNone(self.api("compute")["devices"][1]["telemetry"])
+            self.assertEqual(readings.call_count, 2)
+            self.remote.assert_not_called()
 
     def test_pause_resume_revoke_and_reregister_invalidate_cache(self):
         add_worker(self.hub)

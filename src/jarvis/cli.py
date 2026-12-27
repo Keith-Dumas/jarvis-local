@@ -391,6 +391,7 @@ def command_serve(settings, args):
 
     app = WebApp(JarvisAgent.create(settings))
     with LocalServer(("127.0.0.1", args.port), app) as server:
+        app.preload_on_ac()
         url = server.origin + "/#token=" + app.token
         print(f"JARVIS {__version__} web interface: {server.origin}", flush=True)
         print(f"Open this private link in your browser: {url}", flush=True)

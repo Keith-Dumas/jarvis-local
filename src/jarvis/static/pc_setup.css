@@ -21,6 +21,8 @@
 #add-pc-dialog .pc-option strong {font-size:15px}
 #add-pc-dialog .pc-option small {display:block;font-size:13px;font-weight:400;line-height:1.4;margin-top:3px;color:var(--muted)}
 #add-pc-dialog .pc-link {padding:7px 0;color:var(--accent);background:none;text-align:left;border:0}
+#add-pc-dialog summary {cursor:pointer;color:var(--accent);font-size:14px;line-height:1.45}
+#add-pc-dialog details[open] > :not(summary) {margin-top:10px}
 #add-pc-dialog .pc-download {padding:12px;background:var(--brand);color:#fff;border-radius:10px;text-align:center;font-weight:650}
 #add-pc-dialog code {display:block;user-select:all;white-space:pre-wrap;word-break:break-all;background:var(--bg);padding:12px;border-radius:8px;font-size:14px}
 #add-pc-dialog label {display:grid;gap:6px;font-weight:600;line-height:1.45}

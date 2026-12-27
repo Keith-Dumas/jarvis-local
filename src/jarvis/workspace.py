@@ -62,6 +62,25 @@ class Workspace:
                 os.close(fd)
             os.close(root)
 
+    def same_mount_entry(self, path, info, device):
+        """For mixed device numbers on OverlayFS, verify the inode through openat2."""
+        if info.st_dev == device:
+            return True
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        try:
+            with self.opened(str(path), os.O_PATH) as fd:
+                st = os.fstat(fd)
+                if not os.path.samestat(info, st):
+                    return False
+                if st.st_ctime_ns != info.st_ctime_ns:
+                    return False
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    return False
+            return True
+        except OSError:
+            return False
+
     def read(self, path: str, max_chars: int = 20000, *, versions: dict | None = None) -> dict:
         with self.opened(path) as fd:
             info = os.fstat(fd)

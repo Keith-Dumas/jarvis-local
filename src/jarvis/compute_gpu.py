@@ -73,12 +73,20 @@ def _last(registry, row, *, wildrig=False):
     return None
 
 
+def single_nvidia(cards):
+    """Return only an unambiguous NVIDIA sample. Older workers only queried nvidia-smi."""
+    candidates = [card for card in cards if card.get("vendor", "NVIDIA") == "NVIDIA"]
+    if len(candidates) != 1 or candidates[0].get("kind") == "integrated":
+        return {}
+    return candidates[0]
+
+
 def readiness(device, profile, stopped=False):
     """Evaluate normalized hardware samples without waking a suspended GPU."""
     required = BUDGET[profile]
     readings = device.get("telemetry") or {}
     cards = readings.get("gpus", [])
-    card = cards[0] if len(cards) == 1 else {}
+    card = single_nvidia(cards)
     name = card.get("name")
     total = card.get("vram_total_mib")
     used = card.get("vram_used_mib")
@@ -113,7 +121,7 @@ def readiness(device, profile, stopped=False):
         return status("offline", "No recent reading from this PC.")
     if not readings or not cards:
         return status("unknown", "This PC has no current GPU sensor readings.")
-    if len(cards) != 1 or name and not name.startswith("NVIDIA "):
+    if not card or name and not name.startswith("NVIDIA "):
         return status("unsupported", "This check supports one NVIDIA GPU per worker.")
     if not name or not total or free is None:
         return status("unknown", "Waiting for a GPU memory reading.")

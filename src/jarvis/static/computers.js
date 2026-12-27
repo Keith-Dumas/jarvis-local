@@ -99,9 +99,20 @@ function openComputerRoles(onReturn, only = '', request = null) {
   });
   const add = button('Add PC', () => window.addPC.open());
   add.id = 'pc-role-add'; add.setAttribute('aria-haspopup', 'dialog');
+  const hardware = button('Live hardware', () => {
+    if (!ready()) return;
+    dialog.close();
+    window.computeView.openHardware();
+  });
+  if (!only && !request) controls.append(hardware);
   controls.append(add, reload);
   head.append(title, controls, done);
   dialog.append(head, status, list);
+  // Keep live readings beside a chat, including one generating a reply.
+  if (!only && !request && (state.busy || document.querySelector('dialog:modal') ||
+      ['chat','agents'].includes($('shell').dataset.view))) {
+    window.computeView.hardwarePreview(dialog, hardware);
+  }
   document.body.append(dialog);
   let busy = false, changed = false, writing = false, leaving = false;
   const signedIn = () => owner === state.token && !$('shell').hidden && !leaving;
@@ -122,7 +133,7 @@ function openComputerRoles(onReturn, only = '', request = null) {
     status.classList.toggle('conflict', error);
   }
   function lock(value) {
-    busy = reload.disabled = add.disabled = value;
+    busy = reload.disabled = add.disabled = hardware.disabled = value;
     list.setAttribute('aria-busy', String(value));
     if (value) list.replaceChildren();
   }
@@ -161,20 +172,31 @@ function openComputerRoles(onReturn, only = '', request = null) {
     const item = node('article');
     item.dataset.compute = device.id;
     const label = device.label || device.id;
-    const expired = device.state === 'expired' || device.expires * 1000 <= Date.now();
-    const resume = device.state === 'disabled';
-    item.append(node('h3', label), node('p', 'Compute registration · ' + device.id, 'muted'));
-    if (expired) {
-      item.append(node('p', 'Expired. Renew this Compute registration before using it.', 'conflict'));
+    const monitoring = device.monitor_only === true;
+    const permission = monitoring ? 'monitoring' : 'Compute';
+    const statusOf = d => monitoring ? d.monitor_state : d.state;
+    const expired = d => statusOf(d) === 'expired' ||
+      (monitoring ? d.monitor_expires : d.expires) * 1000 <= Date.now();
+    const resume = statusOf(device) === 'disabled';
+    item.append(node('h3', label));
+    const access = window.computeView.monitorAccess(device);
+    item.append(node('p', monitoring ? 'Monitoring only' : 'Compute registration · ' + device.id, 'muted'));
+    if (access) item.append(node('p', access, 'muted'));
+    if (expired(device)) {
+      item.append(node('p', monitoring ? 'Renew monitoring to see new readings.' :
+        'Expired. Renew this Compute registration before using it.', 'conflict'));
     } else if (device.role_error || device.switch_role) {
       item.append(node('p', device.role_error || 'Linked AI registration unavailable. Refresh the PC list.', 'conflict'));
     } else if (device.busy) {
       item.append(node('p', 'Busy. Finish the current job before changing this PC.'));
     } else {
       const action = resume ? 'resume' : 'pause';
-      item.append(node('p', resume ? 'Paused. Resuming this PC starts no job and keeps the global stop unchanged.' :
-        'Enabled for Compute. Pausing blocks new jobs on this PC.'));
-      const change = button(resume ? 'Resume Compute' : 'Pause Compute', async () => {
+      const hint = monitoring ? (resume ? 'Paused. Resume to check hardware again.' :
+        'Pause to stop checking this PC.') : (resume ?
+        'Paused. Resuming this PC starts no job and keeps the global stop unchanged.' :
+        'Enabled for Compute. Pausing blocks new jobs on this PC.');
+      item.append(node('p', hint));
+      const change = button((resume ? 'Resume ' : 'Pause ') + permission, async () => {
         if (!ready() || !change.isConnected) return;
         begin((resume ? 'Resuming ' : 'Pausing ') + label + '…');
         try {
@@ -183,17 +205,19 @@ function openComputerRoles(onReturn, only = '', request = null) {
           const snapshot = await api('compute/role');
           const target = snapshot.devices?.find(d => d.kind === 'pc' && d.id === device.id);
           if (!signedIn()) return;
-          if (!target || target.label !== device.label || target.expires !== device.expires ||
-              target.busy || target.switch_role || target.role_error || target.state === 'expired' ||
-              (target.state === 'disabled') !== resume) {
+          if (!target || !!target.monitor_only !== monitoring || target.label !== device.label ||
+              target.expires !== device.expires || target.monitor_expires !== device.monitor_expires ||
+              target.busy || target.switch_role || target.role_error || expired(target) ||
+              (statusOf(target) === 'disabled') !== resume) {
             throw Error('PC changed or busy. Review its current settings before trying again.');
           }
-          const response = await api('compute', {action, device: device.id});
+          const response = await api('compute', {action: monitoring ? action + '-monitor' : action, device: device.id});
           const after = response.devices?.find(d => d.kind === 'pc' && d.id === device.id);
-          if (!after || after.state === 'expired' || (after.state === 'disabled') === resume) {
+          if (!after || !!after.monitor_only !== monitoring || expired(after) ||
+              (statusOf(after) === 'disabled') === resume) {
             throw Error('Could not confirm this change. Check the current state.');
           }
-          finish(label + (resume ? ' · Compute enabled.' : ' · Compute paused.'));
+          finish(label + ' · ' + permission + (resume ? ' enabled.' : ' paused.'));
         } catch (error) {
           finish(error.message || 'Could not update this worker.', true);
         } finally {
@@ -223,6 +247,8 @@ function openComputerRoles(onReturn, only = '', request = null) {
       return item;
     }
     item.append(heading, node('p', label + ' · ' + pc.model, 'muted'));
+    const access = device && window.computeView.monitorAccess(device);
+    if (access) item.append(node('p', access, 'muted'));
     if (expired) {
       item.append(node('p', 'Renew this registration before using the PC.'));
       return item;
@@ -280,9 +306,9 @@ function openComputerRoles(onReturn, only = '', request = null) {
       const linked = new Set();
       for (const pc of pcs) {
         // Never infer the Compute identity from the AI label or its ID.
-        const device = devices.find(d => d?.switch_role?.agent === pc.id &&
+        const device = devices.find(d => !d?.monitor_only && d?.switch_role?.agent === pc.id &&
           (!pc.compute_id || pc.compute_id === d.id)) ||
-          devices.find(d => pc.compute_id && d?.id === pc.compute_id && !d.switch_role);
+          devices.find(d => !d?.monitor_only && pc.compute_id && d?.id === pc.compute_id && !d.switch_role);
         if (device) linked.add(device.id);
         list.append(card(pc, device, paused));
       }

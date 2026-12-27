@@ -62,6 +62,18 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(bench.case_payload("tools", case, mode), bench.payload(case))
             self.assertEqual(bench.case_payload("coding", case, mode), bench.payload(case, True))
 
+    def test_current_levels_cover_unforced_tools_and_have_equal_total_limits(self):
+        case = dict(messages=[], max_tokens=32, tools=[{"a": 1}])
+        for group in ("coding", "tools", "inbox", "additional"):
+            for effort, budget in (("low", 320), ("high", 1024)):
+                request = bench.case_payload(group, case, effort)
+                self.assertEqual(request["reasoning_budget_tokens"], budget)
+                self.assertEqual(request["reasoning_effort"], effort)
+                self.assertEqual(request["max_tokens"], 3072)
+                self.assertNotIn("chat_template_kwargs", request)
+                self.assertEqual(request["tools"], case["tools"])
+        self.assertEqual(case["max_tokens"], 32)
+
     def test_public_and_holdout_are_disjoint(self):
         with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
             cases, digest = bench.suite()

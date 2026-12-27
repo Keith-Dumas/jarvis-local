@@ -221,7 +221,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
   timeBox.title='Maximum time for the whole agent task. A remote worker may keep running after JARVIS stops waiting.';
   timeBox.append(uiIcon('clock',16),timeLabel,timeLimit);
   const toolbar=node('div',undefined,'agent-toolbar');
-  toolbar.append(modeLabel,mode,timeBox,count);
+  toolbar.append(modeLabel,mode,timeBox,localReasoning.picker('agent-reasoning'),count);
   const tokenHint=node('small',undefined,'muted');
   tokenHint.id='agent-token-hint';
   const evidenceNote=node('div',undefined,'agent-context-note');
@@ -340,9 +340,17 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
   }
   // Keep the existing chat, model selector and personal draft untouched. Only
   // the backend can attach a reviewed answer, by matching this tab's task ID.
+  function isStarter(name){
+    return !!name&&state.starterModels?.some(tag=>tag.toLowerCase()===name.toLowerCase());
+  }
+  function hasStarter(){
+    return !state.readOnlyTools&&Array.from($('model').options).some(option=>isStarter(option.value));
+  }
   function previewBuild(review){
     if(buildHere.disabled||$('agent-builder')||!typedTask||typedTask!==prompt.value)return;
     const task=typedTask,reviewId=review?reviewTaskId:null;
+    const selected=$('model').value;
+    const starter=isStarter(selected)?selected:null;
     const validate=()=>{
       if(!state.token||state.busy||state.approval||state.transcriptLoading||sending||preparing||running()||awaiting())
         return 'Finish the current task first.';
@@ -359,10 +367,11 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     const title=node('h2',review?'Build from review':'Build here');
     title.id='agent-builder-title';
     dialog.setAttribute('aria-labelledby',title.id);
-    const intro=node('p','Qwen starts a local chat with '+
+    const intro=node('p','JARVIS starts a private local chat with '+
       (review?'your task and the laptop’s review. ':'just your task. ')+
-      'You approve each save and command. The agent timer does not apply. '+
-      'For web access, paste the link directly in your task and approve the page read.','muted');
+      'You approve each save and command. JARVIS uses Qwen 4 when installed. '+
+      'Otherwise it uses an offline starter from Models. '+
+      'For web access with Qwen 4, paste the link directly in your task and approve the page read.','muted');
     const path=node('div',undefined,'build-destination');
     path.append(uiIcon('projects',16),node('code',$('workspace').textContent));
     const original=node('pre',task,'build-task');
@@ -372,7 +381,9 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     const elapsed=node('span');
     const written=node('span');
     const savedPaths=new Set();
-    meter.append(elapsed,written);
+    const runner=node('span');
+    runner.hidden=true;
+    meter.append(elapsed,written,runner);
     meter.hidden=true;
     const output=node('div');
     output.id='agent-builder-log';
@@ -397,7 +408,10 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     saved.setAttribute('aria-haspopup','dialog');
     stopBuild.hidden=resume.hidden=saved.hidden=true;
     buttons.append(close,stopBuild,saved,resume,start);
-    dialog.append(title,intro,path,original,meter,statusLine,output,buttons);
+    const reasoning=localReasoning.picker('build-reasoning');
+    const nativeBuild=Array.from($('model').options).some(o=>o.value==='jarvis-qwen4-abliterated:latest');
+    reasoning.classList.toggle('reasoning-unsupported',!nativeBuild);
+    dialog.append(title,intro,path,original,reasoning,meter,statusLine,output,buttons);
     dialog.oncancel=e=>{if(active)e.preventDefault();};
     dialog.onclose=()=>dialog.remove();
     document.body.append(dialog);
@@ -419,10 +433,11 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
       if(statusLine.textContent)return;
       active=true;
       setBusy(true);
+      reasoning.remove();
       start.hidden=close.hidden=intro.hidden=true;
       stopBuild.hidden=false;
       stopBuild.focus();
-      statusLine.textContent='Starting local Qwen…';
+      statusLine.textContent='Starting local model…';
       const began=performance.now();
       function clock(){
         const seconds=Math.floor((performance.now()-began)/1000);
@@ -476,13 +491,17 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
           written.textContent=savedPaths.size+(savedPaths.size===1?' file saved':' files saved');
           label='Saved '+value.path;
           failedCheck=false;
-        }else if(success&&item.name==='run_command'){
-          problem=value?.returncode!==0||!!value?.stopped;
-          failedCheck||=problem;
-          label=value?.stopped?'Command stopped':'Command exited with code '+value?.returncode;
         }else if(!success&&outcome?.error?.startsWith('User denied this action')){
           label=item.name+' declined or expired';
           declined=true;
+        }else if(item.name==='run_command'){
+          const mismatch=outcome?.output_check?.matched===false;
+          problem=!success||value?.returncode!==0||!!value?.stopped||mismatch;
+          failedCheck||=problem;
+          label=value?.stopped?'Command stopped':
+            mismatch?'Output did not match the request':
+            Number.isInteger(value?.returncode)?'Command exited with code '+value.returncode:
+            'Command could not run';
         }
         if(pending){
           pending.result=outcome;
@@ -495,10 +514,16 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
         statusLine.textContent=label;
       }
       try{
-        build=await api('agents/build',{prompt:task,...(review?{review_id:reviewId}:{})});
+        build=await api('agents/build',{prompt:task,...(review?{review_id:reviewId}:{}),...(starter?{starter}:{})},{
+          canStart:()=>active&&!stopping&&dialog.open
+        });
         if(stopping)void sendCancel();
         for await(const item of jobEvents(build.id)){
           if(item.type==='heartbeat')continue;
+          if(item.type==='route'&&item.model){
+            runner.textContent=isStarter(item.model)?item.model+' · Offline':'Qwen 4';
+            runner.hidden=false;
+          }
           if(item.type==='generation_stats'){
             if(!stopping&&!state.approval&&!reply)statusLine.textContent='Generating…';
             showGenerationStats(written,item,item.final===true);
@@ -524,7 +549,8 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
             args.textContent=args.textContent.replace(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
               c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
             args.scrollTop=0;
-            $('deny').focus();
+            $('deny').focus({preventScroll:true});
+            panel.querySelector('.approval-actions').scrollIntoView({block:'nearest'});
           }
           if(item.type==='approval_closed'&&state.approval?.id===item.id){
             state.approval=null;
@@ -535,7 +561,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
             statusLine.textContent=item.type==='error'?item.error:
               declined?'Approval declined or expired. No further actions taken.':
               !savedPaths.size?'No files were saved. See the report below.':
-              failedCheck?'A command failed or stopped. Check its output below.':
+              failedCheck?'A check failed or stopped. Review the result below.':
               'Open My builds to find the saved files.';
             if(item.type==='done'&&item.answer)answer().textContent=item.answer;
             display.scroll();
@@ -673,7 +699,17 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
   const recipients = node('span', 'Laptop only', 'muted');
   recipients.id = 'agent-recipients';
   run.setAttribute('aria-describedby', recipients.id);
-  const stop = action('Cancel task', () => sendAction('cancel',{id:job.id}));
+  // A queued run has no server ID. Never cancel a previous task on its behalf.
+  let queuedRun=false;
+  function takeQueuedRun(){
+    if(!queuedRun)return false;
+    queuedRun=false;
+    sync();
+    return true;
+  }
+  const stop = action('Cancel task', () => {
+    if(!takeQueuedRun()&&running())void sendAction('cancel',{id:job.id});
+  });
   stop.hidden = true;
   const controls = node('div', undefined, 'agent-actions');
   run.title='Run task (Ctrl or ⌘ + Enter)';
@@ -1208,6 +1244,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     void sendAction('run',{...body,...roles,mode:'subscription',allow_tools:false,cloud_consent:true,ticket});
   }
   function leaveAgents(){
+    queuedRun=false;
     clearCloudDraft();
     closePlan();
     $('agent-page-dialog')?.close();
@@ -1900,7 +1937,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     buildApp.disabled=busy||awaiting();
     workLocal.hidden=busy||awaiting()||!ready||!local?.online||local.busy||solo||hosted||automatic||chosen.length>0;
     buildHere.title=typedTask===null?'Clear the editor and type your own task first.':
-      'Preview a local Qwen build (Ctrl or ⌘ + Shift + Enter). Approve each file write and test.';
+      'Preview a local build (Ctrl or ⌘ + Shift + Enter). Approve each file write and test.';
     buildReview.hidden=!currentReview();
     buildChat.title=typedTask===null?'Clear the editor and type your own task to build in Chat.':
       'Draft a new chat from your task. Workspace writes require approval.';
@@ -2045,9 +2082,9 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     }
     for (const button of roster.querySelectorAll('.agent-actions button')) button.disabled = busy || !ready || button.dataset.blocked==='true';
     for (const button of requests.querySelectorAll('button')) button.disabled = sending || !ready;
-    stop.hidden = !running();
-    stop.disabled = sending;
-    run.hidden = running();
+    stop.hidden = !running()&&!queuedRun;
+    stop.disabled = sending&&!queuedRun;
+    run.hidden = running()||queuedRun;
     run.disabled = !ready || busy || awaiting() || !!recheckIssue || unavailable || reserved || length > max || needsSignIn || (cloud && !cloudSession) ||
       !prompt.value.trim() || (quoteDraft && prompt.value.trim()===quoteDraft.trim()) || (!solo && !automatic && ((!chosen.length && !hosted) || chosen.length > limit));
     if(pendingPlan){
@@ -2060,6 +2097,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
       awaiting() ? 'Review outstanding requests before starting another task.' :
       !ready ? 'Waiting for device status' :
       local?.busy ? 'Laptop busy · Your task has not been sent.' :
+      unavailable && solo && hasStarter() ? 'Use Build here' :
       unavailable ? (automatic && !preview ? 'No suitable device ready' : 'Laptop unavailable') :
       length>max ? 'Shorten the task to fit the selected device.' :
       reserved ? 'Deselect '+agentName('planner')+'. This mode reserves the device ID “planner”.' :
@@ -2148,7 +2186,9 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
       pick.append(glyph,identity,flag);
       wrapper.append(pick);
       card.append(wrapper);
-      if (local && !item.online) card.append(node('small','Laptop tasks require the native Qwen 4 SC117 model. Chat can still use your other models.','muted'));
+      if (local && !item.online) card.append(node('small',hasStarter()
+        ? 'Choose Build here to use your local starter. Run task needs Qwen 4 SC117.'
+        : 'Laptop tasks require the native Qwen 4 SC117 model. Chat can still use your other models.','muted'));
       const detail=node('details');
       detail.dataset.id=item.id;
       detail.open=open.has(item.id);
@@ -2611,6 +2651,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     if (sending || preparing) return;
     let accepted=false;
     sending=true;
+    queuedRun=name==='run'&&!!localReasoning.pending;
     root.removeAttribute('aria-busy');
     ++version;
     ++poll;
@@ -2622,7 +2663,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     try {
       if (name==='run' && timeLimit.value!==defaultLimit) body.deadline_s=Number(timeLimit.value);
       const response = pc ? await pcAction({...pc,revision:body.revision},body.action,remotePaused) :
-        await api('agents/'+name,body);
+        await api('agents/'+name,body,{canStart:takeQueuedRun});
       accepted=true;
       if (name==='run') {
         failedPolls=0;
@@ -2640,6 +2681,7 @@ const {refreshAgents,continueShelfBuild,dockShelfTools} = (() => {
     } catch (err) {
       error.textContent = err.message;
     } finally {
+      queuedRun=false;
       sending=false;
       powerProgress='';
       sync();
@@ -2742,13 +2784,13 @@ async function refreshRuntime(){
  card.append(unload);runner.append(card);}if(!data.runners.items?.length&&!data.idle_qwen4)runner.append(node('p','The runner reported no loaded models at this check.','muted'));}else runner.append(node('p','Runner status unavailable. '+(data.runners.error||''),'conflict'));
  if(data.idle_qwen4){
    const item=data.idle_qwen4,card=node('article',undefined,'card');
-   card.append(node('strong',item.name),node('p',(item.same_chat_only?'Large window · same chat only · ':'Ready for a follow-up · ')+item.context_tokens.toLocaleString()+' tokens · about '+item.idle_seconds_left+' s left at this check'));
+   card.append(node('strong',item.name),node('p',(item.same_chat_only?'Large window · same chat only · ':'Ready for a follow-up · ')+item.context_tokens.toLocaleString()+' tokens · '+(item.on_ac?'Stays ready on AC power':'about '+item.idle_seconds_left+' s left at this check')));
    const unload=node('button','Unload model','quiet');unload.type='button';unload.disabled=data.service.active_chat;
    unload.setAttribute('aria-label','Unload '+item.name);
    unload.onclick=async()=>{unload.disabled=true;try{await api('model-unload',{model:item.name,intent:'unload'});await window.quickPower?.refresh();await refreshRuntime();runtimeNotice.textContent='Unloaded '+item.name+'.';}catch(error){runtimeNotice.textContent=error.message;unload.disabled=false;}};
    card.append(unload);runner.prepend(card);
  }
- runner.append(node('p','Qwen 4 stays ready for up to 30 idle minutes. Above 131,072 active tokens, a follow-up in the same chat can reuse the model for up to 3 minutes if memory permits. Switching chats clears the previous prompt. Low memory or another model can release it sooner.','muted'));
+ runner.append(node('p','Qwen 4 stays ready for up to 30 idle minutes by default. In Chat → Voice, choose Keep Qwen ready on AC for all-day use. Above 131,072 active tokens, a follow-up in the same chat can reuse the model for up to 3 minutes if memory permits. Switching chats clears the previous prompt. Low memory or another model can release it sooner.','muted'));
  runner.append(node('p','A loaded model can be idle. This list does not report loading progress, inference progress, or that all memory has been released.','muted'));cards.append(runner);
  const service=section('Service and storage');service.append(node('p',data.service.active_chat?'A chat request is active.':'No active chat request at this check.'),node('p',data.service.worker_running?'Background worker running.':'Background worker stopped.','muted'));
  if(data.service.waiting)service.append(node('p','Chat waiting: '+(data.service.waiting.reason||'Waiting for model resources'),'conflict'));

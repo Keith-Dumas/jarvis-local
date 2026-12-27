@@ -835,9 +835,9 @@ class ImportService:
                             info = entry.stat(follow_symlinks=False)
                         except FileNotFoundError:
                             continue
-                        if info.st_dev != device:
-                            continue
                         path = directory / entry.name
+                        if not self.inbox_files.same_mount_entry(path, info, device):
+                            continue
                         is_dir = stat.S_ISDIR(info.st_mode)
                         if (str(path) + ("/" if is_dir else "")).startswith(private):
                             continue

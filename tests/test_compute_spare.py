@@ -311,6 +311,10 @@ class SpareTests(unittest.TestCase):
             name="NVIDIA GeForce RTX 4050 Laptop GPU", gpu_c=47, gpu_pct=5, vram_free_mib=5000
         )
         self.assertTrue(self.job.snapshot([card])["gpu_ready"])
+        intel = dict(vendor="Intel", kind="integrated", idle_pct=98, gpu_pct=None)
+        self.assertTrue(self.job.snapshot([intel, card])["gpu_ready"])
+        for cards in ([], [intel], [card, card, intel], [intel, dict(card, gpu_c=48)]):
+            self.assertFalse(self.job.snapshot(cards)["gpu_ready"])
         for data in (
             dict(gpu_c=48),
             dict(gpu_pct=20),
