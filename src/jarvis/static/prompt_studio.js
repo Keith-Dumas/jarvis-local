@@ -109,6 +109,11 @@
   const writer=element('select','writer');
   const devices=button('devices','Find PCs','ps-link');
   devices.prepend(uiIcon('refresh',14));
+  const roles=button('roles','PC roles','ps-link');
+  roles.setAttribute('aria-haspopup','dialog');
+  const writers=node('div',undefined,'computer-actions');
+  writers.append(devices,roles);
+  const powerList=element('div','writer-power');powerList.hidden=true;
   const privacy=element('p','privacy');
   writer.setAttribute('aria-describedby',privacy.id);
   const quick=button('quick','Instant draft');
@@ -138,7 +143,7 @@
   const ideaLabel=label(idea,'Your idea',example);
   ideaLabel.firstChild.append(count);
   left.append(label(model,'Model'),model,modelHint,ideaLabel,idea,ideaHint,renderBox,
-    label(writer,'AI writer',devices),writer,privacy,actions);
+    label(writer,'AI writer',writers),writer,powerList,privacy,actions);
 
   const output=area('prompt',7,2000);
   output.placeholder='Paste your own prompt or edit a draft from the writer.';
@@ -198,12 +203,13 @@
     const locked=busy(),ready=!!idea.value.trim()&&valid(idea.value,1200);
     for(const tab of tabs.children)tab.disabled=locked;
     model.disabled=idea.disabled=output.disabled=avoid.disabled=locked;
-    devices.disabled=writer.disabled=locked||!!lookup;
+    roles.disabled=devices.disabled=writer.disabled=locked||!!lookup;
+    powerList.hidden=locked||!!lookup||!powerList.childElementCount;
     example.disabled=locked||!!idea.value.trim();
     example.hidden=!!idea.value.trim();
     count.textContent=idea.value.length+' / 1,200';
     quick.disabled=locked||!ready;
-    start.disabled=locked||!ready||!!lookup;
+    start.disabled=locked||!ready||!!lookup||pcActions.has(writer.value);
     cancel.hidden=!task||task.quick;
     start.hidden=!cancel.hidden;
     copy.disabled=!output.value.trim();
@@ -281,6 +287,7 @@
   };
   function resetWriter(){
     pcs.clear();
+    powerList.replaceChildren();
     writer.replaceChildren(new Option('This laptop · Qwen 4','local'));
     selectWriter();
   }
@@ -292,27 +299,45 @@
     update();
   }
   writer.onchange=selectWriter;
+  roles.onclick=()=>{
+    const owner=session;
+    openComputerRoles(()=>{if(owner===session&&current())devices.click();});
+  };
   devices.onclick=async()=>{
     if(!current()||busy()||lookup)return;
     const key=lookup={};
+    const previous=pcs.get(writer.value);
     resetWriter();
     say('Checking paired PCs…');
     try{
       const data=await api('prompt-studio/devices',{});
       if(key!==lookup||!current())return;
-      if(data.paused){say('Remote AI is paused. You can still draft on this laptop.');return;}
+      if(data.paused){say('Remote AI is paused. '+pcResumeHint+' You can still draft on this laptop.');return;}
       let available=0;
       for(const pc of data.devices){
         if(!pc||typeof pc.id!=='string'||!pc.id||pc.id==='local'||pcs.has(pc.id)||
            typeof pc.label!=='string')continue;
-        const reason=pc.enabled!==true?'disabled':pc.online!==true?'offline':pc.busy?'busy':
+        const reason=pc.reason==='Expired'?'expired':pc.enabled!==true?'disabled':pc.online!==true?'offline':pc.busy?'busy':
           typeof pc.revision!=='string'||!pc.revision?'unavailable':'';
         const option=new Option([pc.label,pc.model,reason].filter(Boolean).join(' · '),pc.id);
         option.disabled=!!reason;
         if(!reason){pcs.set(pc.id,pc);available++;}
         writer.add(option);
+        const owner=session;
+        const power=pcPowerButton(pc,'ps',async()=>{
+          if(owner===session&&current())await devices.onclick();
+        },(text,error)=>{say(text,error);update();});
+        if(power){
+          const row=node('div',undefined,'ps-row');
+          row.append(node('span',pc.label),power);
+          powerList.append(row);
+        }
       }
-      say(available?'Choose a PC under AI writer to use it for this draft.':'No paired PCs are ready. You can still draft locally.');
+      if(previous&&pcs.get(previous.id)?.revision===previous.revision){
+        writer.value=previous.id;
+        selectWriter();
+        say('Still using '+previous.label+' for this draft.');
+      }else say(available?'Choose a PC under AI writer to use it for this draft.':'No paired PCs are ready. You can still draft locally.');
     }catch{
       if(key===lookup&&current())say('Could not check PCs. Local drafting is still available.',true);
     }finally{

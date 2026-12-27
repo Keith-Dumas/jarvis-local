@@ -30,6 +30,18 @@ def exercise(page, server):
         detail="Pausing Compute keeps the reservation.",
     )
     held, actions, errors = [], [], []
+    role_reads = []
+    free = dict(
+        id="artist",
+        kind="pc",
+        label="Studio PC",
+        state="online",
+        expires=3988353600,
+        busy=False,
+    )
+    retired = dict(free, id="retired", state="expired")
+    busy = dict(free, id="active", busy=True)
+    roles = dict(devices=[*data["devices"], free, retired, busy], remote_paused=False)
     delayed = False
     reply_error = False
 
@@ -38,10 +50,27 @@ def exercise(page, server):
         assert request.headers.get("authorization") == "Bearer " + server.app.token
         path = request.url.removeprefix(server.origin)
         if request.method == "GET":
+            if path == "/api/compute/role":
+                role_reads.append(path)
+                return route.fulfill(json=roles)
+            if path == "/api/agents/inventory":
+                pc = dict(
+                    id="artist",
+                    label="Studio PC",
+                    model="Synthetic AI",
+                    state="dedicated",
+                    compute_id="worker",
+                )
+                return route.fulfill(json=dict(pcs=[pc], issues=[]))
             assert path == "/api/compute"
             return route.fulfill(json=data)
         body = request.post_data_json
         if path == "/api/compute":
+            if body["action"] in ("pause", "resume"):
+                assert body == dict(action=body["action"], device="artist")
+                actions.append(body["action"])
+                free.update(state="disabled" if body["action"] == "pause" else "unavailable")
+                return route.fulfill(json=roles)
             assert body == {"action": "stop"}
             data["stopped"] = True
             actions.append("stop")
@@ -64,6 +93,7 @@ def exercise(page, server):
     page.set_default_timeout(6000)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/compute**", respond)
+    page.route("**/api/agents/inventory", respond)
     page.goto(server.origin + "/#token=" + server.app.token)
     expect(page.locator("#home-content")).to_contain_text("Photo library")
     open_workspace(page, "compute")
@@ -97,30 +127,42 @@ def exercise(page, server):
     expect(switch.locator("button")).to_have_count(0)
     role["busy"] = False
     refresh.click()
-    action("Switch to AI").click()
+    action("Load AI").click()
     expect(switch).to_contain_text("Only Studio PC")
     expect(switch).to_contain_text("No mining starts")
     check_layout()
     action("Cancel").click()
-    expect(action("Switch to AI")).to_be_focused()
+    expect(action("Load AI")).to_be_focused()
 
     # A routine poll retains a confirmation, while a new registration cancels it.
-    action("Switch to AI").click()
+    action("Load AI").click()
     role["detail"] = "Fresh readings."
     refresh.click()
     expect(switch).to_contain_text("Fresh readings.")
     expect(action("Confirm AI")).to_be_visible()
     role["revision"] = "b" * 64
     refresh.click()
-    expect(action("Switch to AI")).to_be_visible()
+    expect(action("Load AI")).to_be_visible()
     expect(action("Confirm AI")).to_have_count(0)
+    assert not actions
+
+    # Emergency pause also invalidates an in-flight review before confirmation.
+    action("Load AI").click()
+    data.update(remote_paused=True)
+    refresh.click()
+    expect(switch).to_contain_text("Security → This PC → Resume remote AI")
+    expect(action("Confirm AI")).to_have_count(0)
+    expect(action("Load AI")).to_have_count(0)
+    data.pop("remote_paused")
+    refresh.click()
+    expect(action("Load AI")).to_be_enabled()
     assert not actions
 
     # Keep Stop usable during a slow service change. A late response cannot
     # clear the global stop or restore the former worker mode.
     delayed = True
     earlier = deepcopy(data)
-    action("Switch to AI").click()
+    action("Load AI").click()
     with page.expect_request("**/api/compute/role"):
         action("Confirm AI").click()
     expect(switch).to_contain_text("Starting and verifying")
@@ -156,13 +198,47 @@ def exercise(page, server):
     expect(card.get_by_role("button", name="Resume Studio PC")).to_have_count(0)
     expect(view.locator("#compute-reset")).to_be_visible()
     check_layout()
-    action("Switch to Compute").click()
+    data.update(remote_paused=True)
+    refresh.click()
+    expect(action("Retry AI")).to_have_count(0)
+    expect(action("Unload AI")).to_be_enabled()
+    action("Unload AI").click()
     expect(switch).to_contain_text("Stop the AI service")
     action("Confirm Compute").click()
-    expect(action("Switch to AI")).to_be_enabled()
+    expect(switch).to_contain_text("Remote AI is paused")
+    expect(action("Load AI")).to_have_count(0)
+    data.pop("remote_paused")
+    refresh.click()
+    expect(action("Load AI")).to_be_enabled()
     expect(card.get_by_role("button", name="Pause Studio PC")).to_be_enabled()
     expect(view.locator("#compute-reset")).to_be_visible()
     assert actions == ["ai", "stop", "ai", "ai", "compute"]
+    assert not role_reads
+    # Identical labels (and an overlapping ID) cannot turn independent
+    # Compute enrollments into an AI registration. The host is separate.
+    view.locator("#compute-roles").click()
+    picker = page.locator("#pc-roles")
+    independent = picker.locator('[data-compute="artist"]')
+    expect(picker.locator('[data-agent="artist"]')).to_contain_text("Load AI")
+    expect(picker.locator("[data-compute]")).to_have_count(3)
+    expect(picker.locator('[data-compute="active"] button')).to_have_count(0)
+    expect(picker.locator('[data-compute="retired"]')).to_contain_text("Expired")
+    expect(picker.locator('[data-compute="retired"] button')).to_have_count(0)
+    assert picker.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    free["busy"] = True
+    independent.get_by_role("button", name="Pause Compute").click()
+    expect(picker).to_contain_text("PC changed or busy")
+    expect(independent.locator("button")).to_have_count(0)
+    assert actions[-1] == "compute"
+    free["busy"] = False
+    picker.get_by_role("button", name="Refresh", exact=True).click()
+    independent.get_by_role("button", name="Pause Compute").click()
+    independent.get_by_role("button", name="Resume Compute").click()
+    expect(independent.get_by_role("button", name="Pause Compute")).to_be_enabled()
+    assert actions[-2:] == ["pause", "resume"]
+    picker.get_by_role("button", name="Done").click()
+    expect(view.locator("#compute-roles")).to_be_focused()
+    expect(view.locator("#compute-reset")).to_be_visible()
     assert not held and not errors, errors
 
 

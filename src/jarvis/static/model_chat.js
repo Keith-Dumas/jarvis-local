@@ -12,8 +12,13 @@
     parallel:['Get a combined answer','The selected models answer at once. Only the laptop compares the drafts and writes a summary.'],
     shared:['One answer across three PCs','Experimental. The same Qwen 4 35B runs across the laptop, GPU PC and CPU PC. Startup can take several minutes. Close to release the PCs and restore the GPU PC.']
   };
-  $('open-model-chat').prepend(uiIcon('agents',17));
+  $('open-model-chat').prepend(uiIcon('computers',17));
   $('mc-send').append(uiIcon('up',17));
+  const getModel=node('button','Open Models','quiet');
+  getModel.type='button';getModel.hidden=true;
+  $('mc-manage').textContent='PC roles';
+  $('mc-manage').setAttribute('aria-haspopup','dialog');
+  $('mc-manage').before(getModel);
   for(const b of choices)b.prepend(uiIcon(icons[b.dataset.mode],20));
   const shared=()=>mode==='shared';
   const parallel=()=>mode==='three'&&$('mc-parallel').checked;
@@ -23,7 +28,7 @@
   const usable=d=>d.enabled&&d.online&&!d.busy&&d.revision;
   const errorText=e=>e.message||'Cannot reach JARVIS. Check the connection and try again.';
   let mode='one', epoch=0, ready=false, checking=false, owner='', operation=null;
-  let peers=[], selected=[], reconfirmPeers=false, history=[], confirmAction=null, clock=null, releasing=null;
+  let peers=[], selected=[], threadPeers=[], reconfirmPeers=false, history=[], confirmAction=null, clock=null, releasing=null;
   let laptop={id:'local',model:'Qwen 4'};
   function noticeHere(text='',problem=false){
     $('mc-alert').textContent=text;
@@ -31,7 +36,7 @@
   }
   function sync(){
     const busy=!!operation, confirming=!!confirmAction;
-    const canSend=ready&&!checking&&!busy&&!confirming&&!releasing;
+    const canSend=ready&&!checking&&!busy&&!confirming&&!releasing&&!selected.some(pc=>pcActions.has(pc.id));
     $('mc-budget').hidden=shared();
     $('mc-budget').disabled=busy||confirming||!!releasing||checking;
     send.hidden=busy;
@@ -51,9 +56,9 @@
       $('mc-style-hint').textContent=busy||owner?'New chat to change style':
         !selected.length?'Select a PC':(selected.length+1)+(parallel()?' replies + laptop summary':' separate replies');
     }
-    $('mc-refresh').hidden=mode==='one'||busy||confirming||!!owner||checking||!!releasing;
-    $('mc-manage').hidden=shared()||busy||confirming||checking||ready||!!owner;
-    $('mc-manage').textContent=mode==='one'?'Open Models':'Open Agents';
+    $('mc-refresh').hidden=mode==='one'||busy||confirming||(shared()&&!!owner)||checking||!!releasing;
+    $('mc-manage').hidden=busy||confirming||checking||!!releasing||(shared()&&!!owner);
+    getModel.hidden=$('mc-manage').hidden||mode!=='one'||ready;
     const other=$('open-remote-chat');
     if(other)other.hidden=mode!=='one'||busy||!!owner||!!input.value||confirming;
     save.hidden=!turns.childElementCount;
@@ -64,12 +69,18 @@
       b.disabled=busy||confirming||!!releasing;
     }
     for(const checkbox of bar.querySelectorAll('input'))checkbox.disabled=busy||confirming||!!owner||checking||(checkbox.dataset.unavailable==='true'&&!checkbox.checked);
+    for(const button of bar.querySelectorAll('.pc-direct-power'))button.hidden=busy||confirming||checking||!!releasing;
+    const excess=input.value.length-input.maxLength;
+    $('mc-count').classList.toggle('mc-over',excess>0);
+    input.setAttribute('aria-describedby',excess>0?'mc-privacy mc-count':'mc-privacy');
     $('mc-count').textContent=busy?Math.floor((Date.now()-operation.start)/1000)+'s elapsed':
+      excess>0?'Shorten by '+excess.toLocaleString()+(excess===1?' character':' characters')+' to send':
       input.value.length>500?input.value.length.toLocaleString()+' / '+input.maxLength.toLocaleString():'Enter to send';
   }
   function device(d,status,ok){
     const item=node('div',undefined,'mc-device');
     item.dataset.ready=String(ok);
+    if(d.id!=='local'&&d.id!=='shared')item.dataset.remote='true';
     item.append(node('strong',label(d)),node('span',status));
     const capacity=[16384,32768].includes(d.context_tokens)?d.context_tokens.toLocaleString()+' context tokens':'';
     item.title=[d.label,d.model,capacity,d.reason].filter(Boolean).join(' · ');
@@ -81,10 +92,11 @@
       ready=!paused&&laptop.online!==false&&selected.length>0&&selected.length<=2&&!reconfirmPeers&&selected.every(usable);
       const unavailable=selected.find(d=>!usable(d));
       let reason='';
-      if(paused)reason='Remote access is paused. Resume it in Agents.';
+      if(paused)reason='Remote access is paused. '+pcResumeHint;
       else if(laptop.online===false)reason='The laptop model is unavailable. Check Models in Settings.';
-      else if(!peers.length)reason='Connect another PC in Agents to compare replies.';
-      else if(unavailable)reason=label(unavailable)+' · '+(unavailable.reason||'Check the PC in Agents, then refresh.');
+      else if(owner&&reconfirmPeers)reason='A PC is missing or its registration changed. Refresh when it returns, or choose One model to keep your draft.';
+      else if(!peers.length)reason='Choose PC roles to add another computer.';
+      else if(unavailable)reason=label(unavailable)+' · '+(unavailable.reason||'Choose PC roles to check this computer.');
       else if(reconfirmPeers)reason='The PC list or a registration changed. Select the PCs for this draft.';
       else if(!selected.length)reason='Select one or two PCs to join the laptop.';
       else if(peers.length>selected.length&&peers.find(d=>!usable(d)))reason='Offline or busy PCs are left out.';
@@ -93,7 +105,9 @@
       sync();
     }
     for(const d of peers){
-      const item=device(d,!d.enabled?'Disabled':d.busy?'Busy':!d.online?'Offline':d.model||'Ready',!!usable(d));
+      const item=device(d,d.reason==='Expired'?'Expired':!d.enabled?'Paused':d.busy?'Busy':!d.online?'Offline':d.model||'Ready',!!usable(d));
+      const power=!paused&&pcPowerButton(d,'mc',refreshPeers(),(text,error)=>{noticeHere(text,error);sync();});
+      const row=power?node('div',undefined,'mc-peer'):bar;
       if(peers.length>1||reconfirmPeers||!selected.includes(d)){
         const wrap=node('label'), box=node('input');
         box.type='checkbox';box.checked=selected.includes(d);box.dataset.unavailable=String(!usable(d));
@@ -106,8 +120,9 @@
           selected=box.checked?[...selected,d]:selected.filter(a=>a!==d);
           update();
         };
-        wrap.append(box,item);bar.append(wrap);
-      }else bar.append(item);
+        wrap.append(box,item);row.append(wrap);
+      }else row.append(item);
+      if(power){row.append(power);bar.append(row);}
     }
     update();
   }
@@ -123,7 +138,7 @@
       if(mode==='one'){
         ready=[...$('model').options].some(o=>o.value==='jarvis-qwen4-abliterated:latest');
         bar.append(device(laptop,ready?'Qwen 4 35B · Loads automatically':'Qwen 4 35B missing',ready));
-        if(!ready)noticeHere('Install Qwen 4 35B SC117 in Models or use regular Chat with another model.',true);
+        if(!ready)noticeHere('This mode requires native Qwen 4 SC117. See Help → Set up external AI models → Native Qwen 4, or use Personal chat with Ollama.',true);
       }else if(shared()){
         bar.textContent='Checking shared mode…';
         const info=await api('shared-chat/status',{});
@@ -135,13 +150,17 @@
         bar.textContent='Checking your PCs…';
         const info=await api('team-chat/devices',{});
         if(!live()||epoch!==key)return;
-        const editing=!!input.value.trim()&&peers.length>0;
+        const editing=!!owner||!!input.value.trim();
         peers=info.devices;
         laptop=info.laptop;
         // A refresh can replace a PC without changing its name. Keep an
         // unsent draft pinned to each registration until explicitly reselected.
-        const retained=peers.filter(d=>selected.some(p=>p.id===d.id&&p.revision===d.revision));
-        if(editing&&retained.length!==selected.length)reconfirmPeers=true;
+        // During a conversation, only the original registrations may resume it.
+        // A temporarily missing PC must not disappear from the expected roster.
+        const expected=owner?threadPeers:selected;
+        const retained=peers.filter(d=>expected.some(p=>p.id===d.id&&p.revision===d.revision));
+        if(owner)reconfirmPeers=retained.length!==expected.length;
+        else if(editing&&retained.length!==selected.length)reconfirmPeers=true;
         const eligible=peers.filter(usable);
         selected=reconfirmPeers||editing?retained:eligible.length<=2?eligible:[];
         showPeers(info.paused);
@@ -186,7 +205,7 @@
       card.append(header,body);replies.append(card);
       cards.set(d.id,{card,body,rate});
     }
-    return {text,section,cards,start:Date.now(),key:epoch,mode,parallel:parallel(),failures:0};
+    return {text,draft:input.value,section,cards,start:Date.now(),key:epoch,mode,parallel:parallel(),failures:0};
   }
   function render(op,rows){
     for(const r of rows){
@@ -209,7 +228,8 @@
     if(operation!==op)return;
     clearInterval(clock);clearTimeout(op.timer);
     operation=null;
-    if(retry)input.value=op.text;
+    void window.quickPower?.refresh();
+    if(retry)input.value=op.draft;
     for(const {body,card} of op.cards.values()){
       if(['done','error','cancelled'].includes(card.dataset.status))continue;
       card.dataset.status='error';body.textContent=op.stopping?'Stopped':'Reply interrupted';
@@ -334,7 +354,9 @@
       if(operation!==op||op.key!==epoch||!live()){
         void postClose(op.mode,op.id,true);return;
       }
+      if(!owner&&mode==='three')threadPeers=body.devices;
       owner=op.id;
+      void window.quickPower?.refresh();
       if(op.stopping)await requestStop(op);
       void poll(op);
     }catch(e){
@@ -357,19 +379,18 @@
   };
   function promptReset(action){
     if(confirmAction)return;
-    if(!operation&&!owner&&!turns.childElementCount){
-      if(!input.value){void reset(action);return;}
-      const target=choices.find(b=>b.dataset.mode===action);
-      if(target){
-        confirmAction=action;
-        $('mc-confirm-text').textContent='Move this unsent draft to '+target.querySelector('span').textContent+
-          '? It stays on this laptop until you send it.';
-        $('mc-proceed').textContent='Move draft';
-        sync();$('mc-keep').focus();return;
-      }
-    }
+    const hasChat=!!(operation||owner||turns.childElementCount);
+    if(!hasChat&&!input.value){void reset(action);return;}
     confirmAction=action;
-    const end=action==='close'?'Close':action==='manage'?$('mc-manage').textContent:'Start a new chat';
+    const target=choices.find(b=>b.dataset.mode===action);
+    if(target&&input.value){
+      $('mc-confirm-text').textContent=(hasChat?'Clear this temporary chat and move':'Move')+
+        ' this unsent draft to '+target.querySelector('span').textContent+
+        '? Only the draft moves. It stays on this laptop until you send it.';
+      $('mc-proceed').textContent=hasChat?'Clear chat and move draft':'Move draft';
+      sync();$('mc-keep').focus();return;
+    }
+    const end=action==='close'?'Close':action==='manage'?getModel.textContent:'Start a new chat';
     $('mc-confirm-text').textContent=end+' and clear this temporary chat? '+
       (operation?'This also stops the current reply.':'Save text first if you want a copy.');
     $('mc-proceed').textContent=action==='close'?'Close and clear':'Clear and continue';
@@ -385,20 +406,19 @@
     clearTimeout(op?.timer);clearInterval(clock);
     confirmAction=null;operation=null;
     const id=op?.id||owner;
-    owner='';history=[];turns.replaceChildren();peers=[];selected=[];
+    owner='';history=[];turns.replaceChildren();peers=[];selected=[];threadPeers=[];
     $('mc-consent').checked=false;
     return postClose(mode,id,leaving);
   }
   async function reset(action){
     const close=action==='close'||action==='manage';
-    const erase=close||action==='new'||operation||owner||turns.childElementCount;
+    const erase=close||action==='new';
     const pending=dispose();
     if(erase)input.value='';
     if(close){
       bar.replaceChildren();noticeHere();dialog.close();
       if(action==='manage'){
-        if(mode==='one')selectWorkspaceSection('settings','models');
-        else selectWorkspace('agents');
+        selectWorkspaceSection('settings','models');
       }
     }else{
       ready=false;checking=true;sync();
@@ -411,7 +431,7 @@
       catch(e){warning='Could not confirm cleanup. '+errorText(e);}
     }
     if(epoch!==key)return;
-    if(close){if(warning)notice(warning);void refreshModelPower();return;}
+    if(close){if(warning)notice(warning);void window.quickPower?.refresh();return;}
     if(live()){
       choose(action==='new'?mode:action);
       if(warning)noticeHere(warning,true);
@@ -422,7 +442,17 @@
   $('mc-close').onclick=()=>promptReset('close');
   $('mc-keep').onclick=keep;
   $('mc-proceed').onclick=()=>void reset(confirmAction);
-  $('mc-manage').onclick=()=>promptReset('manage');
+  getModel.onclick=()=>promptReset('manage');
+  function refreshPeers(){
+    const key=epoch;
+    return async()=>{
+      if(!live()||operation||key!==epoch||mode==='one')return;
+      if(shared())$('mc-consent').checked=false;
+      await discover();
+      if(live()&&!operation&&document.activeElement===document.body)input.focus();
+    };
+  }
+  $('mc-manage').onclick=()=>openComputerRoles(refreshPeers());
   $('mc-refresh').onclick=discover;
   for(const radio of styles)radio.onchange=()=>{showIntro();sync();};
   for(const b of choices)b.onclick=()=>{

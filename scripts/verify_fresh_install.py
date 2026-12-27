@@ -46,6 +46,14 @@ def install(tmp, run):
             len(notices) == 1 and archive.read(notices[0]) == (ROOT / "LICENSE").read_bytes(),
             "Missing or incorrect license in the application wheel",
         )
+        shared = [
+            n.split(".data/data/share/", 1)[1]
+            for n in archive.namelist()
+            if ".data/data/share/" in n
+        ]
+        expected = ["jarvis-local/compute/" + name for name in installer["COMPUTE_HELPERS"]]
+        expected.extend("jarvis/deploy/" + name for name in installer["PC_HELPERS"])
+        check(sorted(shared) == sorted(expected), "Unexpected wheel deployment files")
     env = tmp / "env"
     run(sys.executable, "-I", "-B", "-m", "venv", "--without-pip", env)
     python = env / "bin/python"
@@ -81,6 +89,39 @@ def install(tmp, run):
             (directory / name).read_bytes() == (ROOT / "deploy/compute" / name).read_bytes(),
             "Missing or incorrect Compute helper",
         )
+    helpers = installer["PC_HELPERS"]
+    paths = json.loads(
+        run(
+            python,
+            "-I",
+            "-c",
+            "import json, sys; from jarvis.quick_pc import asset_path; "
+            "print(json.dumps([str(asset_path(name)) for name in sys.argv[1:]]))",
+            *helpers,
+        )
+    )
+    for name, path in zip(helpers, paths, strict=True):
+        check(
+            Path(path) == env / "share/jarvis/deploy" / name
+            and Path(path).read_bytes() == (ROOT / "deploy" / name).read_bytes(),
+            "Missing or incorrect PC setup helper",
+        )
+    # Load the bundled validator without connecting to a PC or running code.
+    probe = run(
+        python,
+        "-I",
+        "-B",
+        "-c",
+        "import os; from jarvis import build_remote as checker; "
+        "os.environ.pop('JARVIS_BUILD_CHECK', None); print(checker.enabled()); "
+        "os.environ['JARVIS_BUILD_CHECK']='1'; print(checker.enabled()); "
+        "print(checker._client().__file__); print(checker._client().protocol.__file__)",
+    )
+    base = env / "share/jarvis/deploy/build_check"
+    check(
+        probe.splitlines() == ["False", "True", str(base / "client.py"), str(base / "worker.py")],
+        "Optional remote check did not load the installed helper pair",
+    )
     return env / "bin/jarvis"
 
 
@@ -218,6 +259,8 @@ def verify(tmp, provider):
             "/write_review.js",
             "/write_review.css",
             "/computers.js",
+            "/pc_setup.css",
+            "/pc_setup.js",
             "/compute.js",
             "/compute_pool.js",
             "/compute_spare.js",
@@ -237,6 +280,12 @@ def verify(tmp, provider):
         check(
             get("/api/agents/inventory") == {"limit": 8, "pcs": [], "issues": []},
             "Unexpected PC registrations on new installation",
+        )
+        get("/api/pc-setup", False)
+        setup = get("/api/pc-setup")
+        check(
+            set(setup["roles"]) == {"ai", "docs", "compute"} and setup["paired"] == [],
+            "Unexpected PC setup options on new installation",
         )
         check(get("/api/task-notebook")["items"] == [], "Unexpected saved tasks")
         check(get("/api/builds")["builds"] == [], "Unexpected workspace builds")

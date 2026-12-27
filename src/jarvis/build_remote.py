@@ -14,23 +14,32 @@ from pathlib import Path
 
 from . import build_shelf, task_notebook
 
-_CLIENT = Path(__file__).resolve().parents[2] / "deploy/build_check/client.py"
 _EXPIRED = "This approval expired or was already used. Preview the selected files again."
 _PAUSED = "Resume remote access and Compute before checking projects."
 _LIMIT = 128
 
 
+def _client_path():
+    # Use the same checked helper directory in source and wheel installs.
+    from .quick_pc import asset_path
+
+    asset_path("build_check/worker.py")
+    return asset_path("build_check/client.py")
+
+
 def enabled():
-    return (
-        os.environ.get("JARVIS_BUILD_CHECK") == "1"
-        and _CLIENT.is_file()
-        and _CLIENT.with_name("worker.py").is_file()
-    )
+    if os.environ.get("JARVIS_BUILD_CHECK") != "1":
+        return False
+    try:
+        _client_path()
+    except ValueError:
+        return False
+    return True
 
 
 @lru_cache(maxsize=1)
 def _client():
-    spec = importlib.util.spec_from_file_location("_owner_build_check", _CLIENT)
+    spec = importlib.util.spec_from_file_location("_owner_build_check", _client_path())
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

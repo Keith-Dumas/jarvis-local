@@ -312,7 +312,7 @@ The draft and running task survive **Dock window** and Escape. Only
 **Cancel task** requests cancellation. No new login or listener is created.
 
 Open **Agents** in the sidebar or choose **Home → Use agents**.
-**Manage PCs** opens **Settings → Computers** for the registered Linux
+**PC roles** shows the registered Linux
 workers. **iPhone setup** opens the separate phone controls. Agent clients
 cannot read or change the browser-only registration inventory.
 

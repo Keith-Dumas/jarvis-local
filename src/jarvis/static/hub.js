@@ -28,8 +28,9 @@
     button.append(uiIcon(icon,19),node('span',label));button.onclick=fn;
     return button;
   };
-  workspaceButtons.get('chat').after(nav('models','agents','Model Chat',launchModelChat),create);
-  workspaceButtons.get('library').after(nav('server','share','Share with friends',()=>show('server')));
+  workspaceButtons.get('chat').after(nav('models','computers','Model Chat',launchModelChat));
+  workspaceButtons.get('library').after(create);
+  create.after(nav('server','share','Share with friends',()=>show('server')));
   // Keep the user's typed draft intact. Only the existing preview can start a build.
   function builder(){
     if(!selectWorkspace('agents',{focus:false}))return;
@@ -45,15 +46,29 @@
   saved.setAttribute('aria-haspopup','dialog');
   saved.append(uiIcon('projects',17),node('span','My builds'));
   saved.onclick=()=>{if(state.token&&!state.approval)openBuildShelf();};
-  homeDate.before(row);
-  row.append(homeDate,saved);
+  const pcs=node('button',undefined,'quiet'), add=node('button',undefined,'quiet');
+  pcs.type=add.type='button';
+  pcs.id='home-pcs';add.id='home-add-pc';
+  pcs.setAttribute('aria-haspopup','dialog');add.setAttribute('aria-haspopup','dialog');
+  pcs.append(uiIcon('computers',17),node('span','My PCs'));
+  add.textContent='Add PC';
+  pcs.onclick=()=>openComputerRoles();
+  add.onclick=()=>window.addPC.open();
+  const advisor=node('button',undefined,'quiet');
+  advisor.type='button';
+  advisor.id='home-advisor';
+  advisor.title='Compare models and quantization for this computer';
+  advisor.append(uiIcon('logo',17),node('span','Choose model'));
+  advisor.onclick=()=>window.openModelAdvice();
+  row.append(node('h3','Shortcuts'),advisor,pcs,add,saved);
+  homeHero.append(row);
   const tools=node('div',undefined,'hub-actions');
   for(const [key,icon,title,detail] of [
-    ['build','code','Build software','Describe it, then choose Build here'],
+    ['build','code','Build software','Write and check code'],
     ['mods','cube','Minecraft mods','Forge and Fabric recipes'],
-    ['create','spark','Create image','Photos, video and comics'],
-    ['kits','projects','Start a project','3D scenes and starter files'],
-    ['ask','pages','Ask anywhere','Email and browser'],
+    ['create','spark','Create image','Images, video and comics'],
+    ['kits','projects','Start a project','3D scenes and templates'],
+    ['ask','pages','Ask anywhere','Use text from any app'],
     ['server','share','Share with friends','Guest link and password']
   ]){
     const button=homeChoice('home-'+key,title,detail,icon,key==='build'?builder:()=>key==='create'?create.click():show(key));

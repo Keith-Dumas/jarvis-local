@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -210,9 +211,10 @@ def _stamp(root, name):
 def load(root, name, *, with_stamp=False):
     stamp = _stamp(root, name)
     item = json.loads((root / (name + ".json")).read_text())
+    required = {"id", "target", "label", "expires", "enabled", "profile"}
     if (
         not isinstance(item, dict)
-        or set(item) != {"id", "target", "label", "expires", "enabled", "profile"}
+        or set(item) not in (required, required | {"host_key", "quick_key"})
         or item["id"] != name
         or type(item["expires"]) is not int
         or not 0 < item["expires"] < 4102444800
@@ -224,6 +226,14 @@ def load(root, name, *, with_stamp=False):
     ):
         raise ValueError("Invalid agent registration")
     check_target(item["target"])
+    if "host_key" in item:
+        from .quick_pc import fingerprint
+
+        fingerprint(item["host_key"])
+        if type(item["quick_key"]) is not str or not re.fullmatch(
+            "[a-f0-9]{64}", item["quick_key"]
+        ):
+            raise ValueError("Invalid AI helper key binding")
     return (item, stamp) if with_stamp else item
 
 
@@ -238,6 +248,30 @@ def save(root, item):
         out.flush()
         os.fsync(out.fileno())
     os.replace(out.name, root / (item["id"] + ".json"))
+
+
+@contextmanager
+def _destination(root, item):
+    destination = compute_nodes.ssh_target(root.parent, item["target"])
+    if "host_key" not in item:
+        yield destination
+        return
+    # Store the pin inside the revision-bound registration. A per-request
+    # known_hosts file lets OpenSSH verify this exact key without changing
+    # or trusting any user's general SSH configuration.
+    from .quick_pc import _private_file, _save, fingerprint, pin_options
+
+    key = item["host_key"]
+    expected = fingerprint(key)
+    client = root / (item["id"] + ".key")
+    if hashlib.sha256(_private_file(client)).hexdigest() != item["quick_key"]:
+        raise ValueError("This helper key has changed")
+    address = item["target"].split("@")[1]
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="jarvis-host-") as folder:
+        hosts = Path(folder) / "known_hosts"
+        _save(hosts, f"{address} {key}\n".encode("ascii"))
+        # If the forced bridge is missing, fail instead of passing JSON to a shell.
+        yield [*pin_options(hosts, item["target"], expected=expected), *destination, "false"]
 
 
 def exchange(root, item, request, cancel, timeout):
@@ -272,16 +306,18 @@ def exchange(root, item, request, cancel, timeout):
         "-oServerAliveCountMax=2",
         "-i",
         str(root / (item["id"] + ".key")),
-        *compute_nodes.ssh_target(root.parent, item["target"]),
     ]
     # Cap untrusted replies before allocating memory. The key enforces a fixed bridge command.
-    with subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
-    ) as proc:
+    with (
+        _destination(root, item) as destination,
+        subprocess.Popen(
+            [*args, *destination],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        ) as proc,
+    ):
         import selectors
 
         response = bytearray()

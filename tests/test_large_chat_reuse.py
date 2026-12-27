@@ -132,6 +132,28 @@ class LargeChatReuseTests(unittest.TestCase):
                 self.assertIsNone(self.slot.snapshot())
                 turn.resources.close.assert_called_once_with()
 
+    def test_dead_or_expired_runner_is_never_reported_as_ready_between_watch_ticks(self):
+        for reason in ("expired", "exit", "cancel", "timeout", "pressure"):
+            with self.subTest(reason=reason), self.slot.lock:
+                self.slot.drop()
+                turn = self.runner(131072)
+                self.assertTrue(self.slot.park(42, turn))
+                if reason == "expired":
+                    self.slot.until = 0
+                elif reason == "exit":
+                    turn.process.poll = lambda: -9
+                elif reason == "cancel":
+                    turn.cancel.set()
+                elif reason == "timeout":
+                    turn._runner_expired = True
+                else:
+                    turn.pressure = threading.Event()
+                    turn.pressure.set()
+                self.assertIsNone(self.slot.snapshot())
+                self.assertFalse(self.slot.renew(turn.model, self.budget))
+                self.assertIsNone(self.slot.take(42, turn.model, self.budget, threading.Event()))
+                turn.resources.close.assert_called_once_with()
+
     def test_manual_draft_switches_base_model_without_reusing_a_chat(self):
         turn = self.runner(16384)
         self.assertTrue(self.slot.park(17, turn))
@@ -168,6 +190,17 @@ class LargeChatReuseTests(unittest.TestCase):
                 )
                 turn.resources.close.assert_called_once_with()
                 self.assertIsNone(self.slot.snapshot())
+
+    def test_repeated_unload_is_safe_but_stale_model_cannot_drop_another(self):
+        turn = self.runner()
+        self.assertTrue(self.slot.park(1, turn))
+        with self.assertRaises(ValueError):
+            self.slot.drop("different:model")
+        self.assertIsNotNone(self.slot.snapshot())
+        self.slot.drop(turn.model)
+        self.slot.drop(turn.model)
+        self.assertIsNone(self.slot.snapshot())
+        turn.resources.close.assert_called_once_with()
 
     def test_explicit_unload_and_competing_client_release_large_runner(self):
         for external in (False, True):

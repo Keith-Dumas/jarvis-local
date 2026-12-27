@@ -17,6 +17,8 @@ from jarvis.warm_runner import release_idle
 
 # Ask for a single exact call first, then test routing without naming a function.
 FIXTURES = {
+    "read_page": {"url": "https://example.org/"},
+    "inbox_search": {"query": "sample"},
     "frame_prompt": {"mode": "video", "model": "wan22", "idea": "A sailboat at dawn"},
     "workspace_checksum": {"path": "sample.txt"},
     "workspace_compare": {"left": "sample.txt", "right": "second.txt"},
@@ -77,6 +79,28 @@ def check(turn, executor, name, question, required, schemas):
         return "stream_error_" + type(exc).__name__
 
 
+def prepare_probes(executor, only=()):
+    """Detect stale test arguments before taking the model slot."""
+    catalog = executor.catalog_access()
+    unknown = (set(only) | FIXTURES.keys() | QUESTIONS.keys()) - catalog.keys()
+    if unknown:
+        raise ValueError("Unknown probe tools: " + ", ".join(sorted(unknown)))
+    probes = []
+    for name in catalog:
+        args = FIXTURES.get(name, {})
+        try:
+            executor._validate(executor._definitions[name], args)
+        except (ValueError, PermissionError) as exc:
+            raise ValueError(f"Invalid probe for {name}: {exc}") from exc
+        if not only or name in only:
+            data = json.dumps(args, separators=(",", ":"))
+            probes.append((name, f"Use {name} with exactly these arguments: {data}", name))
+    for name, question in QUESTIONS.items():
+        if not only or name in only:
+            probes.append((name, question, None))
+    return probes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -85,6 +109,13 @@ def main():
         help="Use the local model slot. Releases an idle web model first.",
     )
     parser.add_argument("--original", action="store_true", help="Use the original Qwen 4 profile.")
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Repeat to retest named tools only. Natural-language probes still see all schemas.",
+    )
     options = parser.parse_args()
     if not options.run:
         parser.error("Pass --run with an idle system. No generated operation will be executed.")
@@ -95,31 +126,19 @@ def main():
     started = monotonic()
     passed = total = 0
     with tempfile.TemporaryDirectory() as temp, open(str(db) + ".agent.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        release_idle(db)
         # A schema-only executor, with no library, inbox, or security service.
         executor = ToolExecutor(Path(temp), None, None, inbox=object())
         executor.bind_security(lambda _: {})
         schemas = executor.schemas
+        probes = prepare_probes(executor, options.only)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        release_idle(db)
         with qwen4.ModelTurn(
             threading.Event(), context=16384, response_tokens=200, timeout=120, model=model
         ) as turn:
-            for name in executor.catalog_access():
-                args = json.dumps(FIXTURES.get(name, {}), separators=(",", ":"))
-                status = check(
-                    turn,
-                    executor,
-                    name,
-                    f"Use {name} with exactly these arguments: {args}",
-                    name,
-                    schemas,
-                )
-                print("exact", name, status, flush=True)
-                total += 1
-                passed += status == "pass"
-            for name, question in QUESTIONS.items():
-                status = check(turn, executor, name, question, None, schemas)
-                print("natural", name, status, flush=True)
+            for name, question, required in probes:
+                status = check(turn, executor, name, question, required, schemas)
+                print("exact" if required else "natural", name, status, flush=True)
                 total += 1
                 passed += status == "pass"
     print(

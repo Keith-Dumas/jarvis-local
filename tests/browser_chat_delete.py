@@ -124,10 +124,16 @@ def exercise(context, f, desktop):
         expect(page.locator("#delete-chat-dialog")).to_be_hidden()
         expect(page.locator("#delete-chat")).to_be_hidden()
         assert not deletes
+        expect(page.locator("#prompt")).to_have_value(DRAFT)
         page.locator("#conversation-query").fill("Cedar")
         page.locator("#conversation-query").press("Enter")
         expect(page.locator("#conversation-items button")).to_have_count(1)
         page.locator("#conversation-items button").click()
+        # The draft belongs to the blank composer. Start a separate reply
+        # here, then check that deletion still preserves this unsent text.
+        expect(page.locator("#title")).to_have_text(TARGET)
+        expect(page.locator("#prompt")).to_have_value("")
+        page.locator("#prompt").fill(DRAFT)
         # A second tab appends a message after the confirmation opens.
         open_dialog(page)
         f.db.add_message(target, "user", "New message from the other tab")

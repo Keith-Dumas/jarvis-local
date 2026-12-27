@@ -160,6 +160,16 @@ function openBuildShelf(paths=[]){
     }catch(error){if(active())info.textContent=error.message;}
     finally{if(serial===request)findCode.disabled=false;}
   }
+  function handoff(open){
+    if(!dialog.open||!state.token||state.approval)return;
+    if($('agent-builder')?.open && state.busy){
+      info.textContent='Finish the current build before switching tools.';
+      return;
+    }
+    dialog.close();
+    dockShelfTools();
+    open();
+  }
   function render(){
     if(!data||selection)return;
     const query=search.value.trim().toLowerCase();
@@ -182,8 +192,13 @@ function openBuildShelf(paths=[]){
       const empty=node('section',undefined,'shelf-empty');
       empty.append(uiIcon('projects',26),node('h3',filtering?'No matching builds':selected.size?'No supported files found':'No builds here yet'),
         node('p',filtering?(findCode.hidden?'Try another name or language.':'Choose Search code to look for definitions and imports.'):
-          selected.size?'Expand the saved paths above to find your files.':'Choose Build here in Agents. Saved workspace files will appear here.','muted'));
+          selected.size?'Expand the saved paths above to find your files.':'Describe a project and choose Build here. Saved files will appear here.','muted'));
       if(filtering)empty.append(button('Clear filters',()=>{search.value=language.value='';render();search.focus();}));
+      if(!filtering&&!selected.size){
+        const create=button('Build software',()=>handoff(()=>$('home-build').click()),'projects');
+        create.className='primary';
+        empty.append(create);
+      }
       list.append(empty);
       return;
     }
@@ -383,15 +398,13 @@ function openBuildShelf(paths=[]){
     if(/^Mod-[a-z][a-z0-9_]{1,63}-[a-f0-9]{8}\/PrivateMod\.java$/.test(item.entry)){
       name.textContent=item.entry.split('/')[0].slice(4,-9).replaceAll('_',' ');
       const edit=button('Edit mod',()=>{
-        dialog.close();
-        window.openModWorkshop(item.entry.split('/')[0]);
+        handoff(()=>window.openModWorkshop(item.entry.split('/')[0]));
       },'projects');
       edit.className='primary shelf-edit-mod';label.replaceWith(edit);
       how.textContent='Edit recipes and rebuild a copy. Show in folder opens the JAR and source.';
     }else if(/^Dusk-Grove-[0-9a-f]{8}\/Grove\.obj$/.test(item.entry)){
       const edit=button('Export 3D model',()=>{
-        dialog.close();
-        window.openSceneExport(item.entry.split('/')[0]);
+        handoff(()=>window.openSceneExport(item.entry.split('/')[0]));
       },'projects');
       edit.className='primary';label.replaceWith(edit);
       how.textContent='Export from Grove.blend or the OBJ mesh. Each export saves a fresh file.';

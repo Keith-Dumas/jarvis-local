@@ -18,6 +18,8 @@ $('new-chat').replaceChildren(uiIcon('plus'),node('span','New conversation'));
 $('menu').replaceChildren(uiIcon('menu',21));
 $('lock').prepend(uiIcon('lock',15));
 $('send').replaceChildren(uiIcon('up',21));
+conversationFind.setAttribute('aria-label','Find chats');
+conversationFind.replaceChildren(uiIcon('search',17));
 for(const mark of document.querySelectorAll('.mark'))mark.replaceChildren(uiIcon('logo',30));
 document.querySelector('.brand').onclick=event=>{
   if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
@@ -47,6 +49,11 @@ secondaryNav.hidden=true;
 function showMoreTools(open){
   secondaryNav.hidden=!open;
   workspaceMore.setAttribute('aria-expanded',String(open));
+  if(!open)workspaceNav.scrollTop=0;
+  else if(workspaceNav.scrollHeight>workspaceNav.clientHeight){
+    // Bring the expanded list into view without moving the surrounding page.
+    workspaceNav.scrollTop+=workspaceMore.getBoundingClientRect().top-workspaceNav.getBoundingClientRect().top;
+  }
 }
 workspaceMore.onclick=()=>showMoreTools(secondaryNav.hidden);
 workspaceNav.append(...['home','chat','agents','library','settings'].map(view=>workspaceButtons.get(view)),
@@ -216,6 +223,13 @@ function selectWorkspaceSection(view,id,{refresh=true,focus=true,historyEntry=tr
   if(workspaceReady&&refresh)Promise.resolve(refreshWorkspaceSection(view)).catch(error=>notice(error.message));
   return true;
 }
+// One route from Home, chat setup and Quick find. Scroll the controls into
+// view even on a short desktop where the inventory arrives after navigation.
+window.openModelAdvice=function(){
+  if(!selectWorkspaceSection('settings','models',{focus:false}))return;
+  $('model-advisor').scrollIntoView({block:'start'});
+  $('advisor-goal').focus({preventScroll:true});
+};
 function selectLibrarySection(id,options){return selectWorkspaceSection('library',id,options);}
 function selectMemorySection(id,options){return selectWorkspaceSection('memory',id,options);}
 function selectActivitySection(id,options){return selectWorkspaceSection('activity',id,options);}
@@ -253,7 +267,7 @@ memorySections.get('history').append(profileHistory);
 if(typeof setupLibraryEntry==='function')setupLibraryEntry();
 const activitySections=createWorkspaceSections('activity',[['jobs','Background jobs'],['audit','Tool audit']]);
 const processingScope=node('p','','active-filters');processingScope.id='processing-scope';jobSection.insertBefore(processingScope,jobSection.children[1]);
-function updateProcessingScope(){const scope=knowledgeScope();processingScope.textContent='Indexing and memory discovery use the Library search scope: '+(scope.query?'words “'+scope.query+'” · ':'')+(activeKnowledgeFilters.textContent||'Scope: whole library');}
+function updateProcessingScope(){const scope=knowledgeScope();processingScope.textContent='Indexing and memory discovery use the Library search scope: '+(scope.query?'words “'+scope.query+'” · ':'')+(activeKnowledgeFilters.textContent.replace(/^Scope:\s*/i,'')||'whole library');}
 jobSection.insertBefore(workspaceAction('Change search scope',()=>selectLibrarySection('search')),processingScope.nextSibling);
 activitySections.get('jobs').append(jobSection);activitySections.get('audit').append($('activity'));
 $('workspace-notice').after(continuityNotice);
@@ -265,6 +279,12 @@ function showKnowledge(section){
 $('projects-view').querySelector('.adapter-card').remove();
 $('projects-view').append(window.jarvisProjects.element);openProjects.remove();
 const settingsSections=createWorkspaceSections('settings',[['runtime','Runtime'],['models','Models'],['tokens','Tokens'],['tools','Tools'],['computers','Computers'],['phone','iPhone'],['recovery','Recovery']]);
+for(const [section,label,icon] of [['models','Choose model','compute'],['tokens','Token limits','activity'],['computers','Connect device','computers']]){
+  const button=workspaceAction(label,()=>selectWorkspaceSection('settings',section));
+  button.prepend(uiIcon(icon,16));
+  button.dataset.target=section;
+  $('settings-shortcuts').append(button);
+}
 settingsSections.get('phone').append(phonePanel);
 settingsSections.get('computers').append(typeof computerPanel==='undefined'
   ? node('p','Computer setup is unavailable. Restart JARVIS and reload this window.') : computerPanel);
@@ -272,9 +292,17 @@ settingsSections.get('runtime').append(runtimePanel);settingsSections.get('model
 // The source controller remains the canonical renderer in a shared detail area.
 const sourceButton=existingTabs.get('evidence');
 sourceButton.textContent='Sources';sourceButton.setAttribute('aria-label','Conversation sources');sourceButton.className='quiet';sourceButton.removeAttribute('role');sourceButton.removeAttribute('aria-selected');
-sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();
+sourceButton.onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening sources.','navigation');return;}if(selectWorkspace('chat',{focus:false})){sourcesVisible=true;syncWorkspace();$('context-close').focus();
   library().catch(error=>{if(sourcesVisible)notice(error.message);});}};
 document.querySelector('#chat-view .header-actions').append(sourceButton);
+// Keep the same controls and accessible names when the toolbar contracts.
+for(const [action,icon] of [[sourceButton,'pages'],[$('open-agents'),'agents'],
+    [$('rename'),'edit'],[$('delete-chat'),'remove'],[$('export'),'download'],
+    [$('chat-inbox'),'inbox'],[$('chat-builds'),'projects'],[$('chat-web'),'web'],[$('chat-page'),'link']]){
+  action.title ||= action.textContent;
+  action.prepend(uiIcon(icon,17));
+}
+$('open-model-chat').title='Model Chat';
 document.querySelector('.tabs').remove();
 const contextClose=node('button','Close sources','quiet');contextClose.id='context-close';contextClose.onclick=()=>{sourcesVisible=false;syncWorkspace();sourceButton.focus();};
 document.querySelector('.inspector-head').append(contextClose);
@@ -293,7 +321,7 @@ function setWorkspaceMenu(open){
   else{$('sidebar').removeAttribute('role');$('sidebar').removeAttribute('aria-modal');$('sidebar').removeAttribute('aria-label');}
   if(open)closeMenu.focus();
 }
-$('menu').onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening navigation.');return;}setWorkspaceMenu(!$('sidebar').classList.contains('open'));};
+$('menu').onclick=()=>{if(state.busy){notice('Finish or stop the current turn before opening navigation.','navigation');return;}setWorkspaceMenu(!$('sidebar').classList.contains('open'));};
 closeMenu.onclick=()=>{setWorkspaceMenu(false);$('menu').focus();};
 document.addEventListener('keydown',event=>{
   if(event.key==='Tab'&&sourcesSheet.open){
@@ -313,7 +341,9 @@ document.addEventListener('keydown',event=>{
   else if(sourcesVisible){sourcesVisible=false;syncWorkspace();sourceButton.focus();event.preventDefault();}
 });
 function syncWorkspace(){
+  const previous=$('shell').dataset.view;
   $('shell').dataset.view=workspaceView;
+  if(previous!==workspaceView)window.quickPower?.redraw();
   showDestination();
   const title=workspaceView[0].toUpperCase()+workspaceView.slice(1);
   $('view-label').replaceChildren(uiIcon(workspaceView,18),document.createTextNode(title));
@@ -338,8 +368,9 @@ function selectWorkspace(view,{focus=true,historyEntry=true,refresh=true,emergen
   // remain locked until that turn ends. Never cover a pending tool approval.
   const check=emergency&&view==='security'&&workspaceView==='chat'&&!state.approval&&$('approval').hidden;
   const returning=workspaceView==='security'&&view==='chat';
-  if(state.busy&&view!==workspaceView&&!check&&!returning){notice('Finish or stop the current turn before changing views.');$('notice').scrollIntoView({block:'nearest'});return false;}
+  if(state.busy&&view!==workspaceView&&!check&&!returning){notice('Finish or stop the current turn before changing views.','navigation');$('notice').scrollIntoView({block:'nearest'});return false;}
   if(secondaryNav.contains(workspaceButtons.get(view)))showMoreTools(true);
+  else if(workspaceNav.scrollTop)workspaceNav.scrollTop=0;
   if(view!=='chat')clearWebSearch();
   const changed=workspaceView!==view;if(changed){$('workspace-view').scrollTop=0;$('workspace-notice').textContent='';continuityNotice.textContent='';}workspaceView=view;syncWorkspace();setWorkspaceMenu(false);
   if(workspaceReady&&historyEntry&&(changed||!history.state?.jarvisView))history.pushState({jarvisView:view,section:workspaceSections[view]?.selected},'','/');
@@ -462,62 +493,92 @@ function installQuickFind(){
   dialog.append(field,options,status);
   document.body.append(dialog);
   const aliases={
-    modelchat:'ask talk chat with compare all three 3 multiple models at once together one shared large big single model pcs computers answers responses replies simultaneous',
-    home:'start dashboard guide first setup', search:'find files chats archive lookup sources',
+    modelchat:'use both parallel independent ask talk chat with compare all three 3 multiple models at once together one shared large big single model pcs computers answers responses replies simultaneous',
+    home:'start dashboard guide first setup', search:'find files messages documents records imported inbox chats archive lookup sources',
     projects:'work decision next steps', approved:'save a fact edit delete forget remember profile',
-    jobs:'index progress pause resume background work',tools:'permissions functions access allow',
+    jobs:'index progress pause resume background work',tools:'privacy permissions functions access allow',
     notes:'summaries summary',
-    organizer:'sort files inbox ingestion',people:'contacts timeline messages people link dates',instagram:'contacts senders',images:'ocr',
+    organizer:'sort files inbox ingestion',people:'contacts timeline messages people link dates',instagram:'contacts senders',images:'ocr scan read extract text document photo image pdf',
     review:'proposals suggestions',accounts:'aliases identities',audit:'history',
-    models:'choose change a model qwen inference load unload switch local provider',tokens:'tps context speed limits replies max window length size performance',
-    recovery:'backups restore',learning:'training adapters examples feedback',
-    runtime:'hardware gpu cuda ram usage cpu running unload',chat:'conversations load qwen',
+    models:'choose change select ai model qwen inference load unload switch local provider',tokens:'many available check number change adjust set use model increase decrease tps context speed limits reply replies output max maximum window length size performance',
+    recovery:'backups restore',learning:'train training ai model qwen fine tune adapters examples feedback',
+    runtime:'check inspect why model slow hardware gpu cuda ram usage cpu running unload computer specs',chat:'personal private local conversations load qwen',
+    newchat:'start create fresh blank new conversation', savedchats:'view all find previous old open reopen history conversations',
+    pcs:'turn on off load unload power cancel start stop ai laptop qwen models switch change pc roles gpu compute servers',
+    'add-pc':'add pair join another pc computer new worker connect linux setup',
     computers:'manage pcs pair connect register verification ssh enable pause setup devices',
     security:"emergency check hacked hacking i think i'm i’m im being been attack compromised suspicious alert intrusion protect defense defence defend network app incident response security",
     compute:'hub python build checks offline tests web research search PC monitor worker setup temperature sensors compression zlib memory copy benchmark mining RandomX hash rate earnings rates pool POL SOL wallet spare laptop GPU',
     builds:'find my saved builds apps programs software source code compile python rust godot workspace files recheck run syntax open folder',
-    notebook:'restore saved tasks task history saved answers draft notebook bookmarks',
-    aiapps:'create ai app local model qwen integrate text tools form app builder',
-    builder:'new build here create app script write file coding local qwen',
+    notebook:'take notes restore saved tasks task history saved answers draft notebook bookmarks',
+    aiapps:'make create ai app local model qwen integrate text tools form app builder',
+    builder:'new build here make create develop app application program script write code files coding software game website python rust local qwen',
     agents:'worker1 coding delegate team peer review parallel worker second pc laptop leads live agent window openai chatgpt api key codex claude subscription plan saved teams',
     phone:'usb ondevice mobile connect setup wifi',imports:'add data scan archives uploads inbox import files zip drop chatgpt instagram exports',
     server:'share with friends manage server model chat guest password rotate copy visitors website link active sessions',
     ask:'ask anywhere email browser copy paste app desktop shortcut',
-    frameeditor:'video animation movie timeline improve upscale enhance comic panels photo studio remix',
+    frameeditor:'create make generate edit video animation movie timeline improve upscale enhance comics panels photos studio remix',
     mods:'Forge CurseForge modpack addon JAR modding edit',
-    kits:'start project starter game mod Minecraft Fabric Blender 3D modeling',
+    kits:'start new project starter game mod Minecraft Fabric Blender 3D modeling',
     promptstudio:'create generate image pictures prompt studio reimagine rewrite image photo video remix animation frame studio anime flux klein anima wan',
-    customize:'customise change look and feel of jarvis accent colors colours spacing font text size density layout interface theme light dark mode',
+    customize:'personalize personalise customize customise change look and feel of jarvis accent colors colours spacing font text size density layout interface theme light dark mode',
     quality:'html website checks accessibility page quality',
-    guide:'guide tips troubleshoot',modelsetup:'connect external AI models gguf setup download ollama import llama providers codex chatgpt claude API',
+    websearch:'search web internet online public duckduckgo browse',
+    webpage:'open read webpage page website link url internet network web lan',
+    advisor:'recommend a model best hardware fit gpu vram ram quant quantization type recommendations',guide:'guide tips troubleshoot',modelsetup:'connect external AI models gguf setup download ollama import llama providers codex chatgpt claude API',
   };
+  function openEditor(){
+    // Pass only the editor mode. Never transfer the search text or a draft.
+    const words=input.value.toLowerCase().split(/[^a-z]+/);
+    const has=(...terms)=>terms.some(term=>words.includes(term));
+    const mode=has('comic','comics','panels')?'comic':
+      has('enhance','upscale','improve','timeline')?'enhance':
+      has('remix')?'remix':has('video','movie','animation')?'video':
+      has('photo','photos')?'image':'enhance';
+    window.openFrameEditor(mode);
+  }
+  function chatPanel(controlId){
+    if(!selectWorkspace('chat',{focus:false}))return;
+    const control=$(controlId);
+    if(control.hidden||control.disabled){
+      notice(control.hidden?'Web tools are unavailable in this session.':'Finish loading the chat or clear the existing attachment first.');
+      $('prompt').focus();
+      return;
+    }
+    control.click();
+  }
   const all=[];
   for(const [view,nav] of workspaceButtons){
     const title=nav.textContent;
     all.push({view,title,group:'',run:()=>view==='agents' ? $('open-agents').click() : selectWorkspace(view)});
     if(view==='home'){
-      for(const [id,icon,title] of [['server','agents','Share with friends'],['kits','projects','Start a project'],['ask','pages','Ask anywhere']]){
+      for(const [id,icon,title] of [['pcs','agents','My PCs'],['add-pc','agents','Add PC'],['server','agents','Share with friends'],['kits','projects','Start a project'],['ask','pages','Ask anywhere']]){
         all.push({view:icon,id,title,group:'Home',run:()=>$('home-'+id).click()});
       }
       all.push({view:'projects',id:'mods',title:'Minecraft mod workshop',group:'Create',run:()=>window.openModWorkshop()});
       all.push({view:'pages',id:'guide',title:'Getting started',group:'Help',run:()=>$('help-button').click()});
     }
     if(view==='chat'){
+      all.push({view,id:'newchat',title:'New chat',group:'Chat',run:freshPersonalChat});
+      all.push({view,id:'websearch',title:'Web search',group:'Chat',run:()=>chatPanel('chat-web')});
+      all.push({view,id:'webpage',title:'Web / LAN',group:'Chat',run:()=>chatPanel('chat-page')});
+      all.push({view,id:'savedchats',title:'Saved chats',group:'Chat',run:showAllConversations});
       all.push({view:'chat',id:'modelchat',title:'Model Chat',group:'Chat',run:hsafe(launchModelChat)});
     }
     if(view==='agents'){
       // Jump to a review surface or an empty editor. Never grant or run an action.
-      for(const [id,label,target] of [['builds','My builds','agent-my-builds'],['notebook','Saved tasks','agent-saved-tasks'],['builder','Build here','agent-prompt'],['aiapps','Build AI app','agent-build-app']]){
+      all.push({view,id:'builder',title:'Build software',group:'Agents',run:()=>$('home-build').click()});
+      for(const [id,label,target] of [['builds','My builds','agent-my-builds'],['notebook','Saved tasks','agent-saved-tasks'],['aiapps','Build AI app','agent-build-app']]){
         all.push({view,id,title:label,group:'Agents',run:()=>{
           if(!selectWorkspace('agents',{focus:false}))return;
           const control=$(target);
           if(!control||control.disabled){notice('Finish the current task first.');return;}
           control.focus();
-          if(id!=='builder')control.click();
+          control.click();
         }});
       }
     }
-    if(view==='agents')all.push({view:'spark',id:'frameeditor',title:'Video, photo & comic editor',group:'Advanced editing',run:()=>window.openFrameEditor('enhance')});
+    if(view==='agents')all.push({view:'spark',id:'frameeditor',title:'Video, photo & comic editor',group:'Advanced editing',run:openEditor});
     if(view==='agents')all.push({view:'spark',id:'promptstudio',title:'Create image',group:'Prompt Studio',run:()=>$('prompt-studio-open')?.click()});
     if(view==='settings')all.push({view:'spark',id:'customize',title:'Appearance',group:'Customize JARVIS',
       run:()=>$('customize-sidebar')?.click()});
@@ -526,9 +587,13 @@ function installQuickFind(){
     }
     if(view==='security')all.push({view,id:'quality',title:'Website checks',group:title,
       run:()=>{if(selectWorkspace('security'))$('sec-site')?.click();}});
+    if(view==='settings')all.push({view,id:'advisor',title:'Recommend a model',group:'Models',run:window.openModelAdvice});
     if(view==='settings')all.push({view:'pages',id:'modelsetup',title:'Set up external AI models',group:'Help',run:()=>openModelGuide()});
     for(const [id,tab] of workspaceSections[view]?.buttons||[]){
-      all.push({view,id,title:tab.textContent,group:title,run:()=>selectWorkspaceSection(view,id)});
+      all.push({view,id,title:tab.textContent,group:title,run:()=>{
+        if(view==='library'&&id==='search')openHomeSearch();
+        else selectWorkspaceSection(view,id);
+      }});
     }
   }
   let selected=0,matches=[];
@@ -560,7 +625,7 @@ function installQuickFind(){
   }
   function filter(){
     const query=input.value.trim().toLowerCase().replace(/[?!.,]+$/,'');
-    const words=query.split(/\s+/).filter(word=>!['how','do','i','a','my','the','to','can','where','is'].includes(word));
+    const words=query.split(/\s+/).filter(word=>!['how','do','i','a','an','my','the','to','can','where','is','me','want','please','jarvis'].includes(word));
     matches=all.filter(item=>{
       const label=[item.title,item.group,aliases[item.id||item.view]].join(' ').toLowerCase();
       return words.every(word=>label.includes(word));
@@ -571,9 +636,20 @@ function installQuickFind(){
     // Exact destination names win. An unambiguous first-run intent such as
     // Inbox opens Imports, while “sort files” still leads to the organizer.
     if(query){
+      const intent=words.join(' ');
+      // Match the requested action, not the first group containing “model”.
+      let target;
+      if(['inbox','import','import files'].includes(intent))target='imports';
+      else if(words.includes('load')||words.includes('unload')||/^turn (on|off) /.test(intent))target='pcs';
+      else if(/^(web|internet|search web|search online|search internet)$/.test(intent))target='websearch';
+      else if(/^(search|find) (imported )?(messages?|documents?|records?)$/.test(intent))target='search';
+      else if(['hardware','check hardware','gpu','ram','cpu'].includes(intent))target='runtime';
+      else if(words.includes('ai')&&words.includes('app'))target='aiapps';
+      else if(['make','build','write','create','develop'].includes(words[0])&&words.some(word=>['app','application','program','script','code','software','game','website'].includes(word)))target='builder';
+      else if(/^(change|choose|switch|select) (ai )?models?$/.test(intent))target='models';
+      else if(intent==='software'&&query.includes('my '))target='builds';
       const score=item=>item.title.toLowerCase()===query?3:
-        ((query==='inbox'||query==='import'||query==='import files')&&item.id==='imports')?2:
-        item.title.toLowerCase().startsWith(query)?1:0;
+        target&&item.id===target?2:item.title.toLowerCase().startsWith(query)?1:0;
       matches.sort((a,b)=>score(b)-score(a));
     }
     options.replaceChildren();
@@ -592,7 +668,7 @@ function installQuickFind(){
   }
   function open(){
     if($('shell').hidden||state.busy||document.querySelector('dialog:modal'))return;
-    setWorkspaceMenu(false);
+    if($('sidebar').classList.contains('open'))closeMenu.click();
     input.value='';
     dialog.showModal();
     filter();
@@ -679,7 +755,7 @@ function installGettingStarted(){
   }
 
   const example='What do you remember about me? Show the sources for each fact.';
-  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen prepares when selected and loads on send if needed. Use Unload to release memory. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
+  const chat=node('p','Pick a model below your message or leave it on Auto. Enter sends, Shift + Enter adds a line and Stop ends a reply. Qwen prepares when selected and loads on send if needed. Use Load, Cancel or Unload at the top of the page to control your laptop model. It can stay ready for up to 30 idle minutes. Windows above 131,072 tokens can stay ready for up to 3 minutes in the original chat if memory permits.');
   const sample=node('span','“'+example+'”','guide-example');
   chat.append(sample);
   const start=workspaceAction('',()=>{
@@ -697,6 +773,9 @@ function installGettingStarted(){
   chat.append(node('span','Model Chat is temporary. Together compares replies from the laptop and the PCs you select. Parallel also gives a laptop summary. Save text before closing to keep a copy.','guide-example'));
   const first=topic('chat','Start a chat',chat,start,compare);
   const launchHome=(title,key)=>workspaceAction(title,()=>{dialog.close();$('home-'+key).click();});
+  topic('computers','Use another PC',
+    'Each Add PC kit allows one job. Open My PCs or PC roles where you’re working. On PCs set up for both roles, Load AI starts the model and Unload AI frees the PC for Compute without starting a job. On a server, Start AI and Stop AI leave other services alone. Pause only blocks new tasks.',
+    launchHome('My PCs','pcs'),launchHome('Add PC','add-pc'));
   topic('spark','Make an image, game mod or 3D scene',
     'Use Minecraft mods for a Forge or Fabric recipe. Start a project offers a Fabric example and a Blender scene. Open saved files from Home → My builds.',
     launchHome('Create image','create'),launchHome('Minecraft mods','mods'),launchHome('Start a project','kits'));
@@ -733,9 +812,13 @@ function installGettingStarted(){
       'In the agent window select OpenAI API and a supported model. Enter the key only in OpenAI API key, then choose Connect for 1 hour.',
       'Review & send shows the recipients. Send to OpenAI permits up to two calls for planning and review. Use Forget key to end early. Closing the tab keeps the session active.']],
     ['Linux PC · independent worker','Manage PCs','settings','computers',[
-      'Use deploy/agents/README.md from the source folder to prepare the CPU or NVIDIA profile. Use a separate expiring SSH key and a verified host.',
-      'In Manage PCs, verify the paused worker and check the model name. Enable the device only after the checks pass.',
+      'Choose Add PC → Run an AI model. Select the model installed on the other Linux PC. Download and extract the setup kit there.',
+      'Compare the SSH keys, bring back the pairing file and choose Connect and test. Use PC roles to check your connection without leaving your work.',
       'In Agents, choose One remote agent. Send a fictional task first with workspace actions off. Compute enrollment is separate.']],
+    ['Native Qwen 4 · laptop lead','Models','settings','models',[
+      'Laptop agents and One model use the SC117 profile. You need a compatible local llama.cpp server and the verified model files. Models checks what is installed.',
+      'In the Linux release folder, open MODEL_TOOLS.md and follow Native Qwen 4. The optional download takes up to 32.04 GB. Personal chat can use Ollama without this setup.',
+      'Once installed, open Models, refresh availability and select the Qwen 4 community profile. Test a short local task first.']],
     ['iPhone · OnDevice','iPhone settings','settings','phone',[
       'Test a chat on the phone. Start Local API Server in OnDevice and keep the app open on the unlocked phone.',
       'In iPhone settings, check the server. Compare the entire TLS pin with Connection → OpenAI on the phone before entering its API key.',
@@ -811,7 +894,7 @@ function installGettingStarted(){
 
   function open(){
     if($('shell').hidden||state.busy||state.approval||document.querySelector('dialog:modal'))return;
-    setWorkspaceMenu(false);
+    if($('sidebar').classList.contains('open'))closeMenu.click();
     sample.hidden=!!$('prompt').value||state.transcriptLoading;
     start.textContent=!sample.hidden?'Put example in chat':$('prompt').value?'Return to draft':'Go to chat';
     inbox.textContent=state.inbox||$('inbox-path').textContent||'the folder shown in Imports';

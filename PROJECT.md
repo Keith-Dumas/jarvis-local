@@ -12,7 +12,7 @@ to select the deployment. I used Codex extensively for implementation,
 tests, debugging and benchmark analysis. The models are third-party
 checkpoints. The work here is the software around them.
 
-[Try the offline demo](README.md#try-the-offline-demo) · [See the release](RELEASE_3_1.md) · [Inspect the source](src/jarvis)
+[Try the offline demo](README.md#try-the-offline-demo) · [Final Linux release](RELEASE_3_3.md) · [Inspect the source](src/jarvis)
 
 ## How the pieces fit together
 

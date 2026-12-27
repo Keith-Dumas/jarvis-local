@@ -263,7 +263,7 @@ window.jarvisDrills=(()=>{
       box.append(label);
       selected.push({input,pc,unavailable});
     }
-    if(!pcs.length)box.append(node('p','No paired PCs. Add one in Agents → Manage PCs or use the laptop.'));
+    if(!pcs.length)box.append(node('p','No paired PCs. Choose PC roles → Add PC or use the laptop.'));
   }
   async function load(){
     if(task||loading)return;

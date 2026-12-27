@@ -30,12 +30,16 @@ qwenWindow.onclick=()=>{
  if(tokenScope.value!=='qwen4'){
    if(tokenForm.dataset.dirty==='true'&&!window.confirm('Discard your unsaved shared allocation and switch to Qwen 4?'))return;
    tokenScope.value='qwen4';
-   responseInput.value=String(tokenSettingsData.qwen4_budget.response_tokens);
+   loadTokenScope();
  }
- contextInput.max=String(tokenSettingsData.qwen4_limit);
+ // The estimate changes only the window. Keep the saved or edited reply
+ // visible, even when the two numbers need adjustment before saving.
  contextInput.value=String(tokenSettingsData.qwen4_context_max);
- if(!responseInput.validity.valid||responseInput.valueAsNumber>=tokenSettingsData.qwen4_context_max)responseInput.value='2048';
- setTokenBudgetDirty();contextInput.focus();
+ setTokenBudgetDirty();
+ if(!responseInput.validity.valid||responseInput.valueAsNumber>=contextInput.valueAsNumber){
+   tokenResult.textContent='Your reply limit is unchanged. Adjust the limits before saving.';
+   responseInput.focus();
+ }else contextInput.focus();
 };
 tokenForm.insertBefore(qwenWindow,contextLabel);
 const tokenModes=node('div',undefined,'token-actions');

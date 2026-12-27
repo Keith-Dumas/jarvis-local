@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from jarvis import agents, qwen4
+import test_qwen_warm
+
+from jarvis import agents, model_controls, qwen4
 from jarvis.ollama import OllamaClient
 
 
@@ -14,6 +16,10 @@ class CoordinatorWindowTests(unittest.TestCase):
     def test_cold_agent_matches_chat_without_exceeding_available_memory(self):
         for ram, vram, reply, expected in (
             (40, 5700, 32768, 65536),
+            (40, 5700, 65536, 131072),
+            (30, 5000, 65536, 131072),
+            (29, 5700, 65536, 0),
+            (40, 4999, 65536, 0),
             (40, 3000, 32768, 0),
             (24, 5700, 32768, 0),
             (40, 5700, 4096, 0),
@@ -72,3 +78,22 @@ class CoordinatorWindowTests(unittest.TestCase):
                 self.assertEqual((turn.timeout, turn.adaptive_timeout), (expected, adaptive))
                 self.assertFalse(turn.fit_reply)
                 self.assertEqual(turn.response_tokens, 4096)
+
+
+class CoordinatorHandoffTests(test_qwen_warm.WarmWebFixture):
+    def test_max_reply_agent_plan_and_personal_chat_share_one_launch(self):
+        model_controls.save_token_budget(self.db, 1048576, 65536, native=True)
+        with (
+            patch.object(qwen4.ModelTurn, "clear_prompt", return_value=True) as erase,
+            patch.object(qwen4, "_wait_ready", wraps=qwen4._wait_ready) as launched,
+        ):
+            with agents.coordinator(self.app, "fixture", threading.Event()) as ask:
+                self.assertEqual(ask("Plan this task", planning=True)["answer"], "Cedar")
+                self.assertEqual(ask("Finish this task", limit=2048)["answer"], "Cedar")
+            self.ask()
+            erase.assert_called_once()
+            self.assertEqual(launched.call_count, 1)
+            self.assertEqual(self.ready()["context_tokens"], 131072)
+        launches = (self.root / "request-launches.txt").read_text().splitlines()
+        self.assertEqual(len(launches), 3)
+        self.assertEqual(len(set(launches)), 1)

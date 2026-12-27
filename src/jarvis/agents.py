@@ -303,7 +303,7 @@ def coordinator(app, job_id, cancel, *, park=True, clear_after=False):
                 budget["context_tokens"], budget["response_tokens"], 4096, 2
             )
             if (
-                preferred == 65536
+                (preferred == 65536 or (park and preferred == 131072))
                 and (qwen4.memory_snapshot()["available_gib"] or 0) >= qwen4.LONG_WINDOWS[0][1]
                 and qwen4.free_vram_mib(qwen4.gpu_snapshot()) >= qwen4.LONG_MIN_FREE_MIB
             ):
@@ -541,6 +541,14 @@ class Team:
                 )
                 agents[index] = dict(peer, workspace_tools=actions)
             compute_roles.annotate_agents(getattr(self.app, "compute", None), agents)
+            if any(a.get("kind") == "ssh" for a in agents):
+                controls = {row["id"]:row for row in self.inventory.snapshot()["pcs"]
+                            if row.get("power")}
+                for peer in agents:
+                    control = controls.get(peer["id"])
+                    if control and peer.get("revision") == control["revision"]:
+                        peer["power"] = control["power"]
+                        peer["stop_pending"] = control.get("stop_pending", False)
         with self.lock:
             if gate.is_set():
                 agents = [local]
@@ -2065,7 +2073,16 @@ def route(handler, method, path):
 
         handler._json(snapshot(handler.server.app, client=client))
     elif path == "/api/agents/inventory" and not query and method == "GET":
-        handler._json(team.inventory.snapshot())
+        report = team.inventory.snapshot()
+        if not client and report["pcs"]:
+            # The Settings list is local. Only a current, revision-matched
+            # role grant may offer power controls. Never probe a worker here.
+            rows = [dict(pc, kind="ssh") for pc in report["pcs"]]
+            compute_roles.annotate_agents(getattr(handler.server.app, "compute", None), rows)
+            for pc, row in zip(report["pcs"], rows, strict=True):
+                if row.get("switch_expires"):
+                    pc.update(compute_id=row["compute_id"], switch_expires=row["switch_expires"])
+        handler._json(report)
     elif path == "/api/agents/inventory" and not query and method == "POST":
         handler._json(team.inventory.update(handler._body(maximum=512)))
     elif method == "GET" and path == "/api/agents/job":

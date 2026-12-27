@@ -376,6 +376,22 @@ class Qwen4Tests(unittest.TestCase):
                 self.assertEqual(turn.address, address)
         self.assert_cleanup()
 
+    def test_near_max_reply_skips_a_probe_that_cannot_fit_the_chat_template(self):
+        self.client.context_tokens = qwen4.MAX_CONTEXT
+        self.client.response_tokens = 65535
+        with (
+            patch.object(qwen4, "free_vram_mib", return_value=5700),
+            patch.object(qwen4, "memory_snapshot", return_value={"available_gib": 39}),
+            patch.object(qwen4, "gpu_snapshot", return_value={"state": "observed"}) as observe,
+            self.client.qwen_turn(threading.Event()) as turn,
+            patch.object(turn, "_prompt_tokens", return_value=48),
+        ):
+            list(turn.chat_stream([{"role": "user", "content": "Hi"}]))
+            self.assertEqual(turn.window, 131072)
+            self.assertEqual(turn.last_reply_limit, 65535)
+            observe.assert_called_once()
+        self.assert_cleanup()
+
     def test_large_chat_never_sends_unverified_or_full_tool_prompt(self):
         self.client.context_tokens = 131072
         self.client.response_tokens = 65536

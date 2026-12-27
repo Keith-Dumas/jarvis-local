@@ -105,7 +105,7 @@ function openAIApp({idea='',id='',reviewId='',onSaved=null}={}){
   const retention=element('p','retention');
   retention.hidden=true;
   heading.append(title,description,retention);
-  const close=button('close','',()=>dialog.close(),'quiet','close');
+  const close=button('close','',dismiss,'quiet','close');
   close.setAttribute('aria-label','Close app');
   const header=node('header');
   header.append(uiIcon('spark',24),heading,close);
@@ -537,7 +537,12 @@ function openAIApp({idea='',id='',reviewId='',onSaved=null}={}){
   observer.observe($('approval'),{attributes:true,attributeFilter:['hidden']});
   observer.observe($('shell'),{attributes:true,attributeFilter:['hidden']});
   window.addEventListener('pagehide',dismiss);
-  dialog.oncancel=event=>{if(busy==='save')event.preventDefault();};
+  // Close events are queued. Remove this instance before the next open can
+  // mistake a closed dialog for a live one, including when Escape is used.
+  dialog.oncancel=event=>{
+    event.preventDefault();
+    if(busy!=='save')dismiss();
+  };
   dialog.onclose=dispose;
   document.body.append(dialog);
   sync();dialog.showModal();

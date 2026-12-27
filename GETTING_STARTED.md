@@ -1,21 +1,16 @@
-# Start using JARVIS Local 3.2
+# Start using JARVIS Local on Linux
 
-You can open your library and search imported text before choosing a model.
-Add a local chat model when you want answers based on those records. A second
-computer, phone and GPU are optional for this first run.
+Start with a fictional note. You can import it, search for a detail and check
+the source on one Linux computer without a model, GPU or second device.
 
-[Find every screen](USER_GUIDE.md) · [Connect a model and check tool permissions](MODEL_TOOLS.md)
-· [Build apps and find saved files](AI_APPS.md)
+[Install](#1-install-on-linux) · [Open JARVIS](#2-open-the-app-privately) · [Try the sample](#3-find-a-sample-document) · [Connect a model](#4-add-a-local-chat-model) · [Find a feature](UNIFIED.md#navigation-map)
 
 ## 1. Install on Linux
 
 Start in the folder containing `pyproject.toml`. Use your own Linux account
 and a private directory outside any shared folder. You need Python 3.11 or
-newer with `venv`, pip and SQLite with FTS5, plus a browser. The app uses
-Linux file locks, Unix sockets and `/proc`. Native Windows is unsupported.
-A Linux VM is an option to investigate on a Windows computer. Use the
-browser inside the VM. GPU, USB and service integration in a VM or WSL
-have not been verified.
+newer with `venv`, pip and SQLite with FTS5 and JSON, plus a browser. The app uses
+Linux file locks, Unix sockets and `/proc`. This release supports Linux only.
 
 Upgrading from an earlier version? Back up the library, stop the old
 server when idle and install in a new directory. Keep the old installation
@@ -34,19 +29,28 @@ python3 install.py
 .venv/bin/jarvis --version
 ```
 
-Expect `3.2.0`. The installer creates a private `.venv` and checks the
-dependencies and launcher. It leaves existing environments alone. It does
-not download models, initialize your library, scan files or start the server.
+Expect `3.3.0` for this edition. The installer creates a
+private `.venv`, verifies the launcher and leaves existing environments alone.
+It does not download models, initialize your library, scan files or start the
+server. [Open the app](#2-open-the-app-privately) once installation succeeds.
+
 If Python cannot create the environment, install the matching `venv` package
 with `ensurepip` through your distribution. If `.venv` already exists, check
 its version or use a fresh release folder. Keep the old installation intact.
+
+<details>
+<summary>Optional features and alternative installation methods</summary>
+
+### Optional desktop, creative and guest tools
+
+Use `python3 -IB scripts/setup_extras.py doctor` to check available tools without starting a service. Follow [Optional setup](OPTIONAL_SETUP.md) to install the GNOME helper, mod and scene starters or service definitions for compatible Frame Studio and Model Chat installations. These steps are separate from the core install.
 
 ### Optional Compute setup
 
 The normal install includes the **Compute** workspace. Keep the extracted
 project folder for setup scripts. You can try a compression test on another
 Linux PC without a model, a wallet or third-party miners. Follow
-[Enroll a PC](COMPUTE.md#enroll-a-pc), then open **Compute → Offline
+[Enroll a PC](COMPUTE.md#enroll-a-pc), then open **More tools → Compute → Offline
 benchmark**. Agent and Compute permissions are independent.
 
 The [laptop](COMPUTE.md#spare-laptop-compute) and
@@ -85,6 +89,8 @@ uses your own pip settings and skips the installer's safeguards.
 Run later commands from the project folder. In a new terminal, repeat any
 environment settings you chose.
 
+</details>
+
 ## 2. Open the app privately
 
 On a **new installation**, initialize the database and start the web app
@@ -100,8 +106,11 @@ printed in the terminal. It contains a credential. Never share it, include it
 in screenshots or paste it into an issue. The server listens on this computer
 at `127.0.0.1`, normally on port `8765`. Do not forward the port.
 
-Open **Home**. An unavailable model is expected if you have not set one up.
-Check the folder shown in **Library → Inbox and files → Imports** before you scan anything.
+Start on **Home**. An unavailable model is expected on a fresh installation.
+Open **More tools → Inbox** and check the folder before scanning. This
+shortcut opens **Library → Inbox and files → Imports**. On a narrow screen,
+open the menu at the top left to see the sidebar.
+
 Use **Ctrl+C** in the terminal to stop the server, including before restarting
 it with different settings. Closing the browser leaves the server running.
 
@@ -118,25 +127,18 @@ existing data.
 
 ## 3. Find a sample document
 
-On a new installation choose **Home → Try a sample note**. Review the
-fictional note and choose **Upload to inbox**. After indexing, search
-for `Fernlight` in **Library → Browse → Search**. If automatic scanning is
-paused, use **Scan inbox now** in an otherwise empty test inbox. Open **More
-tools** in the sidebar for **Inbox**, **Models**, **Tokens** and **Tools**.
-Press **Ctrl+K** to find a feature by name.
+1. On **Home**, choose **Try a sample note**, then **Upload to inbox**.
+2. With automatic imports paused, choose **Scan inbox now**. A manual
+   scan checks the **whole inbox**. Start with an empty folder so only
+   the sample gets indexed.
+3. Choose **Search for Fernlight** when it appears. You can also open
+   **Library → Browse → Search** and enter `Fernlight`. Open
+   `fernlight-trail.txt` and check that the trail starts at the blue footbridge.
 
-To test with a file of your own instead, try the following steps.
-
-1. Save a plain text file containing “The garden contains silvermaple flowers”
-   in the inbox. For this test use an empty inbox with only the sample file.
-2. In **Library → Inbox and files → Imports**, choose **Scan inbox now**. A manual scan checks
-   the whole inbox, including when automatic watching is off.
-3. In **Library → Browse → Search**, search for `silvermaple`. Open the hit and verify
-   the sentence and source filename. You can also search from a second
-   terminal without loading an embedding model.
+Try the same search from another terminal in the installation folder.
 
 ```bash
-.venv/bin/jarvis search silvermaple --text-only
+.venv/bin/jarvis search Fernlight --text-only
 ```
 
 When ready for automatic discovery, stop the first server and start
@@ -146,6 +148,13 @@ It covers service-specific downloads, account matching and what remains
 after a file leaves the inbox. Importing does not train a model.
 
 ## 4. Add a local chat model
+
+On **Home**, select **Choose model** beside Shortcuts. If Chat has no model
+yet, select **Recommend a model** there. You can also press **Ctrl K** and
+search for **Recommend a model** from any main screen. Choose everyday use,
+speed or coding. [Read the estimate](MODEL_TOOLS.md#pick-a-model-for-this-pc)
+and check the suggested size and quant before downloading. If an installed
+model is ready, choose **Use in chat**. No download is required for the demo.
 
 For a first chat, use a locally installed Ollama server on the same Linux
 computer. JARVIS defaults to `http://127.0.0.1:11434`. Keep it on loopback
@@ -162,11 +171,12 @@ need one chat model to begin.
 .venv/bin/jarvis ask "Give me a one-sentence greeting." --model qwen3.5:4b --no-stream
 ```
 
-Open **Settings → Models and tools → Models** and choose **Refresh availability**.
-Start a new **Chat** and select the same model below the message box. Use
-**Inbox** to search for `Fernlight` or `silvermaple`, choose **Ask about
-this** and ask for a one-sentence summary. Check the source behind the answer.
-Model quality and tool support vary.
+Open **Settings → Choose model → Refresh availability**. Choose
+**New conversation** and select your installed model below the message
+box. Ask “Where does the Fernlight trail start in my imported note?”
+Open **Sources** and compare the answer with the original note.
+
+If your model is missing, check the [model setup and tool guide](MODEL_TOOLS.md).
 
 - **A larger model** such as `qwen3.5:9b` is an option if your machine can
   run it. The automatic router can choose different installed models. For a
@@ -175,12 +185,10 @@ Model quality and tool support vary.
 - **Text search** works on its own. Optional semantic search uses a local
   embedding model, configured by `JARVIS_EMBED_MODEL` and defaulting to
   `embeddinggemma`.
-- **Native Qwen 4** uses a separately installed llama.cpp runner, specific
+- [**Native Qwen 4 setup**](MODEL_TOOLS.md#native-qwen-4) uses a separately installed llama.cpp runner, specific
   GGUF shards and verification metadata. The Python package does not
   provide them. The agent panel's laptop coordinator requires its native
-  Qwen 4 profile. **Build here** and the laptop option in **Chat with models**
-  use the native setup too. Start in ordinary **Chat** if you installed
-  only Ollama.
+  Qwen 4 profile. Regular Ollama chat works independently of that feature.
 
 ```bash
 JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
@@ -188,8 +196,8 @@ JARVIS_AUTO_ROUTE=0 JARVIS_CHAT_MODEL=qwen3.5:4b .venv/bin/jarvis serve --open
 
 ### How many tokens can this computer use?
 
-Open **Settings → Models and tools → Tokens**, pick an installed model and
-choose **Check hardware**.
+Open **Settings → Token limits**, pick an installed model and choose
+**Check hardware**.
 This reads local hardware and model metadata without loading the model,
 sending a prompt or changing your settings. **Loaded window** shows the
 runner's current allocation when available. **Estimated fresh load** uses
@@ -201,16 +209,12 @@ form. Check the scope before choosing **Save allocation**. The native
 setting covers both Qwen 4 profiles. The shared setting applies to all
 models using that default. The reply budget is part of the total window.
 
-## 5. Try agents and builds when ready
+## 5. Choose an agent
 
-For temporary conversations use **Chat → Chat with models**. **One model**
-uses native Qwen on the host. **All three** uses that model and two enrolled
-PCs. **Shared model** is experimental and requires a separate private
-launcher that the public release does not include. Pairing PCs alone will
-not enable it. See [what each mode shares](USER_GUIDE.md#chat-with-models).
-
-Select **Agents** in the sidebar. **Devices** shows the model, availability
-and capabilities of each registered device. **Refresh** updates the roster.
+For a first local chat with Ollama, you can skip this step. For a task
+with the native Qwen coordinator or a paired worker, select **Agents**.
+**Devices** shows the model, availability and capabilities of each
+registered device. **Refresh** updates the roster.
 The app checks for changes while this page is visible and idle. Choose a
 ready device, use **Try an example**, read the recipient and select **Run task**.
 The task box is separate from chat. No other computer is required for normal chat.
@@ -232,20 +236,20 @@ of completed replies. Edit it and select **Run task** when ready. Reconnecting
 to the service never submits the task a second time. Restarting the service
 clears in-memory task results. Save any answers you need first.
 
-Use the clock selector beside the task mode to choose 1, 2, 5, 15 or
-30 minutes, or 1, 2 or 4 hours. The limit includes the final review.
-**Build here** and individual approvals have their own timers.
+Use the clock menu beside the work mode to choose 1, 2, 5, 15 or 30 minutes,
+or 1, 2 or 4 hours. Longer limits apply to the team task including review.
+**Build here** and individual approval requests have their own timers.
 The default is 15 minutes for the whole task. At the limit JARVIS requests
 cancellation. Check the device before retrying because it may still be finishing.
 
 - **Laptop only** and multi-agent synthesis need the native Qwen 4 SC117
   profile. If you only installed Ollama, start in **Chat** instead.
-- **Manage PCs** opens **Settings → Devices → Computers**. First use the
-  [Linux worker kit](deploy/agents/README.md) on a trusted PC. JARVIS discovers
-  up to eight registrations locally. It does not scan the network.
-  Choose **Check** to verify the worker without sending a task. **Enable**
-  verifies it again before making it available. **Pause** blocks new tasks.
-  To retire a PC, follow the removal guide in the kit.
+- Choose **PC roles → Add PC** and [follow the three pairing steps](ADD_PC.md).
+  Select **Run an AI model** only if the other machine has a supported model
+  and runtime. For an existing registration, **Check** verifies the PC and
+  **Pause** blocks new tasks. **Load AI** and **Unload AI** are available on
+  PCs with paired role permissions. No need to leave a draft or prepare a
+  second kit each time. For manual setup see the [worker guide](deploy/agents/README.md).
 - **iPhone setup** opens **Settings → Devices → iPhone**. Follow the
   [phone guide](PHONE_AGENT.md) to load a compatible text model and start
   its local server manually in OnDevice. Keep the app open and the phone
@@ -258,12 +262,6 @@ cancellation. Check the device before retrying because it may still be finishing
 **Save team** remembers the selection in this browser. Check the recipients
 again each time you send.
 
-For a first program, open **Agents → Build here** with a specific filename
-and test in your request. Check every proposed write. **My builds** in
-Chat or Agents shows the saved files. For a form that runs inside JARVIS,
-choose **Build AI app** instead. The [app guide](AI_APPS.md) explains which
-actions need a model and how to reopen a design.
-
 ### Optional outside review
 
 In **Agents**, choose **Use subscription** to review the task with Codex
@@ -274,6 +272,8 @@ For local work, leave the laptop in charge and select only trusted devices.
 
 ## 6. Keep control of your data
 
+- Check the web preview before sending a private question. If JARVIS
+  proposes a web search, choose **Turn off** to keep the query local.
 - Review each proposed action before approving it. To restrict chat tools,
   launch with `JARVIS_TOOL_POLICY=read-only`. This setting does not disable
   the separate import watcher. Sandbox commands require Bubblewrap,
@@ -292,7 +292,7 @@ For local work, leave the laptop in charge and select only trusted devices.
 | --- | --- |
 | Browser asks for access | Use the private link from the current server terminal. |
 | Port already in use | Check whether JARVIS is already running. For a different port, use `.venv/bin/jarvis serve --port 8766 --open`. |
-| Model absent or unavailable | Run `.venv/bin/jarvis doctor` and `ollama list`. The diagnostic checks several optional models and can exit with status 1 even when your chosen model works. |
+| Model absent or unavailable | Run `.venv/bin/jarvis doctor` and `ollama list`. With a native Qwen policy the diagnostic checks the selected checkpoint and the embedding model. Old Ollama chat models are optional. |
 | No search result | Check the inbox path, import status and warnings. Try the text-only command above. |
 | `no such module: fts5` | Use a Python installation linked to SQLite with FTS5 support and recreate the virtual environment. |
 

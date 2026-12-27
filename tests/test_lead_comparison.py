@@ -88,7 +88,10 @@ class DecisionTests(test_cloud_team.TeamFixture):
         self.post.assert_not_called()
 
     def test_conflict_uses_final_review_without_an_extra_worker_call(self):
-        result = self.exercise("[938]", dict(spruce="[1]", birch="[2]"))
+        # A random job ID can contain any short sequence of decimal digits.
+        marker = "draft-only-sprig"
+        draft = json.dumps([marker])
+        result = self.exercise(draft, dict(spruce="[1]", birch="[2]"))
         self.assertEqual(result["answer"], "[2]")
         self.assertEqual(result["laptop_check"], "used")
         checks = result["lead_checks"]
@@ -96,12 +99,12 @@ class DecisionTests(test_cloud_team.TeamFixture):
         self.assertFalse(checks["final_matches_laptop"])
         self.assertEqual(checks["final_matches_workers"], 1)
         self.assertFalse(checks["agreement"])
-        self.assertNotIn("938", json.dumps(result))
+        self.assertNotIn(marker, json.dumps(result))
         self.assertEqual(self.laptop.call_count, 2)
         self.assertEqual(self.worker.call_count, 2)
         prompt = self.laptop.call_args.args[0]
         self.assertIn("Recompute", prompt)
-        self.assertIn("[938]", prompt)
+        self.assertIn(json.dumps(draft), prompt)
         self.assertNotIn("spruce", prompt)
 
     def test_disagreement_is_not_decided_by_majority(self):
@@ -173,7 +176,11 @@ class DecisionTests(test_cloud_team.TeamFixture):
 
         def local(prompt, **kwargs):
             if kwargs.get("draft"):
-                return {"answer": "[43409]", "generated_tokens": 101, "token_limit": 768}
+                return {
+                    "answer": '["draft-only-orchid"]',
+                    "generated_tokens": 101,
+                    "token_limit": 768,
+                }
             return {"answer": "[8]"}
 
         original = self.team.get
@@ -196,7 +203,7 @@ class DecisionTests(test_cloud_team.TeamFixture):
                 gate.set()
             job = task.result(timeout=2)
         self.assertTrue(witness)
-        self.assertNotIn("43409", json.dumps(witness))
+        self.assertNotIn("draft-only-orchid", json.dumps(witness))
         self.assertEqual(witness[0]["laptop_check_generated_tokens"], 101)
         self.assertEqual(job["laptop_check"], "used")
 

@@ -30,6 +30,19 @@ def _room_for_idle(window):
     ) >= LARGE_MIN_TOTAL_GIB and available >= LARGE_MIN_AVAILABLE_GIB
 
 
+def _usable(turn):
+    # A deadline or low-memory kill can precede the child's exit status.
+    # Never advertise or lend that socket during the watcher's next tick.
+    pressure = getattr(turn, "pressure", None)
+    return (
+        not turn.cancel.is_set()
+        and not getattr(turn, "_runner_expired", False)
+        and (pressure is None or not pressure.is_set())
+        and turn.process is not None
+        and turn.process.poll() is None
+    )
+
+
 def _sidecar(database, create=False):
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
     if create:
@@ -93,7 +106,7 @@ class WarmSlot:
         with self.lock:
             if shutdown:
                 self.closed = True
-            if model is not None and (not self.turn or self.turn.model != model):
+            if model is not None and self.turn and self.turn.model != model:
                 raise ValueError("This model is no longer loaded. Refresh Runtime.")
             self._release()
 
@@ -109,7 +122,7 @@ class WarmSlot:
 
     def snapshot(self):
         with self.lock:
-            if self.turn:
+            if self._live():
                 info = {
                     "name": self.turn.model,
                     "context_tokens": self.turn.window,
@@ -125,12 +138,7 @@ class WarmSlot:
         return self.seconds
 
     def _live(self):
-        return (
-            self.turn is not None
-            and self.turn.process.poll() is None
-            and not self.turn.cancel.is_set()
-            and self.until > time.monotonic()
-        )
+        return self.turn is not None and self.until > time.monotonic() and _usable(self.turn)
 
     def _matches(self, model, budget, adapter):
         turn = self.turn
@@ -227,9 +235,7 @@ class WarmSlot:
 
     def park(self, conversation, turn):
         if (
-            turn.cancel.is_set()
-            or not turn.process
-            or turn.process.poll() is not None
+            not _usable(turn)
             or getattr(turn, "cpu", True)
             or self.seconds <= 0
             or (
@@ -288,8 +294,7 @@ class WarmSlot:
                     now = time.monotonic()
                     if (
                         now >= self.until
-                        or self.turn.process.poll() is not None
-                        or self.turn.cancel.is_set()
+                        or not _usable(self.turn)
                         or os.fstat(self.lease.fileno()).st_mtime_ns != stamp
                     ):
                         break

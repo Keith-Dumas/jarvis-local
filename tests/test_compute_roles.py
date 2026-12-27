@@ -101,6 +101,75 @@ class SwitchTests(test_qwen_warm.WarmWebFixture):
         self.assertEqual(view["agent"], "birch")
         return dict(role=role, device="cedar", confirmed=True, revision=view["revision"])
 
+    def test_service_power_change_excludes_role_switch_until_acknowledged(self):
+        action = self.action()
+        with patch.object(self.app.team.inventory, "powering", "birch"):
+            self.api("compute/role", action, 400)
+            self.assertFalse(self.calls)
+            self.assertFalse(self.state.exists())
+        self.api("compute/role", action)
+        self.assertEqual(self.calls, ["ai"])
+
+    def test_remote_pause_blocks_load_and_retry_but_allows_explicit_unload(self):
+        team = self.app.team
+        first = self.action()
+        team.pause_remote(True)
+        self.api("compute/role", first, 403)
+        self.assertFalse(self.state.exists())
+        self.exchange.assert_not_called()
+        team.pause_remote(False)
+        self.api("compute/role", first)
+        team.pause_remote(True)
+        self.api("compute/role", self.action(), 403)
+        self.assertTrue(self.agents._read("birch")["enabled"])
+        self.api("compute/role", self.action("compute"))
+        self.assertFalse(self.agents._read("birch")["enabled"])
+        self.assertEqual(self.calls, ["ai", "compute"])
+        self.assertEqual(self.health.call_count, 1)
+
+    def test_revoke_during_load_does_not_publish_even_after_resuming(self):
+        team = self.app.team
+
+        def revoke(root, item, body, cancel, timeout):
+            self.assertFalse(cancel.is_set())
+            result = self.remote(root, item, body, cancel, timeout)
+            team.pause_remote(True)
+            team.pause_remote(False)
+            self.assertTrue(cancel.is_set())
+            return result
+
+        self.exchange.side_effect = revoke
+        self.api("compute/role", self.action(), 403)
+        self.health.assert_not_called()
+        self.assertIsNone(self.m.switching)
+        self.assertEqual(compute_roles._pair(self.hub, "cedar").mode, "pending")
+        self.assertFalse(self.agents._read("birch")["enabled"])
+        self.assertFalse(self.m.registry._read("cedar")["enabled"])
+        self.exchange.side_effect = self.remote
+        self.api("compute/role", self.action())
+        self.assertTrue(self.agents._read("birch")["enabled"])
+
+    def test_revocation_during_model_verification_prevents_publication_or_retry(self):
+        team = self.app.team
+        for healthy in (True, False):
+            with self.subTest(healthy=healthy):
+
+                def revoke(*args):
+                    team.pause_remote(True)
+                    if healthy:
+                        return self.verify(*args)
+                    raise ValueError("offline")
+
+                self.health.reset_mock()
+                self.health.side_effect = revoke
+                self.api("compute/role", self.action(), 403)
+                self.assertFalse(self.agents._read("birch")["enabled"])
+                self.assertFalse(self.m.registry._read("cedar")["enabled"])
+                self.assertIsNone(self.m.switching)
+                self.api("compute/role", self.action(), 403)
+                self.health.assert_called_once()
+                team.pause_remote(False)
+
     def test_switch_while_stopped_verifies_model_and_preserves_permissions(self):
         marker = self.marker.read_bytes()
         self.api("compute", test_compute.STOP)
@@ -136,6 +205,37 @@ class SwitchTests(test_qwen_warm.WarmWebFixture):
         self.api("compute/role", self.action())
         self.api("compute/role", self.action("compute"))
         self.assertFalse(self.m.registry._read("cedar")["enabled"])
+
+    def test_settings_power_shortcuts_require_current_paired_registration(self):
+        def settings():
+            row = self.api("agents/inventory")["pcs"][0]
+            for private in (self.ai["target"], self.token, self.pc["token"]):
+                self.assertNotIn(private, json.dumps(row))
+            self.assertNotIn("kind", row)
+            return row
+
+        restricted = {"Authorization": "Bearer " + self.app.agent_token}
+        self.assertEqual(self.request("/api/agents/inventory", None, restricted)[0], 403)
+        pc = settings()
+        self.assertEqual((pc["state"], pc["compute_id"]), ("dedicated", "cedar"))
+        self.assertEqual(pc["switch_expires"], self.pc["expires"])
+        for path in ("team-chat/devices", "prompt-studio/devices"):
+            candidate = self.api(path, {})["devices"][0]
+            self.assertEqual(candidate["compute_id"], "cedar")
+            self.assertEqual(candidate["switch_expires"], self.pc["expires"])
+            self.assertEqual(candidate["revision"], pc["revision"])
+        self.exchange.assert_not_called()
+        self.health.assert_not_called()
+        self.api("compute/role", self.action())
+        self.exchange.reset_mock()
+        self.health.reset_mock()
+        pc = settings()
+        self.assertEqual((pc["state"], pc["compute_id"]), ("enabled", "cedar"))
+        self.assertEqual(pc["switch_expires"], self.pc["expires"])
+        self.key.write_bytes(b"rotated")
+        self.assertNotIn("switch_expires", settings())
+        self.exchange.assert_not_called()
+        self.health.assert_not_called()
 
     def test_offline_recovery_is_private_and_uses_the_earlier_expiry(self):
         status = self.api("compute/role", self.action())
@@ -182,7 +282,15 @@ class SwitchTests(test_qwen_warm.WarmWebFixture):
             {"Origin": "https://other.invalid"},
         ):
             self.assertEqual(self.request("/api/compute/role", req, headers)[0], 403)
-        self.api("compute/role", status=403)
+        cached = self.api("compute/role")
+        self.assertEqual(set(cached), {"remote_paused", "devices"})
+        self.assertNotIn(self.token, str(cached))
+        self.assertEqual(
+            self.request(
+                "/api/compute/role", None, {"Authorization": "Bearer " + self.app.agent_token}
+            )[0],
+            403,
+        )
         for bad in (
             dict(req, role="start"),
             dict(req, device="../cedar"),

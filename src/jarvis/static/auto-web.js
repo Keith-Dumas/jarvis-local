@@ -48,6 +48,10 @@ window.jarvisAutoWeb = function jarvisAutoWeb(value) {
       /\b(?:sk-|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AKIA|AIza)[\w.-]{8,}/i.test(line) ||
       /(?:\+?\d[\s().+-]*){7,}/.test(line)) return '';
   if (/^(?:please )?(?:download|install|build|open|run|start|stop|check (?:the )?(?:logs|files|inbox|server))\b/i.test(line)) return '';
+  // Named notes often refer to local material, even without the word "my".
+  // Keep public release notes searchable without treating all notes as public.
+  const subject = line.replace(/\b(?:release|patch) notes?\b/gi, '');
+  if (/\b(?:notes?|notebooks?|diar(?:y|ies)|meeting minutes|transcripts?|journal entries)\b/i.test(subject)) return '';
   if (explicit) return explicit[1].trim();
   const fresh = /\b(?:latest|today(?:['’]s)?|tonight|tomorrow|yesterday|now|recent(?:ly)?|current(?:ly)?|upcoming|live|breaking|newest|this (?:week|season|month|year)|news|weather|forecast|stock price|exchange rate|standings|schedule|release date|opening hours|changelog|documentation|sources|reviews|results|headlines|prices)\b/i;
   const factual = /^(?:(?:who|when|where|which|what|why) (?:is|are|was|were|did|does|has|won|makes|causes|happened)|(?:who|when|where|what|how)['’]s|how (?:many|much|old|fast|long|tall|far|does|did|to)|compare|best|tell me about|show me|verify|fact[- ]check)\s+.{3,}/i;

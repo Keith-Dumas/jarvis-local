@@ -124,7 +124,12 @@ class _Turn:
         return self.cancelled() or time.monotonic() >= self.deadline
 
     def wait(self, timeout):
-        self.abort.wait(min(timeout, max(0, self.deadline - time.monotonic())))
+        end = time.monotonic() + timeout
+        while not self.is_set():
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            self.abort.wait(min(remaining, 0.05))
         return self.is_set()
 
 
@@ -134,6 +139,7 @@ class TeamChat:
     def __init__(self, app):
         self.app = app
         self._turn = self._running = None
+        self._generation = 0
         self._timer = None
         self._closed = False
         self.selected = frozenset()
@@ -180,6 +186,7 @@ class TeamChat:
         subscription_lead.checked_text(app, text)
         with app.lock, app.team.lock:
             self._available(previous, peers, parallel)
+            gen = self._generation
             gate = app.team.remote_access() if peers else None
         if not agents.qwen4.assets(agents.MODEL):
             raise ValueError("Laptop Qwen unavailable. Check Models first.")
@@ -223,6 +230,8 @@ class TeamChat:
         app.learning.yield_to_chat()
         with app.lock, app.team.lock:
             self._available(previous, peers, parallel)
+            if gen != self._generation:
+                raise ValueError(_EXPIRED)
             if gate is not None:
                 app.team.remote_access(gate)
             old = self._turn if previous else None
@@ -254,10 +263,14 @@ class TeamChat:
             if self._timer:
                 self._timer.cancel()
                 self._timer = None
+            prior_key = self._turn.key if self._turn else None
             self._turn = self._running = turn
+            self._generation += 1
             self.selected = frozenset(peers)
             app.active = "team-chat"
-            return {"id": turn.key}
+        if prior_key:
+            app.warm.forget_conversation("team-" + prior_key)
+        return {"id": turn.key}
 
     def _ask(self, turn, name, ask=None):
         app = self.app
@@ -376,8 +389,13 @@ class TeamChat:
                                     status="error", message=agents._worker_error("local", exc)
                                 )
         finally:
+            stale = False
             with app.lock:
+                if self._turn is not turn or turn.cancelled():
+                    stale = True
                 self._settle(turn)
+            if stale:
+                app.warm.forget_conversation("team-" + key)
 
     def _settle(self, turn):
         """Release this reservation while holding the application lock."""
@@ -423,8 +441,10 @@ class TeamChat:
 
     def _expire(self, key):
         with self.app.lock:
-            if self._turn and self._turn.key == key:
-                self._clear()
+            if not self._turn or self._turn.key != key:
+                return
+            self._clear()
+        self.app.warm.forget_conversation("team-" + key)
 
     def _clear(self):
         if self._timer:
@@ -432,18 +452,24 @@ class TeamChat:
             self._timer = None
         if self._turn:
             turn, self._turn = self._turn, None
+            self._generation += 1
             turn.abort.set()
             if turn.queued:
                 self._settle(turn)
 
     def status(self, key, action="status"):
+        if action == "forget":
+            with self.app.lock:
+                turn = self._turn
+                if not turn or key != turn.key:
+                    raise ValueError(_EXPIRED)
+                self._clear()
+            self.app.warm.forget_conversation("team-" + key)
+            return {"status": "forgotten"}
         with self.app.lock:
             turn = self._turn
             if not turn or key != turn.key:
                 raise ValueError(_EXPIRED)
-            if action == "forget":
-                self._clear()
-                return {"status": "forgotten"}
             if action == "cancel" and turn.status == "running":
                 turn.abort.set()
                 if turn.queued:
@@ -458,7 +484,10 @@ class TeamChat:
     def close(self):
         with self.app.lock:
             self._closed = True
+            key = self._turn.key if self._turn else None
             self._clear()
+        if key:
+            self.app.warm.forget_conversation("team-" + key)
 
 
 def route(handler, method, path):

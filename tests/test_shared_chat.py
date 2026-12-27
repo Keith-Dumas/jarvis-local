@@ -61,6 +61,20 @@ class SharedTests(unittest.TestCase):
         self.stages = ["worker1", "worker2", "connected"]
         self.broken = False
 
+    def test_shutdown_joins_role_thread_outside_lock(self):
+        thread = Mock()
+        seen = []
+
+        def join():
+            seen.append((self.app.lock.locked(), self.chat.stop.is_set(), self.chat.closed))
+
+        thread.join.side_effect = join
+        self.chat.thread = thread
+        self.addCleanup(setattr, self.chat, "thread", None)
+        self.chat.shutdown()
+        self.assertEqual(seen, [(False, True, True)])
+        thread.join.assert_called_once_with()
+
     @contextmanager
     def pipe(self, folder):
         r1, w1 = os.pipe()
@@ -108,6 +122,18 @@ class SharedTests(unittest.TestCase):
                 return row
             time.sleep(0.01)
         self.fail(row)
+
+    def test_power_change_serializes_shared_launch_but_ordinary_checks_do_not(self):
+        self.app.team.inventory = NS(powering="worker")
+        with self.assertRaises(ValueError):
+            self.chat.handle("ask", START)
+        self.assertFalse(self.chat.busy())
+        self.change.assert_not_called()
+        self.app.team.inventory.powering = None
+        job = self.chat.handle("ask", START)
+        self.wait(job, "ready")
+        self.chat.handle("close", {"id": job["id"]})
+        self.wait(job, "idle")
 
     def test_one_load_followup_and_close(self):
         first = self.chat.handle("ask", START)

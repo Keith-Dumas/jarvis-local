@@ -17,7 +17,6 @@ def check(page, f, narrow):
     errors, requests = [], []
     source = f.workspace / "example.py"
     original = """raise RuntimeError('never run <img src=x onerror=alert(1)>')"""
-    source.write_text(original)
     local = dict(
         id="laptop",
         kind="local",
@@ -38,16 +37,29 @@ def check(page, f, narrow):
     page.route("**/api/agents", lambda r: r.fulfill(json={"agents": [local], "job": None}))
     page.goto(f.server.origin + "/#token=" + f.app.token)
     page.locator("#home-build").click()
-    expect(page.locator("#agent-prompt")).to_be_focused()
-    page.locator("#agent-prompt").fill("Build a Forge mod")
+    editor = page.locator("#agent-prompt")
+    expect(editor).to_be_focused()
+    editor.fill("Build a Forge mod")
     expect(page.locator("#agent-build-here")).to_have_class(re.compile("suggest-build"))
+    expect(page.locator("#agent-build-here")).to_be_in_viewport(ratio=1)
+    editor.press("Control+Shift+Enter")
+    expect(page.locator("#agent-builder")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#agent-builder")).to_have_count(0)
+    page.locator("#agent-window-toggle").click()
+    page.locator("#agent-my-builds").click()
+    shelf = page.locator("#build-shelf")
+    shelf.get_by_role("button", name="Build software").click()
+    expect(page.locator("#agent-window")).to_be_hidden()
+    expect(editor).to_be_focused()
+    expect(editor).to_have_value("Build a Forge mod")
+    source.write_text(original)
     open_workspace(page, "home")
     page.locator("#home-build").click()
     expect(page.locator("#agent-prompt")).to_have_value("Build a Forge mod")
     assert not requests
     if narrow:
         page.locator("#agent-window-toggle").click()
-    editor = page.locator("#agent-prompt")
     editor.fill("Preserve this independent task")
     mode = page.locator("#agent-mode")
     mode.select_option("lead")
@@ -62,7 +74,6 @@ def check(page, f, narrow):
         field = page.locator("#quick-dialog input")
         field.fill("My builds")
         field.press("Enter")
-    shelf = page.locator("#build-shelf")
     card = shelf.locator("article").filter(has_text="example.py")
     preview = card.get_by_role("button", name="Preview source")
     preview.click()
@@ -161,6 +172,33 @@ def check(page, f, narrow):
             expect(page.locator("#messages")).to_contain_text("Saved in")
         expect(editor).to_have_value("Preserve this independent task")
         assert not errors, errors
+
+    # A remaining parent dialog used to swallow these handoffs.
+    open_workspace(page, "agents")
+    for folder, name, action, title in [
+        ("Dusk-Grove-1234abcd", "Grove.obj", "Export 3D model", "Export 3D model"),
+        ("Mod-demo-1234abcd", "PrivateMod.java", "Edit mod", "Minecraft mods"),
+    ]:
+        project = f.workspace / folder
+        project.mkdir()
+        (project / name).touch()
+        page.locator("#agent-window-toggle").click()
+        page.locator("#agent-my-builds").click()
+        button = shelf.get_by_role("button", name=action)
+        if name == "PrivateMod.java":
+            with page.expect_request("**/api/desktop/mod-read") as read:
+                button.click()
+            assert read.value.post_data_json == {"folder": folder}
+        else:
+            button.click()
+        expect(page.locator("#agent-window")).to_be_hidden()
+        expect(page.locator("#hub-title")).to_have_text(title)
+        expect(page.locator("#desktop-hub")).to_be_visible()
+        if name == "Grove.obj":
+            expect(page.locator("#desktop-hub")).to_contain_text(folder)
+        page.locator("#hub-close").click()
+        expect(editor).to_have_value("Preserve this independent task")
+    assert not errors, errors
 
 
 def main():

@@ -21,10 +21,11 @@ function refreshModelPower(){}
 const settings={
  models:['jarvis-qwen4:latest'],native_default:false,
  token_budget:{context_tokens:16384,response_tokens:1024},
- qwen4_budget:{context_tokens:131072,response_tokens:8192},
+ qwen4_budget:{context_tokens:131072,response_tokens:65536},
  qwen4_limit:1048576,qwen4_context_max:262144,
  hardware:{gpus:[]},token_recommendations:[],
- token_limits:{context_min:1024,context_max:131072,response_min:128,response_max:32768}
+ token_limits:{context_min:1024,context_max:131072,response_min:128,response_max:32768,
+               qwen4_response_max:65536,qwen4_fit_above:32768}
 };
 let block=false,fail=false,writes=[],resolveLoad,rejectLoad;
 async function api(path,body){
@@ -71,7 +72,21 @@ def check(browser, width):
     estimate.click()
     expect(scope).to_have_value("qwen4")
     expect(context).to_have_value("262144")
-    expect(reply).to_have_value("8192")
+    # The shared scope has a lower cap. The estimate must validate using
+    # Qwen limits and preserve both saved and in-progress reply values.
+    expect(reply).to_have_attribute("max", "65536")
+    expect(reply).to_have_value("65536")
+    reply.fill("50000")
+    estimate.click()
+    expect(reply).to_have_value("50000")
+    page.evaluate("settings.qwen4_context_max=32768")
+    estimate.click()
+    expect(context).to_have_value("32768")
+    expect(reply).to_have_value("50000")
+    expect(page.locator("#token-room")).to_contain_text("below the context")
+    save.click()
+    assert not page.evaluate("writes")
+    page.evaluate("settings.qwen4_context_max=262144")
     reply.fill("4096")
     estimate.click()
     expect(reply).to_have_value("4096")
@@ -85,7 +100,8 @@ def check(browser, width):
     expect(result).to_contain_text("Unsaved")
     page.evaluate("block=false")
     discard.click()
-    expect(reply).to_have_value("8192")
+    expect(reply).to_have_value("65536")
+    reply.fill("8192")
     context.fill("8192")
     save.click()
     expect(result).to_contain_text("below")

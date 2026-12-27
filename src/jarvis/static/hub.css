@@ -4,7 +4,7 @@
 #home-dialog .hub-actions #home-mods > svg:first-child {color:var(--mint)}
 #home-dialog .hub-actions .home-choice > svg:first-child {flex:none}
 #home-dialog .hub-actions {
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px;
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:9px;
 }
 #home-dialog .hub-actions .home-choice {
   display:flex; align-items:center; flex-direction:row; padding:14px;
@@ -27,10 +27,14 @@
   #home-dialog .hub-actions .home-choice > svg:last-child { display:none; }
 }
 @container (max-width:500px){
-  #home-dialog .hub-actions .home-choice { flex-direction:column; align-items:flex-start; gap:7px; padding:12px; }
-  #home-dialog .hub-actions .home-choice > svg:first-child { padding:5px; }
-  #home-dialog .hub-actions strong { font-size:15px; }
-  #home-dialog .hub-actions small { font-size:13px; }
+  #home-dialog .hub-actions .home-choice { gap:7px; padding:10px 8px; min-height:68px; }
+  #home-dialog .hub-actions .home-choice > .ui-icon:first-child { padding:4px; width:17px; height:17px; border-radius:7px; }
+  #home-dialog .hub-actions strong { font-size:14px; }
+  #home-dialog .hub-actions small { font-size:12px; }
+}
+@container (max-width:350px) {
+  #home-dialog .hub-actions .home-choice { min-height:56px; }
+  #home-dialog .hub-actions .home-choice small { display:none; }
 }
 #desktop-hub {
   background:var(--bg); color:var(--text); padding:0; width:min(580px,96vw);
@@ -85,3 +89,13 @@
 #desktop-hub .mod-actions p {flex:1 0 100%;color:var(--text);font-weight:600;}
 #desktop-hub:has(.hub-status:not(:empty)) .mod-actions {position:static;}
 #desktop-hub .mod-recipe :is(input,button) {scroll-margin-block:100px;}
+#home-dialog #home-advisor {
+ display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 12px;
+ min-height:39px; border-radius:10px; background:var(--panel); color:var(--accent); border:1px solid var(--line);
+}
+#home-dialog #home-advisor:hover { background:var(--hover); border-color:var(--accent); }
+@container (max-width:560px) {
+ #home-dialog .workspace-launch { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+ #home-dialog .workspace-launch h3 { grid-column:1/-1; }
+ #home-dialog .workspace-launch #home-advisor { min-height:42px; padding-inline:5px; font-size:13px; }
+}

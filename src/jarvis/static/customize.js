@@ -75,7 +75,7 @@
   }
   const open=button('open','Customize JARVIS');
   open.prepend(uiIcon('spark',17));
-  document.querySelector('#settings-view .workspace-heading').append(open);
+  $('settings-shortcuts').append(open);
   const shortcut=button('sidebar','Appearance','workspace-link');
   shortcut.prepend(uiIcon('spark',19));
   shortcut.title='Preview themes, accent colours, spacing and text size';

@@ -406,6 +406,8 @@ def check(page, f):
         expect(auto).to_have_attribute("aria-pressed", "false")
         expect(draft).to_have_value(current)
         new_chat(page)
+        expect(draft).to_have_value("")
+        draft.fill(current)
         draft.press("Enter")
         expect(page.locator("#messages")).to_contain_text("Offline reply")
         expect(button).to_be_enabled()

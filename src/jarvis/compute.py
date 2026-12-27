@@ -291,6 +291,7 @@ class Monitor:
                 trial=trial,
                 devices=devices,
                 stopped=stopped,
+                **({"remote_paused": True} if self.team and self.team.remote_paused else {}),
                 gpu_prep=compute_gpu.snapshot(self.registry, devices, stopped),
                 benchmark=self.trials.benchmark(),
                 jobs=jobs,
@@ -371,6 +372,10 @@ def route(handler, method, path):
         handler._json(_research_control(monitor, body["action"]))
         return True
     if path == "/api/compute/role":
+        if method == "GET" and not getattr(handler, "agent_client", False):
+            handler._json(dict(devices=monitor.snapshot(refresh=False)["devices"],
+                               remote_paused=bool(monitor.team and monitor.team.remote_paused)))
+            return True
         if method != "POST" or getattr(handler, "agent_client", False):
             raise PermissionError("Only the local operator can switch this PC.")
         body = handler._body(maximum=320)

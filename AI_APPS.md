@@ -54,7 +54,8 @@ which defaults to `~/JarvisWorkspace`.
   a matching line. Choose **All files** to return.
 - **Reopen a form.** Look for the app name and choose **Open app**.
 - **Find a missing result.** Inspect the build's saved paths. The browser
-  lists up to 100 supported files, and a moved file or a README can be
+  shows up to 100 recent results, then older AI apps up to 200 entries
+  in total within the scan limit. A moved file or README can be
   outside this list. Check the workspace folder directly. A plan, a reply
   containing code or an unsaved app preview does not create a file.
 

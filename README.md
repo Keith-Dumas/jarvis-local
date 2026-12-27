@@ -7,9 +7,40 @@ draft a tool in **Build software** or build a Minecraft recipe from a form.
 A second computer can check the work. Your library stays available when
 you switch models.
 
-**3.2.0 · Working prototype · Linux · Single user · Personal use license**
+**3.3.0 · Final Linux edition · Single-user prototype · Personal use license**
 
-[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_2.md) · [Licensing](#licensing-and-acquisition-inquiries)
+[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_3.md) · [Licensing](#licensing-and-acquisition-inquiries)
+
+[**Connect another Linux PC**](ADD_PC.md) · [Test it yourself](TESTING.md) · [Windows readiness](WINDOWS_READINESS.md)
+
+![JARVIS Home with saved chat, temporary model comparison, archive search and project shortcuts](docs/home-33.png)
+
+## Start with a question
+
+**Where did we agree to meet?** The [offline demo](#try-the-offline-demo)
+imports a fictional conversation, recognizes a renamed duplicate and finds
+the exact reply. You can try it before downloading a model.
+
+Open **Personal chat** for saved conversations. Choose **New chat** beside
+a conversation title for an empty editor. **Restore draft** takes an unsent
+reply back to its original chat. For separate replies from
+your models, open **Model Chat**. Choose **Settings → Token limits** to
+adjust the budget. Press **Ctrl + K** to find a tool, or use the
+[navigation map](UNIFIED.md).
+
+**Already working on something?** Use **Load** or **Unload** in the top bar
+for the native laptop model. Use **My PCs** or **PC roles** for a second
+machine. Your draft stays on screen. [Pair a Linux PC](ADD_PC.md) for chat,
+document checks or a short offline benchmark.
+
+<details>
+<summary>Phone layouts and pairing</summary>
+
+<img src="docs/phone-33.png" alt="Home on a small screen" width="300"> <img src="docs/pair-33.png" alt="Choose the role for a new computer" width="300"> <img src="docs/chat-33.png" alt="A saved fictional chat with rating buttons" width="300">
+
+</details>
+
+[Measured interface speed, test results and limitations](RELEASE_3_3.md#measured-results) · [Previous edition](RELEASE_3_2.md)
 
 ## Build a first mod
 
@@ -69,7 +100,7 @@ renames the ZIP and scans again. Expect **one import, two messages** and the
 answer **“Meet at Fernlight Bridge at nine.”** The demo prints the exact
 JSON location and removes the temporary library.
 
-To try the interface, run `.venv/bin/jarvis serve --open` and choose
+To try the interface, run `JARVIS_IMPORT_WATCH=0 .venv/bin/jarvis serve --open` and choose
 **Try a sample note**. This starts the regular app with persistent storage.
 [Check the inbox and storage settings](GETTING_STARTED.md) before starting
 it on a machine that already has JARVIS data.
@@ -139,15 +170,17 @@ before running it.
 
 ## Check your installation
 
-In a development environment with the project installed, run the Python suite
-and a fresh wheel check from the repository root. Optional hardware and OCR
+For optional developer tests, install the wheel build tools in the project environment.
+The first line contacts the configured Python package index. Run from the repository root. Optional hardware and OCR
 checks may skip when their local runtimes are unavailable.
 
 ```sh
+.venv/bin/python -m pip install 'setuptools>=75' wheel
 .venv/bin/python -m unittest discover -s tests -q
 .venv/bin/python scripts/verify_fresh_install.py
 ```
 
-The browser checks require Playwright and a compatible Chromium installation.
+[Run the browser checks](TESTING.md) to repeat the saved-chat journey or
+test every browser suite. They require Playwright and a compatible Chromium installation.
 Use a separate disposable test environment. Some benchmark scripts contact
 running models and consume resources. They are not part of normal startup.

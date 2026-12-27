@@ -256,9 +256,13 @@ def _project(files, relative, language, info, binaries, check=None):
 def _inventory(files, items, binaries, checks):
     projects = []
     budget = 4 * 1024 * 1024
+    clipped = False
     for _, relative, language in items:
-        if len(projects) >= _DISPLAY_LIMIT:
-            return projects, True
+        if len(projects) >= _DISPLAY_LIMIT * 2 or (
+            len(projects) >= _DISPLAY_LIMIT and language != "AI app"
+        ):
+            clipped = True
+            continue
         try:
             with files.opened(relative) as fd:
                 info = os.fstat(fd)
@@ -275,7 +279,7 @@ def _inventory(files, items, binaries, checks):
                 projects.append(_project(files, relative, language, info, binaries, check))
         except OSError:
             continue  # vanished, inaccessible, or replaced during the scan
-    return projects, False
+    return projects, clipped
 
 
 def snapshot(agent, *, receipts=True):

@@ -217,6 +217,7 @@ class WebApp:
                 "agent_running": bool(task),
                 "agent_uses_laptop": self.laptop_reserved(),
                 "default_model": default,
+                "installed": bool(default and qwen4.assets(default)),
             }
 
     def load(self, model):
@@ -627,21 +628,74 @@ _ASSETS = frozenset(
     auto-web.js app.js imports.js people.js people.css continuity.js projects.js ocr.js dashboard.js tokens.js shell.js
     ai_apps.js ai_apps.css build_verify.js build_verify.css task_notebook.js task_notebook.css
     write_review.js write_review.css model_chat.js model_chat.css quick_tokens.css simple_nav.css
-    operations.js build_shelf.js build_shelf.css organizer.js instagram-people.js learning.js phone.js computers.js
+    operations.js build_shelf.js build_shelf.css organizer.js instagram-people.js learning.js phone.js computers.js pc_setup.js pc_setup.css
     utilities.css utilities.js hub.js hub.css hub_controls.js mod_workshop.js
     compute.js compute_earnings.js compute_spare.js compute_pool.js compute_gpu.js style.css
     """.split()
 )
 
 
+# The launch page itself stays uncached. Stamp only its allowlisted JS and
+# CSS links, so a warm visit can skip a round trip for each unchanged file.
+_LAUNCH_LINK = re.compile(rb'(<(?:script src|link rel="stylesheet" href)="/)([a-z0-9_.-]+)"')
+
+
+def _asset_stamp(file):
+    stat = file.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=2)
+def _launch_names(file, stamp):
+    # Compute's deferred template holds bare names that its module loader owns.
+    return tuple(
+        name
+        for _, filename in _LAUNCH_LINK.findall(file.read_bytes())
+        if (name := filename.decode()) in _ASSETS and not name.startswith("compute_")
+    )
+
+
+@lru_cache(maxsize=len(_ASSETS))
+def _asset_version(file, stamp):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def _launch_versions(file, stamp):
+    versions = []
+    for name in _launch_names(file, stamp):
+        asset = file.parent / name
+        try:
+            digest = _asset_version(asset, _asset_stamp(asset))
+        except FileNotFoundError:
+            # Preserve the original unversioned URL during a partial upgrade.
+            continue
+        versions.append((name.encode(), digest.encode()))
+    return tuple(versions)
+
+
+def _asset_bytes(file, versions):
+    raw = file.read_bytes()
+    if not versions:
+        return raw
+    lookup = dict(versions)
+
+    def versioned(match):
+        digest = lookup.get(match[2])
+        if not digest:
+            return match[0]
+        return match[1] + match[2] + b"?v=" + digest + b'"'
+
+    return _LAUNCH_LINK.sub(versioned, raw)
+
+
 # Hold one full launch, including the static HTML template. A smaller LRU
 # thrashes when the browser revalidates all scripts in the same order.
 @lru_cache(maxsize=len(_ASSETS) + 1)
-def _packed_asset(file, stamp):
+def _packed_asset(file, stamp, versions):
     """Keep only bounded, compressed frontend files. File replacements invalidate the key."""
-    raw = file.read_bytes()
+    raw = _asset_bytes(file, versions)
     packed = gzip.compress(raw, compresslevel=3, mtime=0)
-    return _asset_tag(packed), packed
+    return _asset_tag(packed), packed, hashlib.sha256(raw).hexdigest()
 
 
 def _asset_tag(data):
@@ -683,6 +737,7 @@ class Handler(BaseHTTPRequestHandler):
         download_name=None,
         encoded=None,
         asset_tag=None,
+        versioned=False,
     ):
         self.send_response(status)
         if encoded is not None:
@@ -691,7 +746,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
         if asset_tag:
-            self.send_header("Cache-Control", "private, no-cache, must-revalidate")
+            self.send_header(
+                "Cache-Control",
+                "private, max-age=86400, immutable"
+                if versioned
+                else "private, no-cache, must-revalidate",
+            )
             self.send_header("ETag", asset_tag)
         else:
             self.send_header("Cache-Control", "no-store")
@@ -718,26 +778,33 @@ class Handler(BaseHTTPRequestHandler):
         file = _STATIC / filename
         kind = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[file.suffix]
         encoded = accepts_gzip(self.headers.get_all("Accept-Encoding", []))
+        stamp = _asset_stamp(file)
+        versions = _launch_versions(file, stamp) if filename == "index.html" else ()
         if encoded:
-            stat = file.stat()
-            tag, data = _packed_asset(
-                file, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-            )
+            tag, data, revision = _packed_asset(file, stamp, versions)
         else:
-            data = file.read_bytes()
+            data = _asset_bytes(file, versions)
             tag = _asset_tag(data)
+            revision = tag[1:-1]
         if filename == "index.html":
             tag = None
-        elif any(
+        # Match the actual bytes served even if a file changed after loading
+        # the page. Arbitrary, stale and duplicate query fields must revalidate.
+        versioned = bool(tag) and self.path == f"/{filename}?v={revision}"
+        options = dict(
+            content_type=kind + "; charset=utf-8",
+            encoded=encoded,
+            asset_tag=tag,
+            versioned=versioned,
+        )
+        if tag and any(
             part.strip().removeprefix("W/") in {tag, "*"}
             for value in self.headers.get_all("If-None-Match", [])
             for part in value.split(",")
         ):
-            self._headers(304, kind + "; charset=utf-8", encoded=encoded, asset_tag=tag)
+            self._headers(304, **options)
             return
-        self._headers(
-            content_type=kind + "; charset=utf-8", length=len(data), encoded=encoded, asset_tag=tag
-        )
+        self._headers(length=len(data), **options)
         self.wfile.write(data)
 
     def _json(self, body, status=200):
@@ -863,6 +930,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if utilities.route(self, method, path):
                 return
+            if path == "/api/pc-setup":
+                from . import pc_setup
+
+                pc_setup.route(self, method, path)
+                return
             if compute.route(self, method, path):
                 return
             if task_notebook.route(self, method, path):
@@ -916,6 +988,7 @@ class Handler(BaseHTTPRequestHandler):
                         "policy": app.agent.tools.policy,
                         "ollama_error": error,
                         "active_job": app.active,
+                        **({} if self.agent_client else {"model_state": app.model_state()}),
                         "protection": None if self.agent_client else app.protection.summary(),
                         "model_policy": policy,
                         **model_controls.token_profiles(app.agent, policy),
@@ -1070,7 +1143,9 @@ class Handler(BaseHTTPRequestHandler):
                     app.load(body["model"])
                     self._json({"ok": True}, 202)
                 elif path == "/api/model-unload":
-                    self._keys(body, {"model"}, {"model"})
+                    self._keys(body, {"model", "intent"}, {"model"})
+                    if "intent" in body and body["intent"] not in ("cancel", "unload"):
+                        raise ValueError("Invalid model action")
                     unload = getattr(app.agent.ollama, "unload", None)
                     if not callable(unload):
                         raise ValueError("This provider does not support unloading")
@@ -1081,6 +1156,10 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError(
                                 "Stop or finish the laptop agent task before unloading."
                             )
+                        # The load can finish between the UI preflight and this lock.
+                        # Preserve legacy clients that submitted just a model name.
+                        if "intent" in body and (body["intent"] == "cancel") != bool(app.loading):
+                            raise ValueError("Model status changed. Check the new action.")
                         if app.loading:
                             if qwen4.canonical_model(body["model"]) != app.loading:
                                 raise ValueError("Another model is loading")

@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+from . import compute_roles
 from .frame_render import Renderer
 from .streaming import Cancelled, quote_untrusted
 
@@ -202,8 +203,6 @@ class Studio:
         if team.remote_paused:
             return dict(devices=[], paused=True)
         gate = team.remote_access()
-        rows = team.registry.describe()
-        team.remote_access(gate)
         fields = (
             "id",
             "model",
@@ -215,10 +214,29 @@ class Studio:
             "reason",
             "context_tokens",
         )
-        return dict(
-            devices=[{k: r.get(k) for k in fields} for r in rows if r["kind"] == "ssh"],
-            paused=False,
-        )
+        rows = [dict(r) for r in team.registry.describe() if r["kind"] == "ssh"]
+        # Only the owner endpoints use this projection. The worker cannot
+        # advertise a power grant. Check the two local registration bindings.
+        for row in rows:
+            row.pop("switch_expires", None)
+        devices = [{k: r.get(k) for k in fields} for r in rows]
+        if rows:
+            compute_roles.annotate_agents(getattr(self.app, "compute", None), rows)
+            controls = {pc["id"]: pc for pc in team.inventory.snapshot()["pcs"] if pc.get("power")}
+            for row, device in zip(rows, devices, strict=True):
+                if device["reason"] == "Expired" or not device["revision"]:
+                    continue
+                control = controls.get(device["id"])
+                if row.get("switch_expires") and row.get("compute_id"):
+                    device.update(
+                        compute_id=row["compute_id"], switch_expires=row["switch_expires"]
+                    )
+                elif control and device["revision"] == control["revision"]:
+                    device.update(
+                        power=control["power"], stop_pending=control.get("stop_pending", False)
+                    )
+        team.remote_access(gate)
+        return dict(devices=devices, paused=False)
 
     def start(self, body, chat):
         task = (

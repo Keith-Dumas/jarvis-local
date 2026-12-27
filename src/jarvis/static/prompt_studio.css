@@ -29,6 +29,9 @@
 #prompt-studio-dialog section { min-width:0; padding:15px var(--ps-gutter) 20px; }
 #prompt-studio-dialog .ps-right { background:var(--card); border-left:1px solid var(--line); display:flex; flex-direction:column; }
 #prompt-studio-dialog section .ps-row { min-height:34px; margin-bottom:3px; }
+#prompt-studio-writer-power {max-height:142px;overflow:auto;font-size:13px}
+#prompt-studio-writer-power span {min-width:0;overflow-wrap:anywhere}
+#prompt-studio-writer-power button {flex:none;font-size:13px;min-height:35px}
 #prompt-studio-dialog label { font-size:14px; line-height:1.4; color:var(--text); font-weight:650; }
 #prompt-studio-dialog :is(textarea,select) { display:block; width:100%; border-radius:10px; line-height:1.5; font-size:14px; background:var(--bg); }
 #prompt-studio-dialog select { text-overflow:ellipsis; }

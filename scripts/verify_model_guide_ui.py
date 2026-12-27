@@ -42,7 +42,16 @@ def inspect(page, server, width, save):
     choose = page.locator("#model-guide-kind")
     expect(choose).to_be_focused()
     for i, text in enumerate(
-        ("ollama pull", "Modelfile", "codex login", "role letters", "Forget key", "SSH", "TLS pin")
+        (
+            "ollama pull",
+            "Modelfile",
+            "codex login",
+            "role letters",
+            "Forget key",
+            "SSH",
+            "MODEL_TOOLS.md",
+            "TLS pin",
+        )
     ):
         choose.select_option(index=i)
         expect(guide.locator("ol")).to_contain_text(text)

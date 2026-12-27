@@ -607,23 +607,23 @@ directly on the desktop remain outside that reservation.
 
 #### Switch a dedicated PC
 
-Open **Compute** and find the desktop. **Switch to AI → Confirm AI**
-pauses Compute on just that PC, starts its installed AI service and waits
-for a matching model health check. **Open Agents** takes you to the team.
-**Switch to Compute → Confirm Compute** stops that service and returns the
-PC to its original Compute settings. No test or mining job starts. Stop
-Compute and the PC's earlier pause setting are both preserved.
+Choose **PC roles** or **My PCs**, then find the desktop. In Agents,
+Model Chat, remote chat, Create image, Settings and Compute, supported
+PCs can also offer a direct switch.
 
-**Stop Compute** by itself stops work and leaves the role unchanged. From
-**Agents** or **Settings → Computers**, **Manage in Compute** opens the
-matching card. Finish active tasks before switching. If the network goes
-away during a change, verify the PC is reachable and retry the desired
-role. The hub blocks new work until the PC confirms. If the model is still
-loading or the PC rebooted, use **Retry AI**. On a paired offline worker,
-**Open Compute to retry AI** in Agents opens the matching card. You still
-confirm the change there. Check **Role switching expires** before the
-standalone AI expiry. The earlier permission can end first. Startup at
-login remains off.
+- **Load AI → Confirm AI** pauses Compute on this PC, starts its service and
+  checks that the expected model answers before accepting work.
+- **Unload AI → Confirm Compute** stops the model and returns to the earlier
+  Compute settings. The global stop and per-PC pause stay in effect. No job
+  starts automatically.
+- **Stop Compute** leaves the role unchanged. After a failed change, check
+  connectivity and refresh. Choose **Retry AI** if the service still needs
+  to start. JARVIS holds new work until the PC confirms the role.
+
+Finish active work before switching. Check both permission deadlines.
+The earlier one can disable switching while other operations remain available.
+The [basic pairing kit](ADD_PC.md) covers hardware readings and compression.
+It does not grant a dedicated role, GPU jobs or pool access.
 
 An operator prepares this once for an already dedicated, idle desktop.
 The two unexpired registrations must name the same SSH account and PC.

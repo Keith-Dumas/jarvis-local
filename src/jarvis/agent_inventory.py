@@ -5,7 +5,7 @@ import threading
 import time
 from itertools import islice
 
-from . import agent_nodes
+from . import agent_nodes, agent_power
 
 _MAX_FILES = 256
 _CHANGED = "PC registration changed or is unavailable. Refresh the list and try again."
@@ -70,6 +70,11 @@ def chat_reserved(team, name):
     return bool((chat and name in chat.selected) or (shared and shared.busy()))
 
 
+def power_busy(team):
+    """Read under team.lock, the same guard used to start a role or chat handoff."""
+    return bool(getattr(getattr(team, "inventory", None), "powering", None))
+
+
 class Inventory:
     def __init__(self, team, *, remote_access=None):
         self.team = team
@@ -78,6 +83,7 @@ class Inventory:
         # registry still applies all its own Compute and registration guards.
         self.remote_access = remote_access
         self.checking = threading.Lock()
+        self.powering = None
 
     def snapshot(self):
         with self.registry.lock:
@@ -99,8 +105,13 @@ class Inventory:
                     pc["state"] = "dedicated"
                 if "compute_id" in row:
                     pc["compute_id"] = row["compute_id"]
+            elif pc["state"] != "expired":
+                pc.update(agent_power.describe(self.registry.root, item))
             pcs.append(pc)
-        return dict(limit=agent_nodes.MAX_WORKERS, pcs=pcs, issues=issues)
+        result = dict(limit=agent_nodes.MAX_WORKERS, pcs=pcs, issues=issues)
+        if getattr(self.team, "remote_paused", False) is True:
+            result["remote_paused"] = True
+        return result
 
     def _current(self, name, revision):
         if self.team.closed or self.team.running or chat_reserved(self.team, name):
@@ -132,11 +143,29 @@ class Inventory:
         if action not in ("check", "enable", "disable") or not isinstance(revision, str):
             raise ValueError("Choose a valid PC action and revision.")
 
+        access = None
         with self.team.lock, self.registry.lock:
+            if self.powering == name:
+                raise ValueError("Wait for the current AI service change to finish.")
             if action != "disable" and self.remote_access is not None:
                 access = self.remote_access()
             item = self._current(name, revision)
-            if action == "disable":
+            folder = None
+            if action != "check":
+                try:
+                    folder = agent_power.config(self.registry.root, item)
+                    if folder is not None:
+                        power_stamp = agent_power.stamp(folder)
+                except agent_power.INVALID:
+                    if action == "enable":
+                        raise ValueError(
+                            "Repair the worker's power key before starting AI."
+                        ) from None
+                    self._save(item, False)
+                    raise ValueError(
+                        "AI paused locally. Check the power key to stop the PC model."
+                    ) from None
+            if action == "disable" and folder is None:
                 self._save(item, False)
                 return dict(
                     ok=True,
@@ -152,6 +181,19 @@ class Inventory:
         if not self.checking.acquire(blocking=False):
             raise ValueError("A PC check is in progress. Try again shortly.")
         try:
+            if folder is not None:
+                with self.team.lock:
+                    monitor = getattr(getattr(self.team, "app", None), "compute", None)
+                    if getattr(monitor, "switching", None):
+                        raise ValueError("Wait for the current PC role change to finish.")
+                    self.powering = name
+                try:
+                    return agent_power.transition(
+                        self, item, revision, action, folder, access, power_stamp
+                    )
+                finally:
+                    with self.team.lock:
+                        self.powering = None
             if item["enabled"]:
                 row = self.registry.probe(item, fresh=True)
             else:

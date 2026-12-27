@@ -1,6 +1,11 @@
 'use strict';
 // The fixed vector vocabulary is shared by navigation, Home and the chat starter.
 const uiPaths={
+  edit:'m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14 6l4 4',
+  remove:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+  download:'M12 3v12M7 10l5 5 5-5M4 15v5h16v-5',
+  link:'m9 15 6-6M8 10l-3 3a4.2 4.2 0 0 0 6 6l3-3M16 14l3-3a4.2 4.2 0 0 0-6-6l-3 3',
+  web:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3q-8 9 0 18 8-9 0-18Z',
   share:'M9 11l7-4m-7 6 7 4M9 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   emergency:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M12 7v5 M12 16v.1',
   security:'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8.5 12l2.5 2.5 5-5',
@@ -32,7 +37,7 @@ const uiPaths={
   clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
   check:'m4 12 5 5L20 6',up:'M12 20V4m-7 7 7-7 7 7',
 };
-function vector(tag,attrs){
+function vector(tag,attrs={}){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
   for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);
   return el;
@@ -43,25 +48,33 @@ function uiIcon(name,size=18){
   svg.append(vector('path',{d:uiPaths[name]}));
   return svg;
 }
-// Decorative only. Device availability is checked in the chat window.
-function homeNetwork(){
-  const svg=vector('svg',{class:'home-network',viewBox:'0 0 194 148','aria-hidden':true});
-  const paths=vector('g',{fill:'none',stroke:'currentColor'});
-  paths.append(vector('ellipse',{cx:97,cy:78,rx:86,ry:55,opacity:.20,'stroke-dasharray':'2 5'}),
-    vector('ellipse',{cx:97,cy:78,rx:65,ry:41,opacity:.18}),
-    vector('path',{d:'M97 32V76L36 111M97 76l61 35',opacity:.65,'stroke-width':1.6}));
-  for(const [x,y] of [[97,48],[61,97],[133,97]]){
-    paths.append(vector('circle',{cx:x,cy:y,r:2.5,fill:'var(--mint)',stroke:'none'}));
+// A single static illustration. Geometry stays local and independent of telemetry.
+function homeRibbon(){
+  const svg=vector('svg',{class:'home-ribbon',viewBox:'0 0 740 260',
+    preserveAspectRatio:'none','aria-hidden':true,focusable:'false'});
+  const defs=vector('defs');
+  const ink=vector('linearGradient',{id:'ribbon-ink',x1:'0%',x2:'100%',y1:'30%',y2:'65%'});
+  for(const [offset,color] of [[0,'var(--accent)'],[.46,'var(--iris)'],[.76,'var(--accent)'],[1,'var(--mint)']])
+    ink.append(vector('stop',{offset,'stop-color':color}));
+  defs.append(ink);
+  const lines=vector('g',{fill:'none',stroke:'url(#ribbon-ink)'});
+  // Interpolate two groups of Bezier curves instead of animating a canvas.
+  for(let i=0;i<34;i++){
+    const t=i/33;
+    const d='M0 '+(150+165*t)+' C200 '+(240-180*t)+' 229 '+(25+330*t)+' 411 '+(116+51*t)
+      +' S592 '+(0+342*t)+' 765 '+(56-65*t);
+    lines.append(vector('path',{d,opacity:.18+.55*t,'stroke-width':i===33?2:.9}));
   }
-  svg.append(paths);
-  for(const [x,y,icon,scale] of [[36,111,'computers',1],[158,111,'computers',1],[97,24,'computers',1],[97,76,'logo',1.16]]){
-    const group=vector('g',{transform:'translate('+x+' '+y+') scale('+scale+')'});
-    const hub=icon==='logo';
-    group.append(vector('circle',{r:20,fill:'currentColor',opacity:.09}),
-      vector('circle',{r:16,fill:hub?'var(--brand)':'var(--panel)',stroke:'currentColor','stroke-opacity':.45}),
-      vector('path',{d:uiPaths[icon],transform:'translate(-9 -9) scale(.75)',stroke:hub?'white':'currentColor',
-        fill:'none','stroke-width':1.9,'stroke-linecap':'round','stroke-linejoin':'round'}));
-    svg.append(group);
+  for(let i=0;i<15;i++){
+    const t=i/14;
+    const d='M48 '+(205-83*t)+' C289 '+(16+190*t)+' 405 '+(354-330*t)+' 560 '+(144-39*t)
+      +' S670 '+(55+158*t)+' 760 '+(134+72*t);
+    lines.append(vector('path',{d,opacity:.16+.34*t,'stroke-width':.8}));
+  }
+  svg.append(defs,lines);
+  for(const [x,y,r] of [[420,48,2],[382,94,1.3],[558,63,2.4],[486,205,2],[680,82,1.3],[636,221,1.6],[722,35,2],[344,193,1.4]]){
+    svg.append(vector('circle',{cx:x,cy:y,r:r*4,fill:'var(--accent)',opacity:.09}),
+      vector('circle',{cx:x,cy:y,r,fill:'var(--accent)'}));
   }
   return svg;
 }
@@ -116,27 +129,23 @@ function launchModelChat(){
   if(typeof window.openModelChat==='function')return window.openModelChat();
   throw new Error('Refresh JARVIS to open model chat.');
 }
-const homeModels=hbutton('',launchModelChat);
-homeModels.id='home-model-chat';
-homeModels.className='home-choice';
-homeModels.setAttribute('aria-label','Model Chat');
+const homeModels=homeChoice('home-model-chat','Model Chat','','computers',launchModelChat);
 homeModels.setAttribute('aria-haspopup','dialog');
-const modelSummary=node('small');
-modelSummary.id='home-model-summary';
-homeModels.setAttribute('aria-describedby',modelSummary.id);
-const modelTarget=node('span','Start chatting','model-target');
-modelTarget.append(uiIcon('out',15));
-homeModels.append(node('strong','Model Chat'),modelSummary,modelTarget,homeNetwork());
-const homeClose=homeChoice('home-open-chat','Personal chat','Use saved chats, files and tools.','chat',()=>{
+const modelSummary=homeModels.querySelector('small');
+$('chat-fresh').prepend(uiIcon('plus',16));
+const homeClose=homeChoice('home-open-chat','Personal chat','Saved · Memory and tools','chat',()=>{
+  if(state.conversation||state.project||state.transcriptLoading){freshPersonalChat();return;}
   if(selectWorkspace('chat',{focus:false}))$('prompt').focus();
 });
 function openHomeSearch(){
   if(selectLibrarySection('search'))$('knowledge-query')?.focus();
 }
-const homeSearch=homeChoice('home-open-library','Search library','Find a message or document.','search',openHomeSearch);
-const homeSample=homeChoice('home-sample','Try a sample note','Search a fictional file without a model.','pages',()=>stageLibrarySample());
-homeActions.append(homeModels,homeClose,homeSample,homeSearch);
-homeHero.append(homeDate,greeting,homeActions);
+const homeSearch=homeChoice('home-open-library','Search library','Messages and documents','search',openHomeSearch);
+const homeSample=homeChoice('home-sample','Try a sample note','No model required','pages',()=>stageLibrarySample());
+homeActions.append(homeClose,homeModels,homeSample,homeSearch);
+const homeBanner=node('div',undefined,'home-banner');
+homeBanner.append(homeRibbon(),homeDate,greeting,homeActions);
+homeHero.append(homeBanner);
 const overviewHead=node('div',undefined,'overview-head');
 const homeHeading=node('h3','Your workspace');
 overviewHead.append(homeHeading,homeNotice,homeRefresh);
@@ -151,8 +160,8 @@ function updateGreeting(firstRun){
   homeSample.hidden=!firstRun;
   homeSearch.hidden=firstRun;
   modelSummary.textContent=firstRun&&!state.hasChatModel?
-    'Set up a local model to chat here. You can also connect other PCs.':
-    'Ask one model or compare answers. Chats here are temporary.';
+    'Temporary · Set up a model':
+    'Temporary · Compare replies';
 }
 updateGreeting(false);
 // Navigation stays available while dashboard counts are loading or offline.
@@ -302,7 +311,7 @@ function renderHome(data){
   const panels=node('div',undefined,'home-panels');
   const recent=section('Recent conversations');
   const chatTitle=recent.querySelector('h3');
-  chatTitle.append(homeLink('View all',()=>selectWorkspace('chat'),'View all conversations'));
+  chatTitle.append(homeLink('View all',showAllConversations,'View all conversations'));
   for(const chat of data.conversations){
     const date=new Date(chat.updated_at);
     const time=Number.isFinite(date.getTime())?date.toLocaleDateString(undefined,{month:'short',day:'numeric'}):'';
@@ -313,7 +322,7 @@ function renderHome(data){
   if(!data.conversations.length){
     const empty=node('div',undefined,'home-empty');
     empty.append(uiIcon('chat',25),node('p','Your conversations will appear here.'),
-      homeLink('Start a chat',()=>newConversation()));
+      homeLink('Start a chat',freshPersonalChat));
     recent.append(empty);
   }
   const review=section('Next steps');
@@ -419,12 +428,80 @@ const modelCards=node('div',undefined,'overview-grid');modelCards.id='model-prof
 const modelRefresh=node('button','Refresh availability','quiet');modelRefresh.id='refresh-model-controls';modelRefresh.type='button';
 modelsDialog.append(node('h2','Models'),node('p','Choose how Auto selects a model. Your reviewed memory, imported knowledge and project scope are shared across models. Qwen 4 uses the installed native runner for chat.','muted'),modelNotice,modelAvailability,modelPreference,node('p','Qwen 4 reports a missing checkpoint or low RAM. The other Auto policies can use a smaller model when their preferred model is unavailable. RAM thresholds are guidance, not a guarantee of capacity. Installed profiles and running models are different; see Runtime for the current runner response.','muted'),modelCards,modelRefresh);
 let modelControlsData=null,modelControlsRequest=0,modelPreferenceSaving=false;
+// Reuse the inventory snapshot and the chat picker. Advice never loads a model.
+const advisor=node('section');advisor.id='model-advisor';
+advisor.setAttribute('aria-labelledby','advisor-title');
+const advisorTop=node('div',undefined,'advisor-row');
+const advisorTitle=node('h3','Recommended model');advisorTitle.id='advisor-title';
+const advisorGoal=node('select');advisorGoal.id='advisor-goal';
+const advisorLabel=node('label','Optimize for ');advisorLabel.htmlFor=advisorGoal.id;
+for(const [value,title] of [['balanced','Everyday use'],['fast','Fast replies'],['coding','Coding']]){
+ const option=node('option',title);option.value=value;advisorGoal.append(option);
+}
+advisorLabel.append(advisorGoal);advisorTop.append(advisorTitle,advisorLabel);
+const advisorHardware=node('small','','muted');
+const advisorResult=node('div');advisorResult.setAttribute('aria-live','polite');
+const advisorName=node('strong');advisorName.id='advisor-model';
+const advisorQuant=node('div');advisorQuant.id='advisor-quant';
+const advisorReason=node('p');advisorReason.id='advisor-reason';
+const advisorAction=node('div');advisorAction.id='advisor-action';
+advisorResult.append(advisorName,advisorQuant,advisorReason,advisorAction);
+const advisorActions=node('div',undefined,'advisor-row');
+const advisorUse=node('button','Use in chat','primary');advisorUse.id='advisor-use';advisorUse.type='button';advisorUse.disabled=true;
+const advisorRefresh=node('button','Check again','quiet');advisorRefresh.id='advisor-refresh';advisorRefresh.type='button';
+const advisorSource=node('a','Model details');advisorSource.target='_blank';advisorSource.rel='noopener noreferrer';
+advisorSource.referrerPolicy='no-referrer';advisorSource.hidden=true;
+advisorActions.append(advisorUse,advisorRefresh,advisorSource);
+const advisorInfo=node('details');
+advisorInfo.append(node('summary','What do these numbers mean?'),node('p','MoE uses selected parts of the model for each token. Dense uses the whole network. A quant is how compactly the weights are stored. Q4 uses roughly four bits per weight. Smaller files usually use less memory.'),
+ node('p','Context includes your prompt, history and reply. The suggested starting size leaves room for Linux and the model. Check again reads this PC and its installed models. It does not download anything or change your limits.'));
+const advisorReview=node('small','','muted');
+advisor.append(advisorTop,advisorHardware,advisorResult,advisorActions,advisorReview,advisorInfo);
+modelsDialog.insertBefore(advisor,modelAvailability);
+let advice=null;
+function advisorPick(){return advice?.picks?.[advisorGoal.value];}
+function advisorButtons(){
+ const pick=advisorPick();
+ advisorUse.disabled=state.busy||modelPreferenceSaving||!pick?.installed||!pick.can_use||!modelControlsData?.models?.includes(pick.model);
+}
+function displayAdvisor(status=''){
+ const pick=advisorPick();
+ advisorButtons();
+ advisorHardware.textContent=advice?.hardware||'';
+ advisorName.textContent=pick?.name||status;
+ advisorQuant.replaceChildren();advisorAction.replaceChildren();
+ advisorReason.textContent=pick?.reason||'';
+ advisorSource.hidden=true;advisorSource.removeAttribute('href');
+ advisorReview.textContent=advice?'Offline shortlist checked '+advice.reviewed+' · Estimated fit and speed.':'';
+ if(!pick?.model)return;
+ for(const item of [pick.kind,pick.quant,pick.size_gb+' GB files',pick.context.toLocaleString()+' starting context',pick.installed?'Installed':'Not installed']){
+  advisorQuant.append(node('span',item));
+ }
+ if(pick.action){
+  advisorAction.append(node('span','To install with Ollama, run '),node('code',pick.action));
+ }else advisorAction.append(node('small',pick.runtime+' · '+pick.model,'muted'));
+ if(/^https:\/\/(ollama\.com\/library|huggingface\.co)\//.test(pick.source)){
+  advisorSource.href=pick.source;advisorSource.hidden=false;
+ }
+}
+advisorGoal.onchange=()=>displayAdvisor();
+advisorRefresh.onclick=()=>modelRefresh.click();
+advisorUse.onclick=safely(()=>{
+ const pick=advisorPick();advisorButtons();if(advisorUse.disabled)return;
+ refreshModelPicker(modelControlsData.models,modelControlsData.policy);
+ if(!Array.from($('model').options).some(option=>option.value===pick.model)){
+  modelNotice.textContent='This model is no longer in Chat. Check again.';advisorUse.disabled=true;return;
+ }
+ if(!selectWorkspace('chat',{focus:false}))return;
+ $('model').value=pick.model;$('model').dispatchEvent(new Event('change'));
+ $('prompt').focus();notice('Selected '+pick.name+' for this chat. Send your message when ready.');
+});
 const modelPolicyDescriptions={qwen4:'Qwen 4 · use the local Qwen 4 model for chat',qwen4_abliterated:'Qwen 4 · Less restrictive community checkpoint',classic:'Classic · original task routing',adaptive:'Adaptive · profiles for chat and analysis; coder for code',fast:'Fast · prefer the lightest profile',balanced:'Balanced · prefer the mixed GPU/RAM profile',heavy:'Heavy · prefer the large profile when RAM allows'};
-function modelControlsBusyChanged(){modelPolicy.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicySave.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicyCancel.disabled=!modelControlsData||modelPreferenceSaving;for(const button of modelCards.querySelectorAll('button'))button.disabled=state.busy||button.dataset.available!=='true';}
+function modelControlsBusyChanged(){advisorButtons();modelPolicy.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicySave.disabled=!modelControlsData||modelPreferenceSaving||state.busy;modelPolicyCancel.disabled=!modelControlsData||modelPreferenceSaving;for(const button of modelCards.querySelectorAll('button'))button.disabled=state.busy||button.dataset.available!=='true';}
 modelPolicy.onchange=()=>{modelPreference.dataset.dirty='true';modelPreferenceResult.textContent='Unsaved routing choice. Save it to change Auto for future turns.';};
 async function refreshModelControls(refresh=false){
- const request=++modelControlsRequest;modelNotice.textContent='Checking installed profiles and RAM availability…';let data;
- try{data=await api('model-settings',undefined,{refresh});}catch(error){if(request!==modelControlsRequest)return;modelNotice.textContent='Model availability could not be refreshed. '+error.message;throw error;}if(request!==modelControlsRequest)return;
+ const request=++modelControlsRequest;advice=null;displayAdvisor('Checking this PC…');modelNotice.textContent='Checking installed profiles and RAM availability…';let data;
+ try{data=await api('model-settings',undefined,{refresh});}catch(error){if(request!==modelControlsRequest)return;displayAdvisor('Check this PC again.');modelNotice.textContent='Model availability could not be refreshed. '+error.message;throw error;}if(request!==modelControlsRequest)return;
  // Use this inventory for Chat too. A newly pulled model should be selectable
  // without reloading the app. Preserve an explicit pick on a provider outage.
  const picked=$('model').value;
@@ -436,7 +513,7 @@ async function refreshModelControls(refresh=false){
    applyChatStatus({...data,model_policy:data.policy});
   }
  }
- const previous=modelControlsData;modelControlsData=data;modelNotice.textContent='Availability checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
+ const previous=modelControlsData;modelControlsData=data;advice=data.advisor;displayAdvisor('No model advice available.');modelNotice.textContent='Availability checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
  if(picked&&!$('model').value)modelNotice.textContent+=' The selected model is no longer listed. Chat is now set to Auto.';
  modelAvailability.replaceChildren(node('p',(typeof data.available_memory_gib==='number'?data.available_memory_gib.toFixed(1)+' GiB RAM available':'RAM availability unknown')+' · '+(data.native_default?data.qwen4_budget.context_tokens:data.context_tokens).toLocaleString()+' token context'));
  if(data.ollama_error)modelAvailability.append(node('p',data.ollama_error,'conflict'));
@@ -600,7 +677,12 @@ function attachAnswerEvidence(element,turn,answer){
  const status=node('p',summary,'answer-evidence-summary'+(unknown.length?' conflict':''));
  status.title='Source-ID matches only; this does not check whether the claims are true.';
  element.append(status);
- const button=node('button','Explain this answer’s evidence','quiet answer-evidence-button');button.onclick=()=>{
+ const label='Explain this answer’s evidence';
+ const button=node('button',label,'quiet answer-evidence-button');
+ button.title=label;
+ button.setAttribute('aria-label',label);
+ button.setAttribute('aria-haspopup','dialog');
+ button.onclick=()=>{
   const directMemory=turn.route?.response_mode==='approved_memory';const directProject=turn.route?.response_mode==='reviewed_project';const clarification=turn.route?.response_mode==='continuation_clarification';
   const introduction=clarification?'JARVIS asked you to name a topic because no usable completed topic was available. No model, source search or tool was used for this clarification.':directProject?'This answer reads exact reviewed project notes without calling a model. The snapshots retain the saved wording, status and revision. A reviewed note or supporting quote does not prove work was performed.':directMemory?(sources.size?'This answer was read directly from your approved memory without calling a model. The snapshots below show the saved values at the time of this turn.':'JARVIS checked your approved memory without calling a model. No matching approved fact was available for this turn.'):'These are the sources and personal memories made available for this turn. A citation shows what the answer refers to; it does not prove the claim or reveal the model’s reasoning.';
   evidenceDialog.dataset.chatId=state.conversation;

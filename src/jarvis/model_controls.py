@@ -4,7 +4,7 @@ from dataclasses import replace
 from threading import Lock
 from time import monotonic
 
-from . import qwen4
+from . import model_advisor, qwen4
 from .model_tiers import TIERS
 from .ollama import OllamaClient
 from .routing import MODEL_POLICIES, QWEN_POLICIES, installed_name
@@ -336,6 +336,9 @@ def snapshot(agent, *, gpu=None, inventory=None, refresh=False):
         **budgets,
         "policies": MODEL_POLICIES,
         "profiles": profiles,
+        "advisor": model_advisor.recommend(
+            memory, gpu, installed, policy, idle, provider_error=bool(error)
+        ),
         "models": installed,
         "available_memory_gib": round(available, 1),
         "total_memory_gib": memory["total_gib"],

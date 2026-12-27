@@ -1,4 +1,4 @@
-"""Private, expiring Compute registrations. Only the setup CLI can enroll a machine."""
+"""Private, expiring Compute registrations. Quick kits use an isolated host-key pin."""
 
 import ipaddress
 import json
@@ -139,7 +139,11 @@ def _stamp(root, name):
     private(root, True)
     private(root / "devices", True)
     base = root / "devices" / name
-    return private(base, True), private(base / "device.json"), private(base / "key")
+    stamp = private(base, True), private(base / "device.json"), private(base / "key")
+    try:
+        return (*stamp, private(base / "known_hosts"))
+    except FileNotFoundError:
+        return stamp
 
 
 def role_held(root, name):
@@ -173,9 +177,12 @@ def read_registration(root, name, allowed_profiles):
     stamp = _stamp(root, name)
     base = root / "devices" / name
     doc = json.loads((base / "device.json").read_bytes())
+    expected = {"id", "target", "label", "expires", "token", "profiles"}
+    if len(stamp) == 4:
+        expected.update(("quick_pin", "quick_key"))
     if (
         type(doc) is not dict
-        or set(doc) != {"id", "target", "label", "expires", "token", "profiles"}
+        or set(doc) != expected
         or doc["id"] != name
         or type(doc["expires"]) is not int
         or not 0 < doc["expires"] < 4102444800
@@ -188,6 +195,16 @@ def read_registration(root, name, allowed_profiles):
     ):
         raise ValueError("Invalid Compute record")
     check_target(doc["target"])
+    if "quick_pin" in doc:
+        from .quick_pc import _identity, pin_options
+
+        if (
+            not isinstance(doc["quick_pin"], str)
+            or doc["profiles"] not in (["compression"], ["document-audit"])
+            or doc["quick_key"] != _identity(base)
+        ):
+            raise ValueError("Unexpected quick helper registration")
+        pin_options(base / "known_hosts", doc["target"], expected=doc["quick_pin"])
     token = doc.pop("token")
     try:
         private(base / "paused")
@@ -288,7 +305,17 @@ def exchange(root, item, request, cancel, timeout):
             raise ValueError("Invalid role request")
     if (not switch and not item["enabled"]) or item["expires"] <= time.time():
         raise ValueError("Device expired or paused")
-    _stamp(root, item["id"])
+    pins = []
+    if len(_stamp(root, item["id"])) == 4 or "quick_pin" in item:
+        from .quick_pc import pin_options
+
+        if _load(root, item["id"])[0] != item:
+            raise ValueError("Quick helper pairing changed")
+        pins = pin_options(
+            root / "devices" / item["id"] / "known_hosts",
+            item["target"],
+            expected=item["quick_pin"],
+        )
     if request != {"type": "telemetry"} and request.get("type") not in (
         "offline_trial",
         "role_switch",
@@ -301,6 +328,7 @@ def exchange(root, item, request, cancel, timeout):
         raise ValueError("Oversized Compute request")
     args = [
         *SSH,
+        *pins,
         "-oIdentitiesOnly=yes",
         "-oIdentityAgent=none",
         "-i",

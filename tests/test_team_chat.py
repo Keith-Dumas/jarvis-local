@@ -746,3 +746,72 @@ class TeamChatTests(WarmWebFixture):
             rows = self.wait(self.parallel(), "partial")
         self.assertEqual([r["status"] for r in rows], ["error", "done", "done", "error"])
         self.assertNotIn("private path", json.dumps(rows))
+
+    def test_stale_probe(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(names):
+            entered.set()
+            release.wait(4)
+            return self.peers
+
+        self.probe.side_effect = delayed
+        self.mock_laptop(lambda *a, **k: dict(answer="laptop only"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            delayed_job = pool.submit(
+                self.request,
+                "/api/team-chat/start",
+                dict(devices=self.pair, message="older pending"),
+            )
+            try:
+                self.assertTrue(entered.wait(2))
+                latest = self.start("newer", solo=True)
+                self.wait(latest)
+            finally:
+                release.set()
+            code, _, _ = delayed_job.result(3)
+        self.assertEqual(code, 400)
+        self.call("status", latest)
+        self.worker.assert_not_called()
+
+    def test_revocation(self):
+        import threading
+        import time
+
+        entered = threading.Event()
+
+        def blocked(name, text, stop, **kwargs):
+            entered.set()
+            stop.wait(2.0)
+            return dict(answer="stale")
+
+        self.worker.side_effect = blocked
+        self.mock_laptop(lambda *a, **k: dict(answer="laptop only"))
+        ticket = self.parallel("wait for revocation")
+        self.assertTrue(entered.wait(2))
+        start = time.monotonic()
+        self.app.team.pause_remote(True)
+        self.app.team.pause_remote(False)
+        self.wait(ticket, "cancelled")
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 1)
+
+    def test_forget_prompt(self):
+        ticket = self.parallel("fake test prompt")
+        self.wait(ticket)
+        self.call("forget", ticket)
+        self.assertTrue(self.app.warm.turn is None or self.app.warm.conversation is None)
+        self.call("status", ticket, 400)
+
+    def test_failed_followup_clears_previous_prompt(self):
+        ticket = self.start("hello", solo=True)
+        self.wait(ticket)
+        self.assertEqual(self.app.warm.conversation, "team-" + ticket["id"])
+        with patch("jarvis.agents.coordinator", side_effect=RuntimeError("unavailable")):
+            second = self.start("again", previous=ticket["id"], solo=True)
+            self.wait(second, "error")
+        self.call("forget", second)
+        assert self.app.warm.turn is None or self.app.warm.conversation is None

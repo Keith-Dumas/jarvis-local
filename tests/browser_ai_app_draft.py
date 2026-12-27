@@ -76,6 +76,22 @@ def check(page, fixture, narrow):
 
     with patch.object(prompt_studio.Studio, "start_app", start):
         launch()
+        # A new open must work before the browser delivers the old close event.
+        # A late event must also leave the new dialog in place.
+        for dismiss in ("close", "cancel"):
+            assert page.evaluate(
+                """method => {
+                  const previous = document.querySelector('#ai-app');
+                  if (method === 'close') document.querySelector('#ai-app-close').click();
+                  else previous.requestClose();
+                  document.querySelector('#agent-build-app').click();
+                  const current = document.querySelector('#ai-app');
+                  return current !== previous && current?.open &&
+                         document.querySelectorAll('#ai-app').length === 1;
+                }""",
+                dismiss,
+            ), f"Immediate reopen failed after {dismiss}"
+            expect(dialog).to_be_visible()
         control("demo").click()
         close()
         assert not draft()

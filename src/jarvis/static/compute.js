@@ -74,17 +74,19 @@ const computeView=(()=>{
   const switching=new Map(), switchErrors=new Map();
   const pausedForAI=d=>!!d.role_error||!!d.switch_role&&d.switch_role.mode!=='compute';
   const roleBusy=d=>switching.has(d.id)||d.switch_role?.busy===true;
-  async function switchRole(section,d,role){
-    if(!visible()||writing||!section.isConnected||roleBusy(d)||d.busy)return;
+  async function switchRole(section,d,role,inline){
+    if(!(inline?inline.ready():visible())||writing||!section.isConnected||roleBusy(d)||d.busy)return;
     const request={device:d.id,role,revision:d.switch_role.revision,confirmed:true};
     const before=revision;
     switching.set(d.id,role);
     switchErrors.delete(d.id);
-    render(current);
-    controls();
+    if(visible()&&current){render(current);controls();}
+    const message=role==='ai'?'Starting and checking AI on '+(d.label||d.id)+'. This can take a minute.':
+      'Stopping AI on '+(d.label||d.id)+'…';
+    inline?.begin(message);
     let next;
     try{
-      const data=await api('compute/role',request);
+      const data=await runPCChange(d.switch_role.agent,message,()=>api('compute/role',request));
       if(!Array.isArray(data?.devices)||typeof data.stopped!=='boolean')throw new Error('Missing device status.');
       next=data;
     }catch(error){
@@ -100,10 +102,12 @@ const computeView=(()=>{
           controls();
         }else refreshAll();
       }
+      inline?.finish(next?'Role updated.':'Check the current role before trying again.',!next);
     }
   }
-  function roleControls(card,d){
+  function roleControls(card,d,inline){
     const role=d.switch_role, previous=card.querySelector('.compute-role');
+    const paused=inline?.paused??(d.remote_paused===true);
     if(!d.id||!d.role_error&&(d.state==='expired'||!role&&!d.dedicated)){
       previous?.remove();
       return;
@@ -112,7 +116,7 @@ const computeView=(()=>{
     const label=d.label||d.id;
     // Refreshes preserve focus and the exact confirmation being reviewed.
     // A different grant, agent, model or busy state invalidates that review.
-    const key=JSON.stringify([label,role?.mode,role?.ready,role?.agent,role?.model,
+    const key=JSON.stringify([label,paused,role?.mode,role?.ready,role?.agent,role?.model,
       role?.revision,role?.expires,role?.busy,d.busy,pending,failure,d.role_error]);
     if(previous?.roleKey===key){
       const detail=previous.querySelector('.compute-role-detail');
@@ -137,7 +141,7 @@ const computeView=(()=>{
       section.append(node('p','Pausing keeps this PC reserved. To enable switching, see “Switch a dedicated PC” in COMPUTE.md.','muted'));
       return;
     }
-    section.append(node('strong',role.agent+' · '+role.model));
+    if(!inline)section.append(node('strong',role.agent+' · '+role.model));
     const expiry=stamp(role.expires,true);
     if(expiry)section.append(node('p','Role switching expires '+expiry+'.','muted'));
     const detail=node('p',role.detail||'','muted compute-role-detail');
@@ -151,6 +155,7 @@ const computeView=(()=>{
       return;
     }
     const actions=node('div',undefined,'compute-actions');
+    if(paused&&!inline)section.append(node('p','Remote AI is paused. '+pcResumeHint,'muted'));
     section.append(actions);
     function add(text,fn,style='quiet'){
       const button=node('button',text,style);
@@ -161,13 +166,14 @@ const computeView=(()=>{
     }
     function review(target,trigger){
       const ai=target==='ai';
-      const effect=ai?'Pause Compute and start the AI service for '+role.model+'. JARVIS will verify the worker before enabling it.':
-        'Stop the AI service and reserve this PC for Compute.';
+      const effect=ai?'Load '+role.model+'. Pause Compute and start the AI service. JARVIS will verify the worker before enabling it.':
+        'Unload '+role.model+'. Stop the AI service and reserve this PC for Compute.';
       const prompt=node('p','Only '+label+' will change. '+effect+' No mining starts.');
       const reviewActions=node('div',undefined,'compute-actions');
       actions.hidden=true;
-      const confirm=add(ai?'Confirm AI':'Confirm Compute',()=>switchRole(section,d,target),'primary');
+      const confirm=add(ai?'Confirm AI':'Confirm Compute',()=>switchRole(section,d,target,inline),'primary');
       const cancel=add('Cancel',()=>{
+        if(inline?.cancel){inline.cancel();return;}
         prompt.remove();
         reviewActions.remove();
         actions.hidden=false;
@@ -175,14 +181,20 @@ const computeView=(()=>{
       });
       reviewActions.append(cancel,confirm);
       section.append(prompt,reviewActions);
-      cancel.focus();
+      if(cancel.isConnected)cancel.focus();
+      else queueMicrotask(()=>{ if(cancel.isConnected)cancel.focus(); });
+    }
+    function power(target,text,style='quiet'){
+      const trigger=add(text,event=>review(target,event.currentTarget),style);
+      trigger.title=target==='ai'?'Switch to AI and check this model':'Switch to Compute. No job starts.';
+      if(inline?.target===target)review(target,trigger);
     }
     if(role.mode==='compute'){
-      add('Switch to AI',event=>review('ai',event.currentTarget),'primary');
+      if(!paused)power('ai','Load AI','primary');
     }else{
-      if(role.mode==='ai'&&role.ready)add('Open Agents',()=>selectWorkspace('agents'),'primary');
-      add('Retry AI',event=>review('ai',event.currentTarget));
-      add(role.mode==='pending'?'Return to Compute':'Switch to Compute',event=>review('compute',event.currentTarget));
+      power('compute',role.mode==='pending'?'Return to Compute':'Unload AI');
+      if(!paused)power('ai','Retry AI');
+      if(!inline&&role.mode==='ai'&&role.ready)add('Open Agents',()=>selectWorkspace('agents'),'primary');
     }
   }
   function device(card,d){
@@ -780,7 +792,7 @@ const computeView=(()=>{
     $('compute-log-warning').hidden=data.log_error!==true;
     renderCheck(data.build_check);
     if(!researchBusy)renderResearch(data.research);
-    showDevices(rows);
+    showDevices(data.remote_paused?rows.map(d=>({...d,remote_paused:true})):rows);
     showBenchmark(data.benchmark,rows);
     window.frameCompute?.(data);
     const available=availability(rows);
@@ -866,7 +878,16 @@ const computeView=(()=>{
     revision++;reading=false;
     if(visible())void update();
   };
-  window.computeView={refresh:refreshAll,focusDevice};
+  const roles=node('button','PC roles','quiet');
+  roles.id='compute-roles';roles.type='button';roles.setAttribute('aria-haspopup','dialog');
+  roles.onclick=()=>openComputerRoles();
+  refresh.before(roles);
+  for(const id of ['trial-add-pc','utility-add-pc']){
+    const trigger=$(id);
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.onclick=()=>window.addPC.open();
+  }
+  window.computeView={refresh:refreshAll,focusDevice,roleControls};
   return {refresh:refreshAll,activate(enabled){
     active=enabled;
     clearTimeout(timer);

@@ -79,8 +79,8 @@ def check(context, f, narrow):
     studio = f.app.prompt_studio
     devices = dict(
         devices=[
-            PEER,
-            dict(PEER, id="offline", online=False),
+            dict(PEER, power="managed"),
+            dict(PEER, id="offline", online=False, enabled=False, power="managed"),
             dict(PEER, id="busy", busy=True),
             dict(PEER, id="old", revision=None),
         ],
@@ -235,9 +235,22 @@ def check(context, f, narrow):
     control("devices").click()
     expect(writer.locator("option")).to_have_count(5)
     expect(writer.locator("option:disabled")).to_have_count(3)
+    expect(page.locator("#ps-power-worker")).to_have_text("Unload AI")
+    expect(page.locator("#ps-power-offline")).to_have_text("Load AI")
     expect(writer).to_have_value("local")
     writer.select_option("worker")
     expect(control("privacy")).to_contain_text("Studio PC")
+    control("roles").click()
+    roles = page.locator("#pc-roles")
+    expect(roles).to_be_visible()
+    expect(roles.locator("#pc-role-add")).to_be_enabled()
+    roles.get_by_role("button", name="Refresh", exact=True).click()
+    expect(roles.locator("#pc-role-add")).to_be_enabled()
+    roles.get_by_role("button", name="Done").click()
+    expect(status).to_contain_text("Still using Studio PC")
+    expect(writer).to_have_value("worker")
+    expect(output).to_have_value("An edited shot")
+    expect(negative).to_have_value("flicker")
     assert len(jobs) == 1 and not previews
     result.update(status="running")
     with page.expect_response("**/prompt-studio/status"):
@@ -256,6 +269,7 @@ def check(context, f, narrow):
     devices.update(paused=True, devices=[])
     control("devices").click()
     expect(status).to_contain_text("Remote AI is paused")
+    expect(page.locator("#ps-power-worker")).to_have_count(0)
     expect(writer).to_have_value("local")
     expect(writer.locator("option")).to_have_count(1)
     bridge(

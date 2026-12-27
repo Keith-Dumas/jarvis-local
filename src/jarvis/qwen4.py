@@ -814,9 +814,11 @@ class ModelTurn:
         # Plain text, Unicode, and tools often encode to much less than one
         # token per UTF-8 byte. Count with the resident tokenizer before growth.
         if needed > 65536:
-            # A 65,536-token answer plus any input cannot fit the 65K
-            # tokenizer probe. Start at 131K and clamp to measured capacity.
-            probe = 65536 if size <= 131072 and reply < 65536 else 131072
+            # Skip a 65K probe when even the chat template reserve would
+            # displace the requested reply. This also covers limits just
+            # below 65,536. The runner still clamps to measured capacity.
+            fits_template = reply + _prompt_bound(0, messages) <= 65536
+            probe = 65536 if size <= 131072 and fits_template else 131072
             initial = min(needed, probe)
         # Even a 16K resident window may fit a large JSON envelope. Measure
         # before deciding to replace it at any size, including a tool return.

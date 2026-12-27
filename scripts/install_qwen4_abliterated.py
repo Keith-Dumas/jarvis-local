@@ -1,10 +1,11 @@
-"""Install JARVIS's optional Qwen 4 weights using its existing stock model."""
+"""Install JARVIS's optional Qwen 4 weights with or without a stock checkpoint."""
 
 import argparse
 import fcntl
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -53,21 +54,34 @@ def verify(path, expected):
             raise ValueError(f"Checksum verification failed for {path}")
 
 
-def download(path):
-    size = CHECKPOINT.shards[0][0]
-    if path.exists() or path.is_symlink():
+def remaining(path, index):
+    size = CHECKPOINT.shards[index - 1][0]
+    try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > size:
-            raise ValueError(f"Unexpected staged download: {path}")
-        if info.st_size == size:
-            return
+    except FileNotFoundError:
+        return size
+    if not stat.S_ISREG(info.st_mode) or info.st_size > size:
+        raise ValueError(f"Unexpected staged download: {path}")
+    if info.st_size < size and (info.st_nlink != 1 or info.st_uid != os.getuid()):
+        raise ValueError(f"Cannot safely resume a linked or unowned download: {path}")
+    return size - info.st_size
+
+
+def download(path, index=1):
+    if not remaining(path, index):
+        return
+    size = CHECKPOINT.shards[index - 1][0]
     url = (
         f"https://huggingface.co/{CHECKPOINT.source}/resolve/"
-        f"{CHECKPOINT.revision}/{QUANT}/{shard_name(1)}"
+        f"{CHECKPOINT.revision}/{QUANT}/{shard_name(index)}"
     )
+    if shutil.which("curl") is None:
+        raise FileNotFoundError("Install curl or provide both shards and use --offline.")
+    print(f"Fetching missing bytes from Hugging Face for shard {index} of 2.", flush=True)
     subprocess.run(
         [
             "curl",
+            "--disable",
             "--fail",
             "--location",
             "--silent",
@@ -112,12 +126,18 @@ def reuse_stock_shard(source, target):
     verify(target, CHECKPOINT.shards[1])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--staged-dir", type=Path, help="Reuse a private staged download")
-    args = parser.parse_args()
-    os.umask(0o077)
+def install(args):
     home = Path(os.environ.get("JARVIS_QWEN4_HOME", "~/.local/share/jarvis-qwen4")).expanduser()
+    runner = home / "runtime/llama-server"
+    if not runner.is_file() or not os.access(runner, os.X_OK):
+        raise FileNotFoundError("Set up the native llama-server first. See MODEL_TOOLS.md.")
+    if args.standalone:
+        (home / "models").mkdir(mode=0o700, exist_ok=True)
+    if not (home / "models").is_dir():
+        raise FileNotFoundError(
+            "No Qwen model directory. Use --standalone to fetch both shards or "
+            "stage local files as described in MODEL_TOOLS.md."
+        )
     models = (home / "models").resolve(strict=True)
     stock = models / STOCK.folder / f"{STOCK.stem}-00002-of-00002.gguf"
     destination = models / CHECKPOINT.folder
@@ -136,23 +156,28 @@ def main():
             raise ValueError("The Qwen 4 installer lock must be a regular file")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if destination.exists() or destination.is_symlink():
-            if not destination.is_symlink() and assets(ABLITERATED_MODEL) is not None:
+            if (
+                not destination.is_symlink()
+                and not (destination / "provenance.json").is_symlink()
+                and assets(ABLITERATED_MODEL) is not None
+            ):
+                for index, info in enumerate(CHECKPOINT.shards, 1):
+                    verify(destination / shard_name(index), info)
                 print(f"Verified Qwen 4 variant is already installed at {destination}")
                 return
             raise FileExistsError(f"Existing model directory preserved: {destination}")
+        if staging.is_symlink():
+            raise ValueError("The staging directory cannot be a link.")
         staging.mkdir(mode=0o700, exist_ok=True)
         info = staging.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("The staging directory must be private and owned by the current user")
-        if not stock.is_file() or stock.is_symlink():
-            raise FileNotFoundError("Install the stock JARVIS Qwen 4 UD-IQ4_XS model first")
-        first = staging / shard_name(1)
-        print(f"Preparing the pinned Qwen 4 shard in {staging}", flush=True)
-        download(first)
-        print("Verifying both GGUF shards by SHA-256", flush=True)
-        verify(first, CHECKPOINT.shards[0])
-        reuse_stock_shard(stock, staging / shard_name(2))
+        first, second = staging / shard_name(1), staging / shard_name(2)
         marker = staging / "provenance.json"
+        if set(staging.iterdir()) - {first, second, marker}:
+            raise ValueError(
+                "Unexpected files in staging. Use a separate private staging directory."
+            )
         receipt = json.dumps(provenance(), indent=2) + "\n"
         if marker.exists() or marker.is_symlink():
             if (
@@ -161,7 +186,37 @@ def main():
                 or marker.read_text() != receipt
             ):
                 raise FileExistsError(f"Existing provenance file preserved: {marker}")
-        else:
+        # Check every local prerequisite before contacting a model host.
+        need_first, need_second = remaining(first, 1), remaining(second, 2)
+        if args.offline and need_first:
+            raise FileNotFoundError(f"Offline mode needs complete local shards in {staging}.")
+        if not need_second:
+            verify(second, CHECKPOINT.shards[1])
+        if need_second and not second.exists():
+            if stock.is_symlink() or (stock.exists() and not stock.is_file()):
+                raise ValueError("Unexpected stock shard. Check the stock model directory.")
+            if stock.is_file():
+                print("Checking the shared stock shard locally.", flush=True)
+                reuse_stock_shard(stock, second)
+                need_second = 0
+        if args.offline and need_second:
+            raise FileNotFoundError(f"Offline mode needs complete local shards in {staging}.")
+        if need_second and not args.standalone:
+            raise FileNotFoundError(
+                "Stock shard missing or staged shard incomplete. "
+                "Use --standalone to fetch missing bytes for both shards."
+            )
+        needed = need_first + need_second
+        if needed and shutil.disk_usage(staging).free < needed:
+            raise ValueError(f"Not enough free space. Need {needed:,} bytes for model files.")
+        print(f"Verifying both GGUF shards by SHA-256 in {staging}", flush=True)
+        if need_first:
+            download(first)
+        verify(first, CHECKPOINT.shards[0])
+        if need_second:
+            download(second, 2)
+            verify(second, CHECKPOINT.shards[1])
+        if not marker.exists():
             with marker.open("x") as stream:
                 stream.write(receipt)
                 stream.flush()
@@ -172,6 +227,42 @@ def main():
         finally:
             os.close(parent_fd)
         print(f"Verified Qwen 4 variant installed at {destination}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--staged-dir", type=Path, help="Reuse a private staged download")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--standalone",
+        action="store_true",
+        help="Allow fetching both pinned shards from Hugging Face (32.04 GB total).",
+    )
+    mode.add_argument(
+        "--offline",
+        action="store_true",
+        help="Verify or install from complete local files only. Never download.",
+    )
+    parser.epilog = (
+        "By default the installer may fetch shard 1 (20.52 GB) and needs shard 2 locally. "
+        "No model is started or selected."
+    )
+    args = parser.parse_args(argv)
+    previous = os.umask(0o077)
+    try:
+        install(args)
+    except BlockingIOError:
+        parser.exit(1, "Another Qwen installer is running. Retry when it finishes.\n")
+    except subprocess.CalledProcessError as exc:
+        parser.exit(
+            1,
+            f"Download failed (curl exit {exc.returncode}). Check your network and disk space, "
+            "then rerun the same command to resume.\n",
+        )
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Qwen installation stopped: {exc}\n")
+    finally:
+        os.umask(previous)
 
 
 if __name__ == "__main__":

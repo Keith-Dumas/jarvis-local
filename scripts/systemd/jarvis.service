@@ -11,7 +11,8 @@ ExecStart=%h/Desktop/jarvis-local/.venv/bin/jarvis serve
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGINT
-TimeoutStopSec=60
+TimeoutStopSec=360
+KillMode=mixed
 UMask=0077
 # Startup prints a private browser link. Keep it out of the system journal.
 StandardOutput=append:%h/.local/share/jarvis/service.log

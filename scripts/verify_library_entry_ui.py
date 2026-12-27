@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from verify_continuity_ui import Provider, open_workspace
@@ -67,8 +68,49 @@ def exercise(page, server):
     page.locator("#upload-button").click()
     expect(page.locator("#library-upload-note")).to_contain_text("saved to the inbox")
     assert len(writes) == 1 and server.app.imports.store.summary()["records"] == 0
-    page.locator("#scan-inbox").click()
-    expect(page.locator("#import-summary")).to_contain_text("1 record", timeout=15000)
+    # Simulate navigating away before the first document has finished indexing.
+    # Keep the real scan and search endpoints, but control the completion order.
+    resume = threading.Event()
+    scan = server.app.imports.scan
+    queries = []
+    page.on(
+        "request",
+        lambda req: queries.append(req.url) if req.url.endswith("/api/continuity/search") else None,
+    )
+    held = []
+    with patch.object(server.app.imports, "scan", lambda: resume.wait(15) and scan()):
+        try:
+            page.locator("#scan-inbox").click()
+            expect(page.locator("#imports")).to_contain_text("Scan queued")
+            page.locator("#imports").get_by_role("button", name="Search library").click()
+            query = page.locator("#knowledge-query")
+            query.fill("Fernlight")
+            query.press("Enter")
+            expect(page.locator(".library-empty")).to_be_visible()
+            # A second search started before the scan can finish after it.
+            page.route("**/api/continuity/search", lambda route: held.append(route), times=1)
+            with page.expect_request("**/api/continuity/search"):
+                query.press("Enter")
+            expect(page.locator(".library-empty")).to_be_hidden()
+        finally:
+            resume.set()
+        expect(page.locator("#import-records")).to_contain_text("fernlight-trail", timeout=15000)
+    expect(welcome).to_be_hidden()
+    expect(query).to_have_value("Fernlight")
+    expect(page.locator("#library-index-status")).to_contain_text("Search again")
+    expect(page.locator(".library-empty")).to_be_hidden()
+    assert len(queries) == 2
+    with page.expect_response("**/api/continuity/search"):
+        held.pop().fulfill(json=[])
+    expect(page.locator("#library-index-status")).to_contain_text("Search again")
+    expect(page.locator(".library-empty")).to_be_hidden()
+    query.press("Enter")
+    expect(page.locator("#knowledge-results")).to_contain_text("blue footbridge")
+    expect(page.locator("#library-index-status")).to_be_hidden()
+    assert len(queries) == 3
+    query.clear()
+    page.locator("#library-add-files").click()
+    expect(page.locator("#import-summary")).to_contain_text("1 record")
     page.get_by_role("button", name="Search for Fernlight").click()
     expect(page.locator("#knowledge-results")).to_contain_text("blue footbridge")
     expect(welcome).to_be_hidden()

@@ -389,9 +389,19 @@ def main():
                 report["checks"][stage] = True
 
                 stage = "generation_blocks_navigation_and_stop_recovers"
+                # Click before the chat POST returns. The later routing event
+                # must not clear the explanation for the blocked navigation.
+                delayed_chat = []
+                page.route("**/api/chat", lambda route: delayed_chat.append(route))
                 page.locator("#prompt").fill("Synthetic slow response")
-                page.locator("#send").click()
+                with page.expect_request("**/api/chat"):
+                    page.locator("#send").click()
+                page.locator('#workspace-nav [data-view="activity"]').click()
+                expect(page.locator("#notice")).to_contain_text("Finish or stop")
+                delayed_chat.pop().continue_()
+                page.unroute("**/api/chat")
                 expect(page.locator("#messages")).to_contain_text("Synthetic stream started.")
+                expect(page.locator("#notice")).to_contain_text("Finish or stop")
                 page.locator('#workspace-nav [data-view="home"]').click()
                 expect(page.locator("#view-label")).to_have_text("Chat")
                 expect(page.locator("#notice")).to_have_text(

@@ -30,14 +30,17 @@ function knowledgeScope(){
 function recordButton(recordId,label='Open original record'){const button=node('button',label,'quiet');button.onclick=csafe(()=>openRecord(recordId));return button;}
 function contextCard(item){const card=node('div',undefined,'card');card.append(node('strong',(item.author||'Unknown speaker')+' · '+(item.role||'')+' · '+(item.occurred_at||'Unknown date')),node('pre',item.content));card.append(recordButton(item.id));return card;}
 let knowledgeRequest=0,continuityRequest=0,knowledgeKey='';
+function invalidateKnowledgeSearch(){
+  ++knowledgeRequest;
+  findKnowledge.disabled=false;
+  knowledgeResults.replaceChildren();
+}
 function updateKnowledgeFilters(){
   const scope=knowledgeScope();
   const key=JSON.stringify([scope,semanticToggle.checked]);
   if(key!==knowledgeKey){
     knowledgeKey=key;
-    knowledgeRequest++;
-    findKnowledge.disabled=false;
-    knowledgeResults.replaceChildren();
+    invalidateKnowledgeSearch();
   }
   const labels={platform:'Platform',author:'Speaker',from_date:'From',to_date:'Through',thread_id:'Thread',repository:'Repository',project_id:'Project'};
   activeKnowledgeFilters.textContent=Object.entries(scope.filters).map(([key,value])=>(labels[key]||key)+': '+(key==='project_id'?filterFields[key].selectedOptions[0]?.textContent||value:value)).join(' · ')||'Scope: whole library';
@@ -101,7 +104,14 @@ const limits=node('label','Maximum chunks for this indexing job');const jobLimit
 const embedButton=node('button','Index current search scope','quiet');embedButton.onclick=csafe(async()=>{await api('continuity/enqueue',{kind:'embed',scope:knowledgeScope(),options:{limit:Number(jobLimit.value)}});await refreshContinuity();});
 const memoryLimitLabel=node('label','Maximum own messages to inspect for memory suggestions');const memoryLimit=node('input');memoryLimit.id='discovery-limit';memoryLimit.type='number';memoryLimit.min='1';memoryLimit.max='500';memoryLimit.value='50';memoryLimitLabel.append(memoryLimit);jobSection.append(memoryLimitLabel);
 const discoveryButton=node('button','Discover memory suggestions in this scope','quiet');discoveryButton.id='discover-memory';discoveryButton.onclick=csafe(async()=>{await api('continuity/enqueue',{kind:'memory',scope:knowledgeScope(),options:{limit:Number(memoryLimit.value)}});continuityNotice.textContent='Discovery queued for your own messages only. Review exact quotes in Memory → Review queue before approving personal memory.';await refreshContinuity();});jobSection.append(discoveryButton,node('p','Discovery reads ChatGPT user messages and senders confirmed as you in Memory → Accounts. It uses a local model, processes at most 500 messages per job, and saves suggestions only. Quotes can still be misinterpreted; review them before approval.','muted'));
-const pauseInbox=node('button','','quiet');jobSection.append(embedButton,pauseInbox);
+const pauseInbox=node('button','Checking automatic imports…','quiet');
+pauseInbox.disabled=true;
+jobSection.append(embedButton,pauseInbox);
+function inboxControlUnavailable(){
+  pauseInbox.disabled=true;
+  pauseInbox.onclick=null;
+  pauseInbox.textContent='Automatic imports unavailable';
+}
 const healthStatus=node('p');healthStatus.id='health-status';
 const verifyButton=node('button','Check database and search index','quiet');verifyButton.id='verify-library';verifyButton.onclick=csafe(async()=>{await api('continuity/enqueue',{kind:'verify',scope:{}});continuityNotice.textContent='Verification queued. Imports and other database writes may wait while it runs (up to two minutes).';await refreshContinuity();});jobSection.append(healthStatus,verifyButton);
 const jobFilters=node('div',undefined,'job-filters');
@@ -169,7 +179,14 @@ async function refreshContinuity(){
   try {
     [data,health]=await Promise.all([api('continuity/state'),panel===jobSection?api('health'):null]);
   } catch(error) {
-    if(request===continuityRequest&&panel.checkVisibility())throw error;
+    if(request===continuityRequest&&panel.checkVisibility()){
+      if(panel===jobSection){
+        inboxControlUnavailable();
+        healthStatus.textContent='Could not check background jobs. Refresh to try again.';
+        healthStatus.className='conflict';
+      }
+      throw error;
+    }
     return;
   }
   if(request!==continuityRequest||!panel.checkVisibility())return;
@@ -178,7 +195,20 @@ async function refreshContinuity(){
     if(health.verification?.status==='complete')healthStatus.textContent+=' Database, references and search index passed at '+health.verification.progress.checked_at;
     if(health.worker_error)healthStatus.className='conflict';else healthStatus.className='muted';
     for(const warning of health.warnings||[])healthStatus.textContent+=' '+warning;
-    pauseInbox.textContent=data.imports_paused?'Resume automatic inbox imports':'Pause automatic inbox imports';pauseInbox.onclick=csafe(async()=>{await api('continuity/imports',{paused:!data.imports_paused});await refreshContinuity();});
+    if(typeof data.imports_paused==='boolean'){
+      pauseInbox.textContent=data.imports_paused?'Resume automatic inbox imports':'Pause automatic inbox imports';
+      pauseInbox.disabled=false;
+      pauseInbox.onclick=csafe(async()=>{
+        pauseInbox.disabled=true;
+        try{
+          await api('continuity/imports',{paused:!data.imports_paused});
+          await refreshContinuity();
+        }catch(error){
+          if(request===continuityRequest)inboxControlUnavailable();
+          throw error;
+        }
+      });
+    }else inboxControlUnavailable();
     observedJobs=data.jobs;renderBackgroundJobs();
   }else if(panel===summarySection){
     summaryList.replaceChildren();for(const note of data.summaries){const card=node('article',undefined,'card');card.append(node('h3',note.title+' · '+note.status),node('small',note.coverage.excerpts+' excerpts · '+note.model),node('pre',note.body));if(note.evidence_current===false)card.append(node('p','Evidence changed or was withdrawn. Draft a fresh note; this one is excluded from recall.','conflict'));const details=node('details');details.append(node('summary','Review source excerpts'));for(const source of note.sources){const evidence=node('div',undefined,'card');evidence.append(node('strong',source.source_id+' · '+source.title),node('pre',source.text));if(source.record_id)evidence.append(recordButton(source.record_id));details.append(evidence);}card.append(details);

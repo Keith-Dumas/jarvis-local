@@ -1,18 +1,94 @@
 """Compare full, compressed and revalidated interface bodies without any personal data."""
 
+import argparse
 import http.client
 import json
 import re
 import statistics
 import threading
 import time
-from http.server import HTTPServer
+from contextlib import nullcontext
+from http.server import HTTPServer, ThreadingHTTPServer
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from jarvis.web import Handler
 
 
+def browser_comparison(runs=15):
+    """Alternate repeat visits with and without revision URLs on identical UI files."""
+    from playwright.sync_api import sync_playwright
+
+    from jarvis import web
+
+    class StaticOnly(Handler):
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path != "/" and path[1:] not in web._ASSETS:
+                self._headers(404, length=0)
+                return
+            self.server.requests += 1
+            super().do_GET()
+
+    modes = ["revalidate", "versioned"]
+    samples = {mode: [] for mode in modes}
+    counts = {mode: [] for mode in modes}
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), StaticOnly) as server,
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        server.origin = f"http://127.0.0.1:{server.server_port}"
+        server.app = SimpleNamespace()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        errors = []
+        try:
+            pages = {mode: browser.new_page() for mode in modes}
+            for page in pages.values():
+                page.on("pageerror", lambda error: errors.append(str(error)))
+            for i in range(runs + 1):
+                for mode in modes[:: 1 if i % 2 else -1]:
+                    page = pages[mode]
+                    page.goto("about:blank")
+                    server.requests = 0
+                    switch = (
+                        patch.object(web, "_launch_versions", lambda *_: ())
+                        if mode == "revalidate"
+                        else nullcontext()
+                    )
+                    with switch:
+                        start = time.perf_counter()
+                        page.goto(server.origin + "/")
+                        elapsed = (time.perf_counter() - start) * 1000
+                    assert page.locator("#login").is_visible() and not errors, errors
+                    if i:
+                        samples[mode].append(elapsed)
+                        counts[mode].append(server.requests)
+        finally:
+            server.shutdown()
+            thread.join(3)
+    return {
+        mode: {
+            "warm_visits": runs,
+            "median_load_ms": round(statistics.median(samples[mode]), 2),
+            "median_static_requests": statistics.median(counts[mode]),
+        }
+        for mode in modes
+    }
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Compare warm Chromium visits to the local login screen using Playwright.",
+    )
+    if parser.parse_args().browser:
+        print(json.dumps(browser_comparison()))
+        return
+
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         server.origin = f"http://127.0.0.1:{server.server_port}"
         server.app = SimpleNamespace(agent=SimpleNamespace(database=None))
@@ -35,7 +111,10 @@ def main():
 
         try:
             html = fetch("/", "identity")[0].decode()
-            paths = ["/", *re.findall(r'(?:src|href)="(/[a-z._-]+\.(?:js|css))"', html)]
+            paths = [
+                "/",
+                *re.findall(r'(?:src|href)="(/[a-z._-]+\.(?:js|css)(?:\?v=[a-f0-9]{64})?)"', html),
+            ]
             assert len(paths) >= 20
             tags = {}
             report = {"requests": len(paths)}

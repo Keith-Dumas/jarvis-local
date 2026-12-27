@@ -36,7 +36,14 @@ function conversationAttribution(item){
   senders.append(node('small','Observed message names, not proof of complete membership or shared identity.'));
   section.append(label,senders);return section;
 }
-function notice(text='') { $('notice').textContent = text;if($('workspace-notice'))$('workspace-notice').textContent=text; }
+let noticeOwner='';
+function notice(text='',owner='') {
+  // A late resource or route event must not erase a newer navigation warning.
+  if(!text&&owner&&owner!==noticeOwner)return;
+  noticeOwner=text?owner:'';
+  $('notice').textContent=text;
+  if($('workspace-notice'))$('workspace-notice').textContent=text;
+}
 const directRouteLabels = new Map([
   ['approved_memory', 'Approved memory'],
   ['reviewed_project', 'Reviewed project state'],
@@ -105,6 +112,7 @@ function refreshPromptLimit(){
   const field=$('prompt');
   if(field.maxLength!==limit)field.maxLength=limit;
   const hasDraft=!!field.value;
+  if(previousDraft)syncChatActions();
   if(state.hasDraft!==hasDraft){state.hasDraft=hasDraft;syncChatStart();}
   field.setCustomValidity(field.value.length>limit?'Shorten this draft or switch to a larger context.':'');
   updateInboxDraft();
@@ -208,34 +216,60 @@ $('prompt').addEventListener('paste',event=>{
 $('model').addEventListener('change',()=>{clearWebSearch();setThink(false);refreshPromptLimit();renderChatBudget();});
 // Local Qwen weights are independent of the JARVIS service and the library.
 const modelPower=$('model-power'),powerStatus=$('model-power-status');
+// Chat and the workspace toolbar share one generation for model status reads.
 let powerRequest=0,powerTimer,powerChanging=false;
+// A pending click owns the Chat, header and PC controls until the response arrives.
+function beginPowerChange(){
+  if(powerChanging||state.busy||!state.token)return false;
+  ++powerRequest;clearTimeout(powerTimer);
+  powerChanging=modelPower.disabled=true;
+  window.quickPower?.pending();
+  return true;
+}
+async function finishPowerChange(){
+  powerChanging=false;
+  if(window.quickPower)await window.quickPower.refresh();
+  else await refreshModelPower();
+  if($('pc-roles')?.open)$('pc-roles').dispatchEvent(new Event('pc-refresh'));
+}
 function renderPower(info){
+  window.quickPower?.publish(info);
   clearTimeout(powerTimer);
   const selected=$('model').value||info.default_model;
   const native=['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(selected);
   const installed=native&&Array.from($('model').options).some(option=>option.value===selected);
   const idle=info.idle,loading=info.loading;
-  const loaded=idle?.name===selected;
+  const loaded=Boolean(idle&&idle.name===selected);
   const canUnload=idle&&(loaded||!installed);
   const target=loading||(canUnload?idle.name:selected);
   const action=loading?'Cancel load':canUnload?'Unload':'Load';
-  modelPower.hidden=state.busy||!(installed||loading||idle);
+  // The header is the single control for the resident model. Show another
+  // action by the picker only when it would switch to different weights.
+  const available=!!(installed||loading||idle);
+  const switching=!!(idle&&installed&&!loaded&&!loading);
+  modelPower.hidden=state.busy||!available||!!(window.quickPower&&!switching);
   const teamBusy=info.agent_running;
   modelPower.disabled=!!(powerChanging||state.busy||info.active||info.agent_uses_laptop||(teamBusy&&!canUnload));
-  modelPower.textContent=canUnload&&!loaded&&!loading?'Unload Qwen 4':action;
+  modelPower.textContent=switching?'Switch':canUnload&&!loaded&&!loading?'Unload Qwen 4':action;
   modelPower.dataset.long=String(modelPower.textContent.length>6);
   modelPower.dataset.model=target||'';
-  modelPower.dataset.action=loading||canUnload?'model-unload':'model-load';
+  modelPower.dataset.intent=loading?'cancel':canUnload?'unload':'load';
+  modelPower.dataset.resident=idle?.name||'';
   const label=target==='jarvis-qwen4-abliterated:latest'?'Qwen 4 · Less restrictive':'Qwen 4';
   modelPower.title=action+' '+label+(action==='Load'?' for up to 30 minutes of inactivity':'');
-  modelPower.setAttribute('aria-label',action+' '+label);
-  powerStatus.hidden=state.busy||(modelPower.hidden&&!teamBusy);
+  modelPower.setAttribute('aria-label',(switching?'Switch to':action)+' '+label);
+  powerStatus.hidden=state.busy||(!available&&!teamBusy);
   powerStatus.dataset.ready=String(loaded&&!info.error&&!loading&&!info.agent_uses_laptop);
   powerStatus.textContent=teamBusy?(info.agent_uses_laptop?'Agents · Laptop in use':'Agents · Paired PC working'):info.error||(
     loading?'Loading Qwen 4…':info.active?'Model in use':
     loaded&&idle.same_chat_only?idle.context_tokens.toLocaleString()+' active · same chat only · '+idle.idle_seconds_left+' s left':
     loaded?'Ready · '+idle.context_tokens.toLocaleString()+' active · expands as needed':
     idle?'Switches automatically on send':'Loads on send');
+  if(loaded&&powerStatus.dataset.ready==='true'&&!idle.same_chat_only&&!teamBusy){
+    const detail=powerStatus.textContent.slice(5);
+    powerStatus.replaceChildren(node('span','Ready'),node('span',detail,'model-detail'));
+    powerStatus.title='Ready'+detail;
+  }else powerStatus.removeAttribute('title');
   if(!state.busy&&(loading||info.active||teamBusy||idle)){
     const delay=loading?600:info.active||teamBusy?2000:Math.min(15000,1000*(idle.idle_seconds_left+1));
     powerTimer=setTimeout(refreshModelPower,delay);
@@ -247,13 +281,18 @@ async function refreshModelPower(){
   const request=++powerRequest;
   try{
     const info=await api('model-state');
-    if(request===powerRequest&&!state.busy&&$('shell').dataset.view==='chat')renderPower(info);
+    if(request!==powerRequest||state.busy)return;
+    // Navigation can happen between an accepted command and its status
+    // read. Keep the shared control accurate even when Chat is hidden.
+    if($('shell').dataset.view==='chat')renderPower(info);
+    else window.quickPower?.publish(info);
   }catch(_){
     if(request!==powerRequest)return;
     modelPower.hidden=true;
     powerStatus.hidden=false;
     powerStatus.dataset.ready='false';
     powerStatus.textContent='Model controls unavailable';
+    window.quickPower?.unavailable();
   }
 }
 // Only preheat a deliberately selected native model. Navigating, refreshing,
@@ -265,35 +304,51 @@ function cancelSelectionLoad(){
 function prepareSelection(){
   cancelSelectionLoad();
   const key=selectionLoadVersion,choice=$('model').value;
-  const current=()=>key===selectionLoadVersion&&!!state.token&&!state.busy&&!powerChanging&&
+  const current=()=>key===selectionLoadVersion&&!!state.token&&!state.busy&&
     !state.project&&!state.approval&&!state.transcriptLoading&&!repeatWeb&&!autoWebQuery()&&
     !document.hidden&&!$('shell').hidden&&$('shell').dataset.view==='chat'&&
     !document.querySelector('dialog[open]:not(#home-dialog)')&&$('model').value===choice&&chatUsesQwen();
   if(!current())return;
-  selectionLoadTimer=setTimeout(async()=>{
+  // A newer deliberate choice wins even while the previous load is settling.
+  // Never interrupt a running task. Sending still works if the preheat expires.
+  const deadline=Date.now()+90000;
+  const retry=()=>{if(current()&&Date.now()<deadline)selectionLoadTimer=setTimeout(attempt,750);};
+  async function attempt(){
     if(!current())return;
+    if(powerChanging){retry();return;}
     let info;
     try{info=await api('model-state');}catch(_){return;}
     const selected=choice||info.default_model;
-    if(!current()||info.agent_running||info.active||info.loading||info.idle?.name===selected||
+    if(!current()||info.agent_running||info.active||
         !['jarvis-qwen4:latest','jarvis-qwen4-abliterated:latest'].includes(selected)||
         !Array.from($('model').options).some(o=>o.value===selected))return;
-    powerChanging=true;modelPower.disabled=true;++powerRequest;
+    if(powerChanging||info.loading){retry();return;}
+    if(info.idle?.name===selected)return;
+    if(!beginPowerChange())return;
     try{await api('model-load',{model:selected});}
     catch(_){/* A concurrent send or guest job wins. Send still loads on demand. */}
-    finally{powerChanging=false;await refreshModelPower();}
-  },450);
+    finally{await finishPowerChange();}
+  }
+  selectionLoadTimer=setTimeout(attempt,450);
 }
 modelPower.onclick=safely(async()=>{
   cancelSelectionLoad();
-  if(powerChanging||state.busy)return;
-  powerChanging=true;modelPower.disabled=true;
-  ++powerRequest;
-  try{await api(modelPower.dataset.action,{model:modelPower.dataset.model});}
-  finally{powerChanging=false;await refreshModelPower();}
+  if(!beginPowerChange())return;
+  const {intent,model,resident}=modelPower.dataset;
+  const owner=state.token;
+  try{
+    const info=await api('model-state');
+    if(!state.token||state.token!==owner)return;
+    if(info.active||info.agent_uses_laptop||
+        (intent==='cancel'?info.loading!==model:info.loading||(info.idle?.name||'')!==resident))
+      throw Error('Model status changed. Check the new action.');
+    if(intent==='load')await api('model-load',{model});
+    else await api('model-unload',{model,intent});
+  }
+  finally{await finishPowerChange();}
 });
 $('model').addEventListener('change',event=>{
-  modelPower.disabled=true;void refreshModelPower();
+  modelPower.disabled=true;window.quickPower?.redraw();void refreshModelPower();
   if(event.isTrusted)prepareSelection();
 });
 window.addEventListener('pagehide',cancelSelectionLoad);
@@ -324,6 +379,8 @@ function refreshModelPicker(models,policy='classic') {
   refreshPromptLimit();
 }
 function applyChatStatus(status){
+  if(status.model_state)window.quickPower?.publish(status.model_state);
+  else if(status.models?.some(m=>m.startsWith('jarvis-qwen4')))void window.quickPower?.refresh();
   state.connectionLabel=status.ollama_error?(status.models.length?'Local models available':'Ollama unavailable'):'Connected to Ollama';
   state.promptLimits=status.prompt_limits;
   state.chatQwenBudget=status.qwen4_budget;
@@ -333,8 +390,11 @@ function applyChatStatus(status){
   refreshPromptLimit();
   renderChatBudget();
 }
-async function api(path, body, {refresh=false}={}) {
-  const response = await fetch('/api/' + path, {method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token,...(refresh?{'Cache-Control':'no-cache'}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
+async function api(path, body, {refresh=false, signal:callerSignal}={}) {
+  // Bound status reads and control changes without shortening an AI response.
+  const wait=path==='model-state'?8000:['model-load','model-unload','pc-setup'].includes(path)?60000:0;
+  const signal=callerSignal||(wait&&typeof AbortSignal.timeout==='function'?AbortSignal.timeout(wait):undefined);
+  const response = await fetch('/api/' + path, {signal,method:body === undefined ? 'GET':'POST', headers:{'Authorization':'Bearer '+state.token,...(refresh?{'Cache-Control':'no-cache'}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})}, ...(body===undefined?{}:{body:JSON.stringify(body)})});
   const result = await response.json();
   if(!response.ok) throw new Error(result.error || 'Request failed');
   return result;
@@ -469,7 +529,8 @@ function clearLiveStats(body) {
 }
 function setBusy(value) {
   if(value){cancelSelectionLoad();clearTimeout(powerTimer);++powerRequest;modelPower.hidden=powerStatus.hidden=true;}
-  state.busy=value;
+  state.busy=value;window.quickPower?.redraw();
+  if(!value)notice('','navigation');
   syncDeleteChat();
   $('chat-tokens').disabled=value;
   $('chat-builds').disabled=value;
@@ -491,14 +552,41 @@ function setBusy(value) {
 }
 const conversationSearchForm=node('form',undefined,'conversation-search');
 const conversationSearchLabel=node('label','Find a conversation');conversationSearchLabel.htmlFor='conversation-query';
-const conversationQuery=node('input');conversationQuery.id='conversation-query';conversationQuery.maxLength=200;conversationQuery.placeholder='Title or your messages…';
-const conversationFind=node('button','Find chats','quiet');conversationFind.type='submit';
+const conversationQuery=node('input');conversationQuery.type='search';conversationQuery.id='conversation-query';conversationQuery.maxLength=200;conversationQuery.placeholder='Find a chat…';
+const conversationFind=node('button','Find chats','quiet');conversationFind.type='submit';conversationFind.title='Search chats';
 const conversationList=node('div');conversationList.id='conversation-items';
 const conversationListStatus=node('p','Newest created chats first.','muted');conversationListStatus.id='conversation-list-status';conversationListStatus.setAttribute('role','status');
 const conversationMore=node('button','Older conversations','quiet');conversationMore.id='conversation-more';conversationMore.type='button';conversationMore.hidden=true;
 conversationSearchForm.append(conversationSearchLabel,conversationQuery,conversationFind);
 $('conversations').replaceChildren(conversationSearchForm,conversationListStatus,conversationList,conversationMore);
+function conversationButton(id,title){
+  const button=node('button',title,id===state.conversation?'selected':'');
+  button.type='button';
+  button.dataset.conversation=String(id);
+  button.title=title;
+  button.onclick=safely(()=>openConversation(id));
+  return button;
+}
+// A restored draft or a Home shortcut can open a chat older than the loaded
+// pages. Keep just its row until paging reaches it. Never add it to searches.
+function showOlderSelection(){
+  const id=state.conversation;
+  const pinned=conversationList.querySelector('[data-older-selection]');
+  const older=!conversationSearch&&Number.isSafeInteger(id)&&Number.isSafeInteger(conversationCursor)&&
+    id<conversationCursor&&state.transcript?.id===id&&!deletedChats.has(id);
+  if(pinned){
+    if(older&&pinned.dataset.conversation===String(id))return;
+    pinned.remove();
+  }
+  if(older&&!conversationList.querySelector('[data-conversation="'+id+'"]')){
+    const row=conversationButton(id,state.transcript.title);
+    row.dataset.olderSelection='';
+    conversationList.prepend(row);
+  }
+}
+let conversationSearchCommitted='';
 async function conversations({append=false,background=false}={}) {
+  if(append&&conversationSearch!==conversationSearchCommitted)append=false;
   const request=++conversationListRequest,query=conversationSearch,before=append?conversationCursor:null;
   const session=state.token,chat=conversationRequest;
   const current=()=>request===conversationListRequest&&session===state.token;
@@ -507,10 +595,15 @@ async function conversations({append=false,background=false}={}) {
     const data=await api('conversations?limit=40&q='+encodeURIComponent(query)+(before?'&before='+before:''));
     if(!current())return;
     if(!append)conversationList.replaceChildren();
+    else conversationList.querySelector('[data-older-selection]')?.remove();
     const existing=new Set([...conversationList.querySelectorAll('[data-conversation]')].map(button=>Number(button.dataset.conversation)));
-    for(const item of data.items){if(existing.has(item.id))continue;const button=node('button',item.title,item.id===state.conversation?'selected':'');button.type='button';button.dataset.conversation=String(item.id);button.title=item.title;button.onclick=safely(()=>openConversation(item.id));conversationList.append(button);}
+    for(const item of data.items){
+      if(!existing.has(item.id))conversationList.append(conversationButton(item.id,item.title));
+    }
     if(!conversationList.children.length)conversationList.append(node('p',query?'No chats match this title or your messages.':'Your conversations will appear here.','muted'));
+    conversationSearchCommitted=query;
     conversationCursor=data.next_before;conversationMore.hidden=!data.has_more;
+    showOlderSelection();
     conversationListStatus.textContent=(query?'Matching titles and your messages. ':'')+'Newest created chats first.';
   } catch(error){
     if(!current())return;
@@ -531,6 +624,7 @@ function syncConversationSelection() {
     return;
   }
   const selected=conversationList.querySelector('.selected');
+  showOlderSelection();
   const current=Number.isSafeInteger(state.conversation)
     ? conversationList.querySelector('[data-conversation="'+state.conversation+'"]') : null;
   if(selected!==current){
@@ -541,7 +635,24 @@ function syncConversationSelection() {
     current.title=current.textContent=$('title').textContent;
 }
 conversationSearchForm.onsubmit=safely(async event=>{event.preventDefault();conversationSearch=conversationQuery.value.trim();await conversations();});
+function clearConversationFilter(){
+  conversationQuery.value='';
+  if(!conversationSearch)return;
+  conversationSearch='';
+  // Also supersede any delayed response for the previous search.
+  conversations().catch(error=>notice(error.message));
+}
+conversationQuery.addEventListener('input',()=>{
+  if(!conversationQuery.value)clearConversationFilter();
+});
 conversationMore.onclick=safely(()=>conversations({append:true}));
+function showAllConversations(){
+  if(!selectWorkspace('chat',{focus:false,refresh:false}))return;
+  conversationQuery.value=conversationSearch='';
+  setWorkspaceMenu(true);
+  conversationQuery.focus();
+  conversations().catch(error=>notice(error.message));
+}
 // The transcript already owns the source data. Build the source cards only
 // when the inspector is open, and always discard the previous turn's cards.
 let pendingTurnSources=null;
@@ -552,10 +663,13 @@ function showSources(items) {
 }
 function renderTurnSources() {
   if(!pendingTurnSources)return;
-  const seen=new Set();
   const items=pendingTurnSources;
   pendingTurnSources=null;
-  for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} $('turn-sources').append(card); }
+  appendSourceCards($('turn-sources'),items);
+}
+function appendSourceCards(target,items){
+  const seen=new Set();
+  for(const source of items) { if(seen.has(source.source_id)) continue; seen.add(source.source_id); const card=node('div',undefined,'card'); card.append(node('h3',source.title || source.path.split('/').pop())); card.append(node('small',source.source_id+' · lines '+source.start_line+'–'+source.end_line)); card.append(node('small',source.line_basis || 'source text')); if(source.author||source.conversation)card.append(conversationAttribution(source));const detail=node('details'); detail.append(node('summary','View source text'), node('pre',source.text)); card.append(detail); if(source.record_id) {const button=node('button','Open imported record','quiet'); button.onclick=safely(()=>openRecord(source.record_id));card.append(button);} target.append(card); }
 }
 function showTranscriptPage(data) {
   if(state.conversation!==data.id){clearWebSearch();setThink(false);}
@@ -572,8 +686,16 @@ async function openConversation(id) {
   const request=++conversationRequest;state.transcriptLoading=true;olderLoading=false;syncDeleteChat();$('send').disabled=true;if(state.transcript)updateOlderControl();
   try {
   const data=await api('conversations/'+id+'?limit=80');if(request!==conversationRequest||deletedChats.has(id))return;
+  if(!state.token)return;
+  if(state.conversation!==data.id){
+    parkDraft();
+    const saved=takeThreadDraft(data.id);
+    $('prompt').value=saved?.text||'';
+  }
+  resetSourceSearch();
   showTranscriptPage(data);
-  $('sidebar').classList.remove('open');syncConversationSelection();scrollDown();
+  refreshPromptLimit();
+  syncConversationSelection();scrollDown();
   } catch(error){if(request===conversationRequest&&!deletedChats.has(id))throw error;} finally {if(request===conversationRequest){state.transcriptLoading=false;syncDeleteChat();updateInboxDraft();if(state.transcript)updateOlderControl();}}
 }
 function renderTranscriptMessages(data,target=$('messages')) {
@@ -655,8 +777,59 @@ function renderWebLinks(article, route) {
     article.append(list);
   }
 }
+// Render a small, bounded subset only after the saved reply is complete.
+// Literal text nodes keep HTML and URLs inert. Hidden delimiters preserve
+// the provider's exact textContent for selection helpers and comparisons.
+function formatSavedReply(body,text) {
+  if(text.length>65536||(!text.includes('`')&&!text.includes('**')))return;
+  const tokens=/`+|\*{2,}/g, fenceEnd=/^```[ \t]*(?:\r?\n|$)/gm;
+  const result=document.createDocumentFragment();
+  function delimiter(value){
+    const span=node('span',value);
+    span.hidden=true;
+    result.append(span);
+  }
+  let cursor=0,count=0,match;
+  while((match=tokens.exec(text))){
+    const start=match.index,marker=match[0];
+    if(++count>128||text[start-1]==='\\')return;
+    let from=tokens.lastIndex, end, next, element;
+    if(marker==='```'){
+      if(start&&text[start-1]!=='\n')return;
+      from=text.indexOf('\n',from)+1;
+      if(!from||!/^[\w.+#-]{0,32}[ \t]*\r?$/.test(text.slice(start+3,from-1)))return;
+      fenceEnd.lastIndex=from;
+      const closing=fenceEnd.exec(text);
+      if(!closing)return;
+      end=closing.index;
+      next=fenceEnd.lastIndex;
+      element=node('pre',undefined,'reply-fence');
+      element.append(node('code',text.slice(from,end)));
+    }else{
+      if(marker!=='**'&&marker!=='`')return;
+      end=text.indexOf(marker,from);
+      next=end+marker.length;
+      if(end<=from||text[end-1]==='\\'||text[next]===marker[0])return;
+      const value=text.slice(from,end);
+      if(/[\r\n]/.test(value))return;
+      if(marker==='**'&&(value.includes('`')||value.trim()!==value))return;
+      element=marker==='**'?node('strong',value,'reply-bold'):node('code',value,'reply-code');
+    }
+    if(start>cursor)result.append(text.slice(cursor,start));
+    delimiter(text.slice(start,from));
+    result.append(element);
+    delimiter(text.slice(end,next));
+    cursor=tokens.lastIndex=next;
+  }
+  // Malformed input returns above without modifying even the first span.
+  if(!count)return;
+  if(cursor<text.length)result.append(text.slice(cursor));
+  body.replaceChildren(result);
+}
 function attachReplyDetails(article, body, answer, turn) {
   const mode = turn?.route?.response_mode;
+  if(turn?.status==='complete'&&!answer.metadata?.partial&&!answer.metadata?.tool_calls?.length&&
+     !directRouteLabels.has(mode))formatSavedReply(body,answer.content);
   if (mode==='web_search') {
     if (turn.status==='complete'&&!answer.metadata?.partial&&!answer.metadata?.tool_calls?.length)
       renderWebLinks(article,turn.route);
@@ -696,15 +869,24 @@ function attachReplyDetails(article, body, answer, turn) {
 function renderAppearanceAction(body, answer, turn) {
   const marker = '[Open appearance]';
   if (turn?.status !== 'complete' || answer.metadata?.partial || answer.metadata?.tool_calls?.length) return;
-  const at = answer.content.indexOf(marker);
-  if (at < 0 || !$('customize-open')) return;
+  if(!answer.content.includes(marker)||!$('customize-open'))return;
+  // A marker quoted inside code is a literal example, never a button.
+  const formatted=body.querySelector('.reply-bold,.reply-code,.reply-fence');
+  if(!formatted&&answer.content.includes('`'))return;
+  const plain=formatted&&Array.from(body.childNodes).find(
+    n=>n.nodeType===Node.TEXT_NODE&&n.data.includes(marker));
+  if(formatted&&!plain)return;
+  const source=plain?plain.data:answer.content;
+  const at=source.indexOf(marker);
   const action = node('button', 'Open appearance', 'quiet chat-appearance');
   action.type = 'button';
   action.setAttribute('aria-haspopup', 'dialog');
   action.setAttribute('aria-controls', 'customize-dialog');
   action.prepend(uiIcon('spark',16));
   action.onclick = () => $('customize-open').click();
-  body.replaceChildren(answer.content.slice(0, at), action, answer.content.slice(at + marker.length));
+  const parts=[source.slice(0,at),action,source.slice(at+marker.length)];
+  if(plain)plain.replaceWith(...parts);
+  else body.replaceChildren(...parts);
 }
 function attachResponseFeedback(article, answer, turn) {
   if (!article || !answer?.content?.trim() || !Number.isSafeInteger(answer.id) ||
@@ -775,6 +957,7 @@ function showProjectScope(){
   refreshAutoWeb();
 }
 function clearTranscript(project){
+  resetSourceSearch();
   clearWebSearch();
   setThink(false);
   state.project=typeof project?.id==='string'?project:null;
@@ -791,15 +974,80 @@ function clearTranscript(project){
   syncDeleteChat();
   updateInboxDraft();
 }
-function newConversation(project=null) {
-  if(state.busy||deletingChat)return;
+// Keep unfinished replies in their original thread, in this tab only.
+// Keep the latest unsent first message under null. It has no sidebar row
+// to return to after restoring a saved conversation's reply.
+const threadDrafts=new Map();
+let previousDraft=null;
+function parkDraft(){
+  const field=$('prompt');
+  if(!field.value)return;
+  previousDraft={id:state.conversation,project:state.project,text:field.value};
+  threadDrafts.set(state.conversation,previousDraft);
+  field.value='';
+}
+function takeThreadDraft(id){
+  const saved=threadDrafts.get(id);
+  threadDrafts.delete(id);
+  if(saved&&saved===previousDraft){
+    previousDraft=threadDrafts.get(null)||null;
+    syncChatActions();
+  }
+  return saved;
+}
+function syncChatActions(){
+  const selected=!!(state.conversation||state.project||state.transcriptLoading);
+  $('chat-fresh').hidden=!selected;
+  $('chat-fresh').disabled=state.busy||deletingChat;
+  $('chat-restore').hidden=selected||!previousDraft||!!$('prompt').value||state.busy;
+}
+function discardPreviousDraft(){
+  threadDrafts.delete(null);
+  previousDraft=null;
+  $('chat-restore').hidden=true;
+}
+function forgetDrafts(){
+  threadDrafts.clear();
+  discardPreviousDraft();
+  resetSourceSearch();
+}
+window.addEventListener('pagehide',forgetDrafts);
+$('lock').addEventListener('click',forgetDrafts);
+$('chat-restore').onclick=safely(async()=>{
+  const draft=previousDraft;
+  if(!draft||state.busy||deletingChat||state.transcriptLoading||$('prompt').value)return;
+  if(draft.id!==null){
+    if(deletedChats.has(draft.id))return;
+    await openConversation(draft.id);
+    if(state.conversation===draft.id&&!state.transcriptLoading&&!state.busy&&!deletingChat)$('prompt').focus();
+    return;
+  }else if(draft.project)newConversation(draft.project);
+  if(previousDraft!==draft||$('prompt').value||!state.token)return;
+  discardPreviousDraft();
+  clearWebSearch();
+  $('prompt').value=draft.text;
+  refreshPromptLimit();
+  $('prompt').focus();
+});
+// Only explicit personal-chat actions clear the composer. Internal project
+// and tool transitions deliberately carry an existing draft across scopes.
+function freshPersonalChat(){
+  newConversation(null,{fresh:true});
+}
+function newConversation(project=null,{fresh=false}={}) {
+  if(state.busy||deletingChat||state.approval)return;
+  if(typeof selectWorkspace==='function'&&!selectWorkspace('chat',{focus:false,refresh:false}))return;
   ++conversationRequest;
   state.transcriptLoading=false;
-  if(typeof selectWorkspace==='function')selectWorkspace('chat',{focus:false,refresh:false});
+  if(fresh){
+    parkDraft();
+    clearConversationFilter();
+  }
   clearTranscript(project);
+  refreshPromptLimit();
+  $('messages').scrollTo({top:0,behavior:'instant'});
   syncConversationSelection();
   $('prompt').focus();
-  $('sidebar').classList.remove('open');
 }
 let libraryRequest=0;
 async function library() {
@@ -910,10 +1158,11 @@ function mergeSavedTurn(data, startedTurn, submitted, output) {
   }
   $('title').textContent = data.title;
   updateOlderControl();
-  if (data.messages.some(m => !startedTurn || m.turn_id !== startedTurn)) {
+  const marked = $('messages').querySelector('.message[data-awaiting-saved]');
+  if (marked || data.messages.some(m => !startedTurn || m.turn_id !== startedTurn)) {
     // A second tab also wrote to this chat. Replace only our optimistic
     // rows with the entire saved batch, preserving previously loaded pages.
-    const first = submitted.closest('.message');
+    const first = marked || submitted.closest('.message');
     if (first?.isConnected) {
       while (first.nextElementSibling) first.nextElementSibling.remove();
       first.remove();
@@ -1017,13 +1266,16 @@ async function send(event, webQuery=null, research=false) {
       ...(webQuery?{web_query:webQuery}:{}),...(webQuery&&research?{research:true}:{}),
       ...(think?{think:true}:{}),...(state.project?{project_id:state.project.id}:{})});
     setThink(false);
+    // A reply to an existing thread cannot consume another chat's first draft.
+    if(state.conversation===null)discardPreviousDraft();
+    else previousDraft=threadDrafts.get(null)||null;
     state.job=job.id;state.conversation=job.conversation_id;
     state.requestingJob=false;
     if (state.stopRequested) await api('cancel',{id:job.id});
     for await(const item of jobEvents(job.id)){
         if(deletedChats.has(job.conversation_id))return;
         if(item.type==='waiting'&&item.reason==='Loading model'){stage=item.reason;showPhase();continue;}
-        if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'');}
+        if(item.type==='waiting'){state.waiting=item.state==='waiting'?item:null;notice(item.state==='waiting'?'Waiting for model resources · '+item.reason:item.state==='timed_out'?'Model resource wait ended · '+item.reason:item.state==='unavailable'?'Model resource check unavailable · '+item.reason:'','resources');}
         if(item.type==='inference'){
           stage=(item.phase==='loading'?'Loading Qwen 4':item.warm?'Reading with Qwen 4 ready':'Reading context')+' · '+item.window.toLocaleString()+' token window';
           showPhase();
@@ -1033,12 +1285,12 @@ async function send(event, webQuery=null, research=false) {
             $('chat-live').textContent='Writing reply';
             progress.remove();
           }
-          if(item.type==='delta' && state.waiting){state.waiting=null;notice();}
+          if(item.type==='delta' && state.waiting){state.waiting=null;notice('','resources');}
           display.update(output,item);
           continue;
         }
         if(item.type!=='heartbeat')display.flush();
-        if(item.type==='route'){stage=item.response_mode==='web_search'?'Searching the web':'Checking local context';showPhase();state.waiting=null;notice();$('route').textContent=routeText(item);}
+        if(item.type==='route'){stage=item.response_mode==='web_search'?'Searching the web':'Checking local context';showPhase();state.waiting=null;notice('','resources');$('route').textContent=routeText(item);}
         if(item.type==='research'&&item.phase==='reading'&&research){stage='Reading public pages';showPhase();}
         if(item.type==='turn')startedTurn=item.id;
         if(item.type==='sources'){showSources(item.sources);if(webQuery){stage=research?'Comparing sources':'Reading search results';showPhase();}}
@@ -1079,7 +1331,29 @@ async function send(event, webQuery=null, research=false) {
       // prompt. Only the canonical saved turn is needed to unlock the composer.
       if(!listed)void conversations({background:true});
       if (state.conversation) {
-        const saved=await api('conversations/'+state.conversation+'?limit=80'+delta);
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 15000);
+        state.stopRefresh = () => ac.abort();
+        let saved;
+        try {
+          saved = await Promise.race([
+            api('conversations/' + state.conversation + '?limit=80' + delta, undefined, { signal: ac.signal }),
+            new Promise((_, reject) => {
+              ac.signal.addEventListener('abort', () => reject(new Error('Request was cancelled')), { once: true });
+            })
+          ]);
+        } catch (fetchErr) {
+          if (startedTurn) {
+            submitted.closest('.message')?.setAttribute('data-awaiting-saved', '');
+          }
+          if (ac.signal.aborted) {
+            throw new Error('Could not refresh chat. Reopen the chat to refresh.');
+          }
+          throw fetchErr;
+        } finally {
+          clearTimeout(timer);
+          state.stopRefresh = null;
+        }
         if(deletedChats.has(saved.id))return;
         mergeSavedTurn(saved, startedTurn, submitted, output);
         if (streamFailed && startedTurn) {
@@ -1094,6 +1368,10 @@ async function send(event, webQuery=null, research=false) {
     } finally {
       if (!startedTurn) submitted.closest('.message')?.remove();
       if (!output.textContent) output.closest('.message')?.remove();
+      if(!startedTurn&&!state.conversation){
+        $('messages').replaceChildren(welcome.cloneNode(true));
+        syncChatStart();
+      }
       display.scroll();display.close();setBusy(false);$('prompt').focus();
     }
   }
@@ -1481,6 +1759,7 @@ $('inbox-detach').onclick=()=>{detachInbox();$('prompt').focus();};
 $('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}};
 $('messages').onclick=safely(async event=>{
   const action=event.target.closest('[data-chat-action]');
+  if(action?.dataset.chatAction==='advisor'){window.openModelAdvice();return;}
   if(action?.dataset.chatAction==='library'){selectWorkspaceSection('library','search');return;}
   if(action?.dataset.chatAction==='check'){
     action.disabled=true;
@@ -1499,10 +1778,12 @@ $('messages').onclick=safely(async event=>{
   refreshPromptLimit();
   $('composer').requestSubmit();
 });
-$('new-chat').onclick=newConversation;$('menu').onclick=()=>$('sidebar').classList.toggle('open');
+$('new-chat').onclick=$('chat-fresh').onclick=freshPersonalChat;
+$('menu').onclick=()=>$('sidebar').classList.toggle('open');
 $('stop').onclick=safely(async()=>{
+  if(state.stopRefresh){state.stopRefresh();return;}
   if(!state.job&&!state.requestingJob)return;
-  notice('Stopping the current turn…');
+  notice('Stopping the current turn\u2026');
   if(state.requestingJob)state.stopRequested=true;
   else await api('cancel',{id:state.job});
 });
@@ -1522,6 +1803,7 @@ function canDeleteChat(){
     !state.approval&&!state.job&&!deletingChat);
 }
 function syncDeleteChat(){
+  syncChatActions();
   $('delete-chat').hidden=!state.transcript||state.transcript.id!==state.conversation;
   $('delete-chat').disabled=!canDeleteChat();
   if(deleteDialog.open&&!deletingChat&&(!canDeleteChat()||deleteTarget!==state.transcript))
@@ -1536,6 +1818,7 @@ function closeDeleteChat(){
 function forgetChat(id){
   if(!state.token||!Number.isSafeInteger(id)||id<=0||deletedChats.has(id))return;
   deletedChats.add(id);
+  takeThreadDraft(id);
   ++auditRequest;
   $('audit').replaceChildren();
   if($('shell').dataset.view==='activity'&&chatPanelVisible('audit'))void audit().catch(error=>notice(error.message));
@@ -1639,7 +1922,37 @@ $('export').onclick=safely(async()=>{
   const link=node('a');link.href=url;link.download='jarvis-conversation-'+id+'.json';link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
-$('search-form').onsubmit=safely(async e=>{e.preventDefault();const items=await api('search?q='+encodeURIComponent($('search-query').value));showSources(items);notice(!items.length?'No matching indexed text.':items.some(item=>item.search_limited)?'Showing a limited search. Add a name or a specific phrase to narrow it.':'');});
+// Searching the library never changes which evidence belongs to a reply.
+const sourceMatches=node('div');
+sourceMatches.id='source-matches';
+sourceMatches.setAttribute('aria-live','polite');
+$('search-form').after(sourceMatches);
+let sourceRequest=0;
+function resetSourceSearch(clear=true){
+  ++sourceRequest;
+  if(clear)$('search-query').value='';
+  sourceMatches.replaceChildren();
+}
+$('search-query').addEventListener('input',()=>resetSourceSearch(false));
+$('search-form').onsubmit=safely(async e=>{
+  e.preventDefault();
+  const query=$('search-query').value.trim();
+  resetSourceSearch(false);
+  if(!query)return;
+  const request=sourceRequest,session=state.token;
+  const current=()=>request===sourceRequest&&session===state.token;
+  sourceMatches.textContent='Searching…';
+  try{
+    const items=await api('search?q='+encodeURIComponent(query));
+    if(!current())return;
+    sourceMatches.replaceChildren(node('h3',items.length?'Search results':'No matching indexed text.'));
+    if(items.some(item=>item.search_limited))
+      sourceMatches.append(node('p','Showing a limited search. Add a name or a specific phrase to narrow it.'));
+    appendSourceCards(sourceMatches,items);
+  }catch(error){
+    if(current())sourceMatches.textContent=error.message;
+  }
+});
 $('lock').onclick=()=>{if(state.job)api('cancel',{id:state.job}).catch(()=>{});sessionStorage.removeItem('jarvis-token');state.token='';location.reload();};
 window.addEventListener('pagehide',()=>{if(state.job)fetch('/api/cancel',{method:'POST',keepalive:true,headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json'},body:JSON.stringify({id:state.job})}).catch(()=>{});});
 boot();

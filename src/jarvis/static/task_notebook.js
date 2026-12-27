@@ -17,8 +17,8 @@ function mountTaskNotebook({container,prompt,busy,answer,restore}){
   for(const el of [save,browse])el.setAttribute('aria-haspopup','dialog');
   container.append(save,browse);
 
-  function sync(){
-    save.disabled=busy()||!prompt.value.trim()||Array.from(prompt.value).length>12000;
+  function sync(length=Array.from(prompt.value).length){
+    save.disabled=busy()||!prompt.value.trim()||length>12000;
     browse.disabled=busy();
   }
   function panel(title){

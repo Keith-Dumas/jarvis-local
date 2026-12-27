@@ -114,6 +114,133 @@ def check_edited_forms(page, learning):
     disclosure.click()
 
 
+def check_common_intents(page):
+    """Exercise plain-language search without sending a task or changing model power."""
+    field = page.locator("#quick-dialog").get_by_role("combobox")
+    selected = page.locator("#quick-options [aria-selected=true] span")
+    editor = page.locator("#prompt")
+    writes = []
+
+    def record(request):
+        if request.method == "POST":
+            writes.append(request.url.split("/api/")[-1].split("?")[0])
+
+    def find(query, label):
+        page.keyboard.press("Control+k")
+        expect(field).to_be_focused()
+        field.fill(query)
+        expect(selected).to_have_text(label)
+        field.press("Enter")
+        expect(field).to_be_hidden()
+
+    page.on("request", record)
+    find("chat history", "Saved chats")
+    expect(page.locator("#conversation-query")).to_be_focused()
+    earlier = "Plan the next release of JARVIS"
+    page.locator("#conversation-items").get_by_role("button", name=earlier).click()
+    expect(page.locator("#title")).to_have_text(earlier)
+    draft = "Private unfinished reply."
+    editor.fill(draft)
+    find("How do I start a new chat?", "New chat")
+    expect(editor).to_have_value("")
+    expect(editor).to_be_focused()
+    expect(page.locator("#messages .welcome")).to_be_visible()
+    page.get_by_role("button", name="Restore draft").click()
+    expect(page.locator("#title")).to_have_text(earlier)
+    expect(editor).to_have_value(draft)
+    find("build software", "Build software")
+    build = page.locator("#agent-prompt")
+    expect(build).to_be_focused()
+    build.fill("Build a test app")
+    for query in ("Make an app", "write code", "build a website", "build me a game"):
+        find(query, "Build software")
+        expect(build).to_be_focused()
+        expect(build).to_have_value("Build a test app")
+    find("How do I search messages?", "Search")
+    expect(page.locator("#knowledge-query")).to_be_focused()
+    find("scan a document", "Images / PDFs")
+    expect(page.locator("#library-section-images")).to_be_visible()
+    find("Why is the model slow?", "Runtime")
+    expect(page.locator("#settings-section-runtime")).to_be_visible()
+    find("How many tokens?", "Tokens")
+    expect(page.locator("#settings-section-tokens")).to_be_visible()
+    # Record the selected editor mode, without starting the external editor.
+    page.evaluate("""() => {
+        window.realEditor = window.openFrameEditor;
+        window.openFrameEditor = (...args) => { window.editorArguments = args; };
+    }""")
+    try:
+        for query, mode in (
+            ("Create a comic", "comic"),
+            ("Edit a video", "video"),
+            ("Enhance a video", "enhance"),
+            ("Edit a photo", "image"),
+        ):
+            find(query, "Video, photo & comic editor")
+            assert page.evaluate("window.editorArguments") == [mode]
+    finally:
+        page.evaluate("() => { window.openFrameEditor = window.realEditor; }")
+    find("change model", "Models")
+    expect(page.locator("#settings-section-models")).to_be_visible()
+    find("change tokens", "Tokens")
+    expect(page.locator("#settings-section-tokens")).to_be_visible()
+    find("train my model", "Learning")
+    expect(page.locator("#learning-view")).to_be_visible()
+    for query in (
+        "turn off AI",
+        "change PC role",
+        "switch to Compute",
+        "load model",
+        "unload",
+        "unload Qwen",
+    ):
+        find(query, "My PCs")
+        controls = page.get_by_role("dialog", name="PC roles")
+        expect(controls).to_be_visible()
+        controls.get_by_role("button", name="Done", exact=True).click()
+        expect(controls).to_have_count(0)
+    for query in ("Web search", "search the internet"):
+        find(query, "Web search")
+        web = page.locator("#chat-web-query")
+        expect(web).to_be_focused()
+        expect(web).to_have_value("")
+        page.keyboard.press("Escape")
+        expect(web).to_be_hidden()
+        expect(editor).to_have_value(draft)
+    find("personal chat", "Chat")
+    expect(page.locator("#title")).to_have_text(earlier)
+    expect(editor).to_have_value(draft)
+    find("model chat", "Model Chat")
+    expect(page.locator("#model-chat")).to_be_visible()
+    page.locator("#mc-close").click()
+    expect(page.locator("#model-chat")).to_be_hidden()
+    expect(editor).to_have_value(draft)
+    find("new conversation", "New chat")
+    expect(editor).to_have_value("")
+    find("saved chats", "Saved chats")
+    expect(page.locator("#conversation-query")).to_be_focused()
+    expect(build).to_have_value("Build a test app")
+    find("view all conversations", "Saved chats")
+    expect(page.locator("#conversation-items").get_by_role("button", name=earlier)).to_be_visible()
+    expect(page.locator("#conversation-items button")).to_have_count(5)
+    # A visible control can still sit below the viewport. Check before clicks
+    # (Playwright scrolls clicked elements into view automatically).
+    more = page.locator("#workspace-more")
+    if more.get_attribute("aria-expanded") == "true":
+        more.click()
+    for width, height in ((1280, 720), (1024, 576)):
+        page.set_viewport_size({"width": width, "height": height})
+        for expanded in (False, True):
+            for selector in ("#lock", "#conversation-query", "#new-chat", "#workspace-more"):
+                expect(page.locator(selector)).to_be_in_viewport(ratio=0.98)
+            if expanded:
+                expect(page.locator("#workspace-nav [data-view=compute]")).to_be_in_viewport()
+            more.click()
+        expect(page.locator("#workspace-nav [data-view=home]")).to_be_in_viewport()
+    page.remove_listener("request", record)
+    assert not writes, writes
+
+
 def exercise(page, server, output):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -271,6 +398,8 @@ def exercise(page, server, output):
     dialog.get_by_role("button", name="Close quick find").click()
     expect(dialog).to_be_hidden()
     expect(page.locator(".workspace-shell")).not_to_have_attribute("inert", "")
+    page.set_viewport_size({"width": 1366, "height": 768})
+    check_common_intents(page)
     assert not errors, errors
 
 

@@ -1,4 +1,4 @@
-/* Temporary peer chat shares the workspace theme and has no global controls. */
+/* Temporary peer chat shares the workspace theme. */
 #open-remote-chat,#compute-remote-chat {
   display:inline-flex;align-items:center;justify-content:center;gap:7px;color:var(--accent);
 }
@@ -22,7 +22,7 @@
 #remote-chat select:disabled {color:var(--text);opacity:.8}
 #remote-chat .rc-health {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
 #remote-chat .rc-health span {min-width:0;overflow-wrap:anywhere}
-#remote-chat .rc-health span::before {
+#remote-chat .rc-health span:not(.rc-power)::before {
   content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
   background:var(--attention);margin:0 9px 1px 2px;
 }
@@ -63,4 +63,17 @@
   #remote-chat .rc-empty strong {font-size:15px}
   #remote-chat .rc-turn {padding:10px 12px;max-width:100%}
   #remote-chat textarea {font-size:16px;height:74px}
+}
+/* Keep the PC choice visible before focusing a keyboard on short screens. */
+#remote-chat>header {position:sticky;top:0;z-index:2;background:var(--panel);border-radius:10px}
+#remote-chat>header h2 {margin-right:auto}
+@media (max-height:520px){
+  #remote-chat[open] {padding:6px 10px 10px;gap:6px;height:98dvh;max-height:98dvh}
+  #remote-chat h2 {font-size:16px}
+  #remote-chat .rc-info {font-size:12px}
+  #remote-chat .rc-log {min-height:66px;padding:8px}
+  #remote-chat .rc-empty svg {display:none}
+  #remote-chat form {grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  #remote-chat form small {display:none}
+  #remote-chat textarea {height:44px;min-height:44px;padding:8px}
 }

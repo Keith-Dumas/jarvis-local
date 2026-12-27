@@ -4,8 +4,11 @@ import contextlib
 import importlib.util
 import io
 import os
+import sqlite3
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -24,10 +27,10 @@ class InstallerTests(unittest.TestCase):
         (self.root / "pyproject.toml").write_text('[project]\nname="jarvis-local"\nversion="3.1.0"')
         (self.root / "README.md").touch()
         (self.root / "LICENSE").write_text("Synthetic license")
-        helpers = self.root / "deploy/compute"
-        helpers.mkdir(parents=True)
-        for name in installer.COMPUTE_HELPERS:
-            (helpers / name).touch()
+        for name in installer.DEPLOY_FILES:
+            helper = self.root / "deploy" / name
+            helper.parent.mkdir(parents=True, exist_ok=True)
+            helper.touch()
         (self.root / "src/jarvis/static").mkdir(parents=True)
         (self.root / "src/jarvis/__init__.py").touch()
         (self.root / "src/jarvis/cli.py").touch()
@@ -80,16 +83,62 @@ class InstallerTests(unittest.TestCase):
         for call in self.calls.call_args_list:
             self.assertNotIn("serve", call.args[0])
 
-    def test_stage_only_expected_compute_helpers(self):
-        helpers = self.root / "deploy/compute"
-        (helpers / "extra.py").touch()
-        (helpers / "device.json").touch()
-        (helpers / "xmrig").touch()
+    def test_wheel_manifest_matches_explicit_installer_allowlist(self):
+        with (installer.ROOT / "pyproject.toml").open("rb") as stream:
+            files = tomllib.load(stream)["tool"]["setuptools"]["data-files"]
+        expected = {
+            "share/jarvis-local/compute": [
+                "deploy/compute/" + name for name in installer.COMPUTE_HELPERS
+            ]
+        }
+        for name in installer.PC_HELPERS:
+            dest = str(Path("share/jarvis/deploy") / Path(name).parent)
+            expected.setdefault(dest, []).append("deploy/" + name)
+        self.assertEqual(files, expected)
+
+    def test_stage_only_expected_deploy_helpers(self):
+        for extra in (
+            "compute/extra.py",
+            "compute/device.json",
+            "compute/xmrig",
+            "agents/id_ed25519",
+            "agents/invite.json",
+            "utilities/worker.json",
+            "jarvis-pair.json",
+            "private.md",
+        ):
+            (self.root / "deploy" / extra).touch()
         stage = self.root / "stage"
         installer._stage(self.root, stage)
+        helpers = stage / "deploy"
         self.assertCountEqual(
-            [p.name for p in (stage / "deploy/compute").iterdir()], installer.COMPUTE_HELPERS
+            [str(p.relative_to(helpers)) for p in helpers.rglob("*") if p.is_file()],
+            installer.DEPLOY_FILES,
         )
+
+    def test_broken_pc_kit_is_rejected_before_install_or_rolled_back(self):
+        for name in installer.PC_HELPERS:
+            with self.subTest(name=name):
+                path = self.root / "deploy" / name
+                path.unlink()
+                with self.assertRaises(installer.InstallError):
+                    installer.install(self.root, dry_run=True)
+                path.symlink_to(self.root / "README.md")
+                with self.assertRaises(installer.InstallError):
+                    installer.install(self.root)
+                path.unlink()
+                path.touch()
+        self.calls.assert_not_called()
+
+        def failed_helper_check(command, **kwargs):
+            if "quick_ai.py" in command:
+                self.assertEqual(tuple(command[4:]), installer.PC_HELPERS)
+                raise subprocess.CalledProcessError(1, command)
+
+        self.calls.side_effect = failed_helper_check
+        with self.assertRaisesRegex(installer.InstallError, "PC setup"):
+            installer.install(self.root)
+        self.assertFalse(self.env.exists())
 
     def test_missing_or_linked_compute_helper_prevents_install(self):
         helper = self.root / "deploy/compute/spare_gpu.py"
@@ -108,6 +157,27 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("--no-index", command)
         self.assertTrue(command[-1].endswith("[compute-payout]"))
         self.assertIn("No mining is enabled", self.out.getvalue())
+
+    def test_missing_sqlite_module_reports_prerequisite(self):
+        with patch.dict(sys.modules, {"sqlite3": None}):
+            with self.assertRaisesRegex(installer.InstallError, "sqlite3 module"):
+                installer.install(self.root, dry_run=True)
+        self.assertFalse(self.env.exists())
+        self.calls.assert_not_called()
+
+    def test_missing_sqlite_features_stop_before_installing(self):
+        for feature in ("FTS5", "JSON"):
+            for dry in (True, False):
+                with self.subTest(feature=feature, dry=dry), patch("sqlite3.connect") as connect:
+                    db = connect.return_value
+                    results = [] if feature == "FTS5" else [None]
+                    db.execute.side_effect = [*results, sqlite3.OperationalError("unavailable")]
+                    with self.assertRaisesRegex(installer.InstallError, "SQLite " + feature):
+                        installer.install(self.root, dry_run=dry)
+                    connect.assert_called_once_with(":memory:")
+                    db.close.assert_called_once_with()
+                    self.assertFalse(self.env.exists())
+                    self.calls.assert_not_called()
 
     def test_dry_run_writes_nothing(self):
         before = set(self.root.rglob("*"))

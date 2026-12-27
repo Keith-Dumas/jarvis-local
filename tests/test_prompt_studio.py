@@ -10,6 +10,35 @@ from test_qwen_warm import WarmWebFixture
 from jarvis import prompt_studio
 
 
+def power_roster():
+    """Shared disposable roster for owner HTTP and responsive browser checks."""
+    peers, controls = [], []
+    for index, name in enumerate(("paused", "expired", "busy", "offline"), 1):
+        enabled = name in ("busy", "offline")
+        peer = dict(
+            id=name,
+            label=name.title() + " worker",
+            model="Synthetic model",
+            kind="ssh",
+            online=name == "busy",
+            busy=name == "busy",
+            enabled=enabled,
+            reason="" if name == "busy" else name.title(),
+            revision=str(index) * 64,
+            private_data="synthetic-owner-only",
+        )
+        peers.append(peer)
+        controls.append(
+            dict(
+                peer,
+                power="managed",
+                state="enabled" if enabled else name,
+                expires_at="2000-01-01T00:00:00Z" if name == "expired" else "2099-01-01T00:00:00Z",
+            )
+        )
+    return peers, controls
+
+
 class WriterTests(WarmWebFixture):
     idea = dict(idea="A blue moon over two tiny paper boats", mode="image", model="anima")
     selection = dict(device="second", revision="2" * 64)
@@ -89,6 +118,64 @@ class WriterTests(WarmWebFixture):
         self.assertEqual(before, self.app.team.jobs)
         self.call("cancel", ticket)
         self.assertEqual(self.wait(ticket), {"status": "cancelled"})
+
+    def test_only_current_local_grants_offer_remote_power_controls(self):
+        untrusted = dict(
+            self.peers[0], compute_id="unverified", switch_expires=1234, power="managed"
+        )
+        managed = dict(
+            id="second",
+            revision="3" * 64,
+            power="managed",
+            stop_pending=True,
+            key="private",
+            target="unknown",
+        )
+        with (
+            patch.object(self.app.team.registry, "describe", return_value=[untrusted]),
+            patch.object(self.app.team.inventory, "snapshot", return_value={"pcs": [managed]}),
+        ):
+            row = self.call("devices", {})["devices"][0]
+            self.assertTrue({"compute_id", "switch_expires", "power", "key"}.isdisjoint(row))
+            managed.update(revision=self.selection["revision"])
+            row = self.call("devices", {})["devices"][0]
+            self.assertEqual(row["power"], "managed")
+            self.assertTrue(row["stop_pending"])
+            self.assertTrue({"compute_id", "switch_expires", "key", "target"}.isdisjoint(row))
+
+            def local_pair(_monitor, rows):
+                rows[0].update(compute_id="known", switch_expires=3988353600)
+
+            with patch.object(
+                prompt_studio.compute_roles, "annotate_agents", side_effect=local_pair
+            ):
+                row = self.call("devices", {})["devices"][0]
+                self.assertEqual(row["compute_id"], "known")
+                self.assertEqual(row["switch_expires"], 3988353600)
+                self.assertTrue({"power", "stop_pending", "key", "target"}.isdisjoint(row))
+        self.assertEqual(untrusted["compute_id"], "unverified")
+
+    def test_power_roster_preserves_boundaries_across_owner_endpoints(self):
+        peers, controls = power_roster()
+        with (
+            patch.object(self.app.team.registry, "describe", return_value=peers) as read,
+            patch.object(self.app.team.inventory, "snapshot", return_value={"pcs": controls}),
+            patch.object(self.app.team.inventory, "update") as change,
+        ):
+            rows = self.call("devices", {})["devices"]
+            self.assertEqual(rows, self.app.team_chat.devices()["devices"])
+            self.assertFalse(rows[0]["enabled"])
+            self.assertNotIn("power", rows[1])
+            self.assertTrue(rows[2]["busy"])
+            self.assertFalse(rows[3]["online"])
+            self.assertFalse(any("private_data" in item for item in rows))
+            self.assertEqual([r["id"] for r in rows if "power" in r], ["paused", "busy", "offline"])
+            self.app.team.pause_remote(True)
+            read.reset_mock()
+            self.assertEqual(self.call("devices", {}), {"devices": [], "paused": True})
+            self.assertEqual(self.app.team_chat.devices()["devices"], [])
+            read.assert_not_called()
+            change.assert_not_called()
 
     def test_remote_only_and_revision_binding(self):
         with (

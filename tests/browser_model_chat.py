@@ -24,13 +24,36 @@ def check(page, fixture, captures):
         busy=False,
         revision="a" * 64,
     )
-    other = dict(pc, id="elm", label="Elm", model="Test 12B", revision="b" * 64)
+    other = dict(pc, id="elm", label="Elm", model="Test 12B", revision="b" * 64, power="managed")
     laptop = dict(id="local", model="Qwen 4 35B", label="Laptop", online=True)
-    peers = [pc, dict(other, online=False, reason="Elm is offline.")]
+    peers = [pc, dict(other, enabled=False, online=False, reason="Elm is offline.")]
     literal = 'Literal <img src="x" onerror="alert(1)">'
     result = {}
     shared = dict(available=True, state="idle", stage="", answer="", id="")
     launched = []
+    role_reads, role_changes, pending = [], [], []
+    managed = dict(other, state="paused", power="managed")
+
+    def roles_api(route):
+        request = route.request
+        assert request.headers["authorization"] == "Bearer " + fixture.app.token
+        if request.method == "GET":
+            role_reads.append(request.url)
+            if request.url.endswith("/api/compute/role"):
+                return route.fulfill(json=dict(devices=[], remote_paused=False))
+            return route.fulfill(json=dict(pcs=[managed], issues=[]))
+        assert request.url.endswith("/api/agents/inventory")
+        body = request.post_data_json
+        kind = ("check", "enable", "disable")[len(role_changes)]
+        assert body == dict(agent=other["id"], action=kind, revision=managed["revision"])
+        role_changes.append(kind)
+        if kind == "check":
+            return route.fulfill(json=dict(message="Verified. Still paused."))
+        if kind == "enable":
+            pending.append(route)
+            return
+        # Simulate a failed stop. The client must refresh, never retry the POST.
+        route.fulfill(status=400, json=dict(error="Busy <svg>. Finish the current job."))
 
     def intercept(route):
         req = route.request
@@ -51,6 +74,11 @@ def check(page, fixture, captures):
             assert body == {}
             route.fulfill(json=dict(devices=peers, laptop=laptop, paused=False))
         elif action == "start":
+            if body["message"] == "Keep my follow-up":
+                return route.fulfill(
+                    status=400,
+                    json=dict(error="PC unavailable. Refresh the list or choose the laptop."),
+                )
             launched.append(body)
             ident = "job-" + str(len(launched))
             rows = [dict(id="local", status="done", answer=literal, tokens_per_second=20.1)]
@@ -100,8 +128,16 @@ def check(page, fixture, captures):
 
     page.set_default_timeout(5000)
     page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route(
+        "**/*",
+        lambda r: (
+            r.fallback() if r.request.url.startswith(fixture.server.origin + "/") else r.abort()
+        ),
+    )
     page.route("**/api/team-chat/**", intercept)
     page.route("**/api/shared-chat/**", intercept)
+    page.route("**/api/agents/inventory", roles_api)
+    page.route("**/api/compute/role", roles_api)
     page.goto(fixture.server.origin + "/#token=" + fixture.app.token)
     open_workspace(page, "chat")
     page.locator("#prompt").fill("Do not send this private draft")
@@ -141,15 +177,57 @@ def check(page, fixture, captures):
     expect(panel.locator("article")).to_have_count(2)
     three.click()
     panel.locator("#mc-proceed").click()
-    expect(panel).to_contain_text("Offline")
+    expect(panel).to_contain_text("Offline or busy")
+    expect(panel.locator("#mc-power-elm")).to_have_text("Load AI")
     expect(independent).to_be_checked()
     assert "context tokens" in panel.locator(".mc-device").nth(1).get_attribute("title")
     expect(panel.locator("#mc-detail")).to_contain_text("at once")
     text.fill("Independent")
     expect(send).to_be_enabled()
     expect(panel.locator("#mc-style-hint")).to_contain_text("2 separate replies")
-    peers[1] = other
+    # A device appearing after an empty roster cannot adopt an existing draft.
+    original = peers.copy()
+    peers.clear()
     panel.locator("#mc-refresh").click()
+    expect(panel.locator("#mc-alert")).to_contain_text("add another computer")
+    expect(send).to_be_disabled()
+    peers.extend(original)
+    panel.locator("#mc-refresh").click()
+    expect(panel.locator("#mc-devices input")).to_have_count(2)
+    expect(panel.locator("#mc-devices input").first).not_to_be_checked()
+    expect(send).to_be_disabled()
+    panel.locator("#mc-devices input").first.check()
+    expect(send).to_be_enabled()
+    assert not role_reads
+    roles = page.locator("#pc-roles")
+    manage = panel.locator("#mc-manage")
+    done = roles.get_by_role("button", name="Done")
+    manage.click()
+    expect(roles).to_contain_text("separate server utilities")
+    expect(roles).to_contain_text("AI paused")
+    roles.get_by_role("button", name="Check").click()
+    expect(roles).to_contain_text("Still paused")
+    with page.expect_request(
+        lambda req: req.method == "POST" and req.url.endswith("/agents/inventory")
+    ):
+        roles.get_by_role("button", name="Start AI").click()
+    expect(roles).to_contain_text("You can close this window")
+    expect(roles.get_by_role("button", name="Start AI")).to_have_count(0)
+    done.click()
+    expect(text).to_have_value("Independent")
+    expect(page.locator("#chat-view")).to_be_visible()
+    manage.click()
+    expect(roles).to_contain_text("Starting and checking AI")
+    expect(roles.get_by_role("button", name="Start AI")).to_have_count(0)
+    expect(roles.get_by_role("button", name="Retry stop")).to_have_count(0)
+    managed.update(state="enabled")
+    peers[1] = other
+    with page.expect_request("**/api/team-chat/devices"):
+        pending.pop().fulfill(json=dict(message="Started."))
+    expect(roles.get_by_role("button", name="Stop AI")).to_be_enabled()
+    done.click()
+    assert role_changes == ["check", "enable"] and len(launched) == 2
+    expect(panel.locator("#mc-power-elm")).to_have_text("Unload AI")
     expect(send).to_be_enabled()
     # Returning machines must not silently receive this draft.
     expect(panel.locator("#mc-devices input").last).not_to_be_checked()
@@ -193,6 +271,47 @@ def check(page, fixture, captures):
     assert launched[-1] == dict(
         devices=[dict(id=p["id"], revision=p["revision"]) for p in peers], message="Independent"
     )
+    text.fill("Keep the conversation here.")
+    manage.click()
+    roles.get_by_role("button", name="Stop AI").click()
+    expect(roles).to_contain_text("Busy <svg>")
+    expect(roles.get_by_role("button", name="Stop AI")).to_be_enabled()
+    expect(roles.locator("svg")).to_have_count(0)
+    done.click()
+    expect(panel).to_contain_text("Oak reply")
+    expect(text).to_have_value("Keep the conversation here.")
+    expect(send).to_be_enabled()
+    assert role_changes == ["check", "enable", "disable"] and len(launched) == 3
+    # Follow-up fails after the original PCs answer. Refresh must work without
+    # discarding the conversation or letting another PC take its place.
+    draft = "  Keep my follow-up\n"
+    text.fill(draft)
+    send.click()
+    expect(panel.locator("#mc-alert")).to_contain_text("PC unavailable")
+    expect(text).to_have_value(draft)
+    refresh = panel.get_by_role("button", name="Refresh", exact=True)
+    missing = peers.pop()
+    refresh.click()
+    expect(panel.locator("#mc-alert")).to_contain_text("missing")
+    expect(send).to_be_disabled()
+    peers.append(dict(missing, revision="e" * 64))
+    refresh.click()
+    expect(boxes).to_have_count(2)
+    expect(boxes.last).not_to_be_checked()
+    expect(boxes.last).to_be_disabled()
+    expect(send).to_be_disabled()
+    peers[-1] = missing
+    refresh.click()
+    expect(send).to_be_enabled()
+    expect(boxes.last).to_be_checked()
+    expect(text).to_have_value(draft)
+    expect(panel.locator("article")).to_have_count(3)
+    panel.locator('[data-mode="one"]').click()
+    expect(panel.locator("#mc-confirm-text")).to_contain_text("Only the draft moves")
+    panel.locator("#mc-keep").click()
+    expect(text).to_have_value(draft)
+    assert len(launched) == 3
+    text.fill("")
     capture("replies")
     with page.expect_download() as download:
         panel.locator("#mc-save").click()
@@ -201,8 +320,10 @@ def check(page, fixture, captures):
     expect(parallel).to_be_disabled()
     expect(panel.locator("#mc-style-hint")).to_contain_text("New chat")
     panel.locator("#mc-new").click()
-    panel.locator("#mc-proceed").click()
+    with page.expect_response("**/api/team-chat/devices"):
+        panel.locator("#mc-proceed").click()
     expect(panel.locator("article")).to_have_count(0)
+    expect(panel.locator("#mc-devices input:checked")).to_have_count(2)
     text.fill("Parallel question")
     parallel.check()
     expect(text).to_have_value("Parallel question")
@@ -299,16 +420,55 @@ def check(page, fixture, captures):
     reqs = [body for _, a, body in calls if a == "ask"]
     assert reqs[0] == dict(confirmed=True, messages=[dict(role="user", content="Use the PCs")])
     assert set(reqs[1]) == {"messages", "id"} and reqs[1]["messages"][1]["content"] == "Together"
+    # A shared draft can exceed the laptop limit. Preserve it, explain why
+    # Send is unavailable and only submit the user's edited version.
+    long_draft = "x" * 8002
+    text.fill(long_draft)
     panel.locator('[data-mode="one"]').click()
+    expect(panel.locator("#mc-confirm-text")).to_contain_text("Only the draft moves")
     panel.locator("#mc-proceed").click()
+    expect(text).to_have_value(long_draft)
+    expect(panel.locator("#mc-count")).to_be_visible()
+    expect(panel.locator("#mc-count")).to_contain_text("Shorten by 2 characters")
+    expect(send).to_be_disabled()
+    expect(panel.locator("article")).to_have_count(0)
+    assert long_draft not in str(calls)
     expect(panel.locator('[data-mode="one"]')).to_have_attribute("aria-pressed", "true")
     assert any(a == "close" for _, a, _ in calls)
     text.fill("stop me")
     send.click()
     expect(panel.locator("#mc-alert")).to_contain_text("Your message is queued")
+    assert launched[-1] == dict(devices=[], message="stop me")
     panel.locator("#mc-stop").click()
     expect(panel.locator("#mc-alert")).to_have_text("Stopped.")
     expect(text).to_have_value("stop me")
+    # Moving a laptop draft into Together requires a fresh recipient choice.
+    # A subsequent failed follow-up can be moved back without replaying history.
+    three.click()
+    panel.locator("#mc-proceed").click()
+    expect(text).to_have_value("stop me")
+    expect(boxes).to_have_count(2)
+    expect(panel.locator("#mc-devices input:checked")).to_have_count(0)
+    expect(send).to_be_disabled()
+    boxes.first.check()
+    text.fill("One extra PC")
+    send.click()
+    expect(panel).to_contain_text("Oak reply")
+    text.fill(draft)
+    send.click()
+    expect(panel.locator("#mc-alert")).to_contain_text("PC unavailable")
+    attempts = len([a for _, a, _ in calls if a == "start"])
+    panel.locator('[data-mode="one"]').click()
+    panel.locator("#mc-proceed").click()
+    expect(panel.locator('[data-mode="one"]')).to_have_attribute("aria-pressed", "true")
+    expect(text).to_have_value(draft)
+    expect(send).to_be_enabled()
+    expect(panel.locator("article")).to_have_count(0)
+    assert len([a for _, a, _ in calls if a == "start"]) == attempts
+    text.fill("Laptop retry")
+    send.click()
+    expect(panel.locator("article p")).to_have_text(literal)
+    assert launched[-1] == dict(devices=[], message="Laptop retry")
     panel.locator("#mc-close").click()
     panel.locator("#mc-proceed").click()
     expect(panel).to_be_hidden()

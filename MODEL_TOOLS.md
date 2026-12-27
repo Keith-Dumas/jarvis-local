@@ -6,6 +6,49 @@ In JARVIS press **Ctrl K**, type **external models** and press Enter. Use
 the selector to see setup steps for each route. **Models → Set up external
 AI models** opens the same guide. Opening a guide never sends a prompt.
 
+## Pick a model for this PC
+
+Press **Ctrl K**, type **Recommend a model** and press Enter. You can also
+open **Settings → Choose model**. Choose **Everyday use**, **Fast replies**
+or **Coding**. The card shows the exact candidate, model type, suggested
+quantization, approximate download size and a starting context.
+
+- **Use in chat** selects an available model for the current chat. It preserves
+  your draft. Loading happens when needed. Your Auto default stays the same.
+- If the candidate is missing, review **Model details** and check disk space
+  and licensing before running the displayed Ollama command yourself. Then
+  choose **Check again**. A provider error means the list may be incomplete.
+- **Check again** refreshes this Linux computer's local inventory and memory.
+  Reviewing advice does not send hardware data to a ranking service, download
+  weights, change token settings or start inference. Opening a model link
+  visits the publisher. No information from your library enters the ranking.
+- **Settings → Tokens** lets you check or adjust the actual limits. Starting
+  context includes prompt, history and reply. A large saved reply budget can
+  require a larger allocation or shorter history. For example, a 65,536-token
+  reply cannot fit alongside the prompt in a 65,536-token window.
+
+**Dense** models use the full network per token. **MoE** models route tokens to
+selected experts. Loading still needs storage for all experts. A quantization
+such as Q4_K_M or UD-IQ4_XS reduces weight storage to around four bits per
+weight, with some tensors stored at other precisions. A short installed tag
+can point to a different quant. Check the installed artifact before comparing.
+
+The [offline shortlist](src/jarvis/model_advisor.py) was reviewed on
+December 26, 2026. It favors compatible installed native Qwen profiles for
+general work and coding, smaller weights for latency, and coding specialists
+where memory permits. It reserves RAM for Linux and estimates weights and cache
+separately from current free memory. It considers the first observed NVIDIA
+GPU, falls back to a CPU estimate and never pools different PCs. It cannot
+predict exact speed, guarantee a load or discover new releases on its own.
+Recheck the date, tag, runner and workload before changing your default.
+
+Catalog references include [Qwen3.5](https://ollama.com/library/qwen3.5/tags),
+[Qwen3.8](https://ollama.com/library/qwen3.8/tags), [Qwen4](https://ollama.com/library/qwen4:35b-a3b-q4_K_M),
+[Qwen3 Coder](https://ollama.com/library/qwen3-coder/tags),
+[Coder Next](https://ollama.com/library/qwen3-coder-next:q4_K_M),
+[stock native](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS)
+and [SC117 native](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF).
+
 ## Choose where work happens
 
 | Your goal | Start here | What leaves the laptop |
@@ -66,6 +109,106 @@ its matching runner and verified model assets. An Ollama alias cannot
 satisfy that requirement. Choose a ready PC or phone in **One remote
 agent** if you only need that device. Embedding models support retrieval
 and are separate from chat models.
+
+## Native Qwen 4
+
+Use this for the **laptop coordinator**, **Laptop leads** or a local
+Qwen 4 chat. Ordinary Ollama chat can skip this section. These steps are for
+the SC117 community variant, labelled **Qwen 4 · Less restrictive**.
+The Python installer does not include the runtime or the model. Read the
+[model card and license](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)
+before choosing this 35B A3B model. This procedure does not change the
+default model, launch inference or start a service.
+
+### 1. Prepare the Linux runner
+
+Use the normal Linux account that runs JARVIS. Work from the extracted
+project directory after running [the installer](GETTING_STARTED.md#1-install-on-linux).
+Plan for 32.04 GB of model files plus runtime space. The native GPU path
+targets NVIDIA CUDA device 0. JARVIS checks available memory before loading.
+Check `nvidia-smi` for the driver and free GPU memory.
+
+Get a trusted Linux build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12977)
+that supports this Qwen 4 model, Unix sockets and the flags in
+[`server_args`](src/jarvis/qwen4.py). The tested runtime was b12977. Choose
+the build for your architecture and driver, verify it against the publisher's
+checksums and extract it privately. Keep the matching libraries with the
+executable. The JARVIS script checks that the file is executable, and you
+must check its origin and compatibility separately.
+
+The following commands use the default location. If JARVIS already has a
+working runner, skip the link command. Otherwise replace the example path
+with the **absolute directory containing `llama-server`**. The link command
+refuses to replace an existing runtime.
+
+```sh
+root="${JARVIS_QWEN4_HOME:-$HOME/.local/share/jarvis-qwen4}"
+mkdir -p -m 700 "$root"
+ln -sT -- /absolute/path/to/extracted/runner-directory "$root/runtime"
+"$root/runtime/llama-server" --version
+```
+
+Stop if the version check fails. Resolve missing CUDA or other libraries
+using the runtime's instructions. If using a custom `JARVIS_QWEN4_HOME`,
+use the same absolute path for the installer and the JARVIS service.
+
+### 2. Install the weights
+
+Choose **one** method. Online downloads use `curl` over HTTPS and contact
+Hugging Face and its file hosts. JARVIS pins a specific revision, checks
+the file lengths and SHA-256 digests, then publishes the complete model
+directory without replacing an existing one.
+
+- **New machine** — Fetch both files. If a matching stock second shard
+  exists, the installer reuses it locally.
+
+  ```sh
+  .venv/bin/python -IB scripts/install_qwen4_abliterated.py --standalone
+  ```
+
+- **Existing stock installation** — Allow only the first shard to download
+  (20.52 GB). The installer needs the shared second shard locally. It uses
+  a filesystem clone or a hard link, so keep both copies read-only in use.
+
+  ```sh
+  .venv/bin/python -IB scripts/install_qwen4_abliterated.py
+  ```
+
+- **Offline** — On another machine obtain both exact files from the
+  [pinned UD-IQ4_XS revision](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/tree/4506910f25535c114bb2139213518677e6c1335e/UD-IQ4_XS).
+  Create the private folder below, then transfer just the two GGUF files
+  there, preserving their names. Their filenames end in `00001-of-00002.gguf`
+  and `00002-of-00002.gguf`.
+
+  ```sh
+  root="${JARVIS_QWEN4_HOME:-$HOME/.local/share/jarvis-qwen4}"
+  mkdir -p -m 700 "$root/models/.qwen4-abliterated-install"
+  ```
+
+  After the transfer, run the local verification and installation command.
+  It also verifies a completed installation without downloading anything.
+
+  ```sh
+  .venv/bin/python -IB scripts/install_qwen4_abliterated.py --offline
+  ```
+
+For an interrupted transfer, repeat the same command to resume. If a
+checksum fails, keep the reported file aside and obtain a verified copy.
+Do not create a verification receipt yourself. A conflicting model folder
+is preserved so you can inspect it before retrying.
+
+### 3. Choose the model in JARVIS
+
+1. Open **Settings → Models → Refresh availability**. Find **Qwen 4 ·
+   Less restrictive**. If absent, confirm the service uses the same account
+   and model path, then run the offline verification above.
+2. To try it in one conversation, choose that profile in **Chat**. To use
+   it for the laptop by default, choose it under **Default for Auto** and
+   select **Save default**. Check **Settings → Tokens → Check hardware**
+   before raising the context or reply limits.
+3. Choose **Load** or send a short test question. Confirm a complete
+   answer and use **Unload** when idle. If loading fails, check the runtime
+   and memory readings before trying a smaller window.
 
 ## Bring your own GGUF
 
@@ -131,14 +274,12 @@ Never put keys into a task, screenshot, guide or shell history.
 
 ## Another PC
 
-Use the [worker kit](deploy/agents/README.md) for a Linux machine you
-control. Choose the CPU profile or the NVIDIA profile, prepare the
-compatible model and runtime on that PC, and verify the SSH host key.
-The hub needs a separate expiring registration. Use **Agents → Manage PCs
-→ Check**, then **Enable**. Choose **One remote agent** and send a
-fictional test with workspace actions off. Disable access with **Pause**.
-If the device is reserved for dedicated Compute work, return it to shared
-use first. [Compute enrollment](COMPUTE.md#enroll-a-pc) is independent.
+Use **Agents → PC roles → Add PC** on your local network. [Pair the PC](ADD_PC.md)
+once and verify the model before sharing text. Choose **One remote agent**
+and send a fictional test with workspace actions off. Use **Pause** to block
+new tasks. If your paired PC is reserved for Compute, choose **Load AI** and
+confirm in place. [Manual workers](deploy/agents/README.md) and
+[Compute permissions](COMPUTE.md#enroll-a-pc) have separate setup guides.
 
 ## iPhone
 

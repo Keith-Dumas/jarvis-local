@@ -1,9 +1,28 @@
 # JARVIS Local field guide
 
 Start with **Home**. Press **?** outside a text box for Help or **Ctrl K**
-to jump to a page. On a narrow screen open the menu first. For first
+to jump to a page. On a phone, tap the magnifying glass to search. For first
 installation use [Getting started](GETTING_STARTED.md). For model providers,
-connections and tool permissions use the [model and tool sheet](MODEL_TOOLS.md).
+connections and all 30 personal chat tools use the [model and tool sheet](MODEL_TOOLS.md).
+
+## Stay on the page
+
+Use **Load**, **Cancel** or **Unload** at the top for local Qwen. For a second
+computer, use **PCs**, **My PCs** or **PC roles**. You can switch an authorized
+worker while keeping the open editor or chat draft. Choose **Done** when ready.
+See the [controls by task](UNIFIED.md#change-what-is-running-without-leaving-your-work)
+or [pair a new PC](ADD_PC.md). Starting a model never submits the draft.
+
+## Pick a starting point
+
+| What you want | Where to go |
+| --- | --- |
+| Save a conversation and use your library | Home → Personal chat. **Tokens** sits beside the model selector. |
+| Try a model or compare replies temporarily | Home → Model Chat. Personal memory and tools stay separate. |
+| Make files on this laptop | Home → Build software. In Agents, **Build here** or **Ctrl / ⌘ + Shift + Enter** previews a local build. Review it before starting. |
+| Find something you made | Home → My builds. You can reopen a mod or export a scene here. |
+| Change the model, token limits, devices or theme | Open **Settings** and use the shortcut buttons at the top. |
+| Check what an answer used | Select **Explain this answer’s evidence** below the answer. On small screens it reads **Evidence**. |
 
 ## Start a project from Home
 
@@ -73,9 +92,23 @@ forensic erasure from storage or remove copies in other apps.
 
 ## Chat with models
 
+In **Personal chat**, select **New chat** beside a saved conversation’s
+title or **New conversation** in the sidebar. Home → Personal chat also
+starts fresh after a saved chat. The sidebar’s **Chat** shortcut returns
+to the current thread. JARVIS saves the new chat on the first send.
+**Restore draft** brings the last unsent reply back to its original chat.
+The option appears in the empty editor until the next successful send.
+Switching between saved conversations keeps each unfinished reply with its
+own conversation. These drafts live only in this tab. Copy anything you
+need to keep before locking, reloading or closing the page.
+
+On a phone, tap **Home → Recent conversations → View all** to open the list
+and clear any title filter. In **Conversation sources**, manual library
+matches are separate from the evidence attached to a reply.
+
 Use ordinary **Chat** for saved conversations, models installed in Ollama,
 workspace tools and questions about your library. For a temporary text
-session, open **Chat with models** on Home or at the top of Chat. Opening
+session, open **Model Chat** on Home or at the top of Chat. Opening
 the window does not load any weights. Choose a mode and check the recipients
 before you send.
 
@@ -83,11 +116,11 @@ before you send.
 | --- | --- | --- |
 | One model | Loads the native host model on demand and gives one reply | A separate Qwen 4 35B SC117 installation |
 | One model → Use another PC | Sends recent dialog text to one selected worker without loading the host model | A ready paired PC |
-| All three → Independent | Sends your question to three models and shows their individual replies | Native host model and two enabled PCs |
-| All three → Parallel | Also asks the host model to compare the replies and write a summary | The same three devices |
+| Together → Independent | Sends your question to two or three models and shows their individual replies | Native host model and one or two enabled PCs |
+| Together → Parallel | Also asks the host model to compare the replies and write a summary | The same selected devices |
 | Shared model | Splits a single model across three PCs for one answer | Experimental. Requires a separate, verified private launcher, which is absent from the public release |
 
-**All three** runs independent models. Each sees its own previous exchanges.
+**Together** runs independent models. Each sees its own previous exchanges.
 In **Parallel**, the host can summarize available replies if a worker fails.
 Read the individual answers if the summary fails. Agreement alone does not
 establish that an answer is correct.
@@ -100,8 +133,16 @@ not attach personal chat history, inbox records or tools.
 
 **Shared model** requires explicit handoff and can temporarily release
 other models. Ordinary worker enrollment does not install the launcher
-or combine memory. If unavailable, choose **All three** to compare models
+or combine memory. If unavailable, choose **Together** to compare models
 or open **Agents → One remote agent** to use just one PC.
+
+### Share with friends
+
+This shortcut controls a separately installed guest service. The personal JARVIS
+server stays on the host. Keep its private launch URL to yourself. When sharing
+is enabled, send the guest URL and guest password separately. The owner can view
+active guest conversations. Tell guests before they start typing.
+Choose **Stop sharing** to end access. Closing the settings window leaves sharing on.
 
 ## Ask about imported messages
 
@@ -146,7 +187,7 @@ or open **Agents → One remote agent** to use just one PC.
 | Agents → Build AI app | Choose **Try Build Brief** or describe a text form and select **Generate app**. | Inspect the instructions, run a sample and approve a save if you want to keep it. [App guide](AI_APPS.md) |
 | Security | Choose **Emergency check** for a local snapshot. Use **Start monitoring** for regular checks while JARVIS runs. | Read Alerts and inspect available evidence. Missing measurements can mean a permission or platform limitation. |
 | Compute → Document checks | Preview a workspace document and verify its recipient. | **Run locally** needs no model. An approved remote check shares that file. |
-| Compute | Open **Add a worker PC** and follow the separate registration steps. Start with an offline benchmark. | Inspect temperature, status and elapsed time. Stop a single job or use Stop Compute. |
+| Compute | Open **Add a worker PC → Add PC** and choose **Test a PC**. | Pick the worker under **Offline benchmark** and choose **Queue test**. Watch temperature and stop the test if needed. |
 | Activity | Look at Background jobs and Tool audit. | Distinguish indexing progress from a model tool request. Check the search scope before launching a job. |
 | Settings → Runtime | Refresh the resource snapshot. | Verify loaded models, available memory and GPU readings. An unknown reading is not zero. |
 | Settings → Computers | Check a prepared worker, then enable or pause it. | Verify its profile, availability and expiry. AI and Compute use separate permissions. |

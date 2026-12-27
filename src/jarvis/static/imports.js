@@ -182,6 +182,21 @@ function setupLibraryEntry() {
   $('record-search-form').before(narrow);
   narrow.append($('record-search-form'),activeRecordFilters);
   const noMatches = node('div',undefined,'library-empty');
+  const indexStatus = node('p',undefined,'library-feedback');
+  indexStatus.id='library-index-status';
+  indexStatus.setAttribute('role','status');
+  indexStatus.hidden=true;
+  knowledgeResults.before(indexStatus);
+  let watchUntil=0, recordCount=0, beforeImport=0;
+  function watchImport(){
+    beforeImport=recordCount;
+    watchUntil=Date.now()+120000;
+    indexStatus.textContent='Checking the inbox. New files become searchable after indexing.';
+    indexStatus.hidden=false;
+  }
+  searchKnowledge.addEventListener('submit',()=>{
+    if(!watchUntil)indexStatus.hidden=true;
+  });
   const retry = action('Edit search','search',()=>{ query.focus(); query.select(); });
   noMatches.append(node('p','Try a shorter phrase or check your search filters.'),retry,
     action('Check imports','inbox',()=>selectLibrarySection('imports')));
@@ -330,6 +345,7 @@ function setupLibraryEntry() {
       const result=await response.json();
       if(!response.ok)throw new Error(result.error||'Upload failed. Check the file and try again.');
       sampleUploaded=staged;
+      if(result.watching && mode!=='paused')watchImport();
       checkSample.hidden=true;
       scanResult.textContent='';
       form.reset();
@@ -347,6 +363,7 @@ function setupLibraryEntry() {
     scan.disabled=true;
     try {
       await api('import-scan',{});
+      watchImport();
       latestScan=Date.now();
       scanResult.textContent='Scan queued. Check import history for results.';
       setTimeout(()=>{
@@ -357,6 +374,9 @@ function setupLibraryEntry() {
     finally { scan.disabled=false; }
   };
   libraryEntry={
+    watchingSearch(){
+      return !!watchUntil && searchPage.checkVisibility() && !browser.contains(document.activeElement);
+    },
     stageSample() {
       const text='Fictional sample note\nThe Fernlight trail starts at the blue footbridge. Meet at 9 AM on Saturday.';
       stage([new File([text],'fernlight-trail.txt',{type:'text/plain'})],true);
@@ -383,9 +403,20 @@ function setupLibraryEntry() {
       }));
       const count=(n,noun)=>n.toLocaleString()+' '+noun+(n===1?'':'s');
       const {imports:total,records,pending_memories:pending}=data.summary;
+      const changed=records!==recordCount;
+      recordCount=records;
+      if(watchUntil && !data.progress?.filename && (records!==beforeImport || Date.now()>=watchUntil)){
+        watchUntil=0;
+        // A search may include model-powered semantic matching. Never replay it.
+        if(records!==beforeImport && (findKnowledge.disabled || knowledgeResults.childElementCount)){
+          // A pending response may describe the library before this import.
+          if(findKnowledge.disabled || !knowledgeResults.querySelector('article'))invalidateKnowledgeSearch();
+          indexStatus.textContent='The library changed. Choose Search again for current results.';
+        }else indexStatus.hidden=true;
+      }
       $('import-summary').textContent=[count(total,'import'),count(records,'record'),count(pending,'memory suggestion')].join(' · ');
       review.hidden=!pending;
-      firstRun.hidden=!!(records||total);
+      firstRun.hidden=!!(records||total||watchUntil);
       browser.dataset.empty=String(!records);
       add.hidden=!firstRun.hidden;
       mode=!data.watching?'manual':data.paused?'paused':'auto';
@@ -402,14 +433,16 @@ function setupLibraryEntry() {
         paused:'Scan now or resume automatic imports in Activity → Background jobs.',
         auto:'New files are picked up while JARVIS runs.',
       }[mode];
+      return changed;
     },
   };
 }
 
-async function refreshImports() {
+async function refreshImports({watching=false}={}) {
   const request=++importsRequest;let data;try{data=await api('imports');}catch(error){if(request!==importsRequest)return;throw error;}if(request!==importsRequest)return;
   $('inbox-path').textContent=data.inbox;
-  libraryEntry.update(data);
+  const changed=libraryEntry.update(data);
+  if(watching&&!changed)return;
   const category=$('record-category').value;
   $('record-category').replaceChildren(node('option','All categories'));$('record-category').firstChild.value='';
   for(const item of data.summary.categories) {const option=node('option',`${item.platform} / ${item.kind} (${item.records})`);option.value=item.platform+'/'+item.kind;$('record-category').append(option);}
@@ -637,6 +670,7 @@ $('proposal-status').onchange=safely(async()=>{if(proposalReviewBusy()){$('propo
 $('proposal-form').onsubmit=async event=>{event.preventDefault();try{await api('import-propose',{key:$('proposal-key').value,value:$('proposal-value').value,record_id:selectedRecord,quote:$('proposal-quote').value});$('proposal-result').textContent='Added to the review queue. Close this record to review it.';await refreshProposals();}catch(error){$('proposal-result').textContent=error.message;}};
 pollVisible(8000,()=>{
   if($('record-dialog').open)return;
+  if(libraryEntry?.watchingSearch())return refreshImports({watching:true});
   if($('imports').checkVisibility()&&!document.activeElement.closest('#imports form'))
     return refreshImports().catch(error=>{$('import-status').textContent=error.message;});
   if($('import-proposals').checkVisibility()&&!proposalReviewBusy())return refreshProposals();

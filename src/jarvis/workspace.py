@@ -150,6 +150,8 @@ class Workspace:
             return None, None
 
     def write(self, path: str, content: str, overwrite: bool = False, *, expected=None) -> dict:
+        import fcntl
+
         relative = Path(self.relative(path))
         if relative == Path("."):
             raise ValueError("A file path is required")
@@ -165,6 +167,17 @@ class Workspace:
                         pass
                 parent /= part
         with self.opened(str(relative.parent), os.O_RDONLY | os.O_DIRECTORY) as fd:
+            # A nonblocking exclusive lock on this freshly opened directory fd
+            # serialises every commit and final revision validation. A blocked
+            # writer can never slip past os.replace with a stale expectation.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                    raise PermissionError(
+                        "Another write is committing this directory. Retry the edit."
+                    ) from error
+                raise
             try:
                 info = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -173,43 +186,99 @@ class Workspace:
                 raise PermissionError(
                     "The destination changed after preview. Review the current file."
                 )
+            preserve_owner_execution = False
             if info is not None:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise PermissionError("Overwrite requires a regular, non-hardlinked file")
                 if not overwrite:
                     raise FileExistsError("File exists; set overwrite=true to replace it")
+                preserve_owner_execution = info.st_uid == os.geteuid() and bool(
+                    info.st_mode & stat.S_IXUSR
+                )
             temporary = ".jarvis-write-" + uuid.uuid4().hex
             newfd = os.open(
                 temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
             )
+            published = False
             try:
-                with os.fdopen(newfd, "w", encoding="utf-8") as stream:
+                with os.fdopen(newfd, "w", encoding="utf-8", closefd=False) as stream:
                     stream.write(content)
                     stream.flush()
+                    if preserve_owner_execution:
+                        # Restore owner execution on the open descriptor only;
+                        # 0o700 never copies special, group, or world bits.
+                        os.fchmod(stream.fileno(), 0o700)
+                    # Capture the descriptor state while the fd is still open,
+                    # before fsync, so any later swap is detected.
+                    written = os.fstat(stream.fileno())
                     os.fsync(stream.fileno())
                 with self.opened(str(relative.parent), os.O_RDONLY | os.O_DIRECTORY) as current:
                     if os.fstat(current).st_ino != os.fstat(fd).st_ino:
                         raise PermissionError("Destination directory changed during write")
-                if overwrite:
-                    if expected is not None:
-                        try:
-                            last = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
-                        except FileNotFoundError:
-                            last = None
-                        if self._version(last) != expected:
-                            raise PermissionError("The destination changed during the write.")
+                # The temporary name must still denote the exact single-link inode
+                # and version written above. This is checked against the saved
+                # descriptor state BEFORE fsync so a swap during fsync is caught.
+                fresh = os.stat(temporary, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(fresh.st_mode) or fresh.st_nlink != 1:
+                    raise PermissionError("Temporary file was replaced during the write")
+                if self._version(fresh) != self._version(written):
+                    raise PermissionError("Temporary file was replaced during the write")
+                if overwrite and info is not None:
+                    # Recheck the destination against the captured info before
+                    # replacing it, so a concurrent change is caught.
+                    last = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
+                    if self._version(last) != self._version(info):
+                        raise PermissionError("The destination changed during the write.")
                     os.replace(temporary, relative.name, src_dir_fd=fd, dst_dir_fd=fd)
                 else:
-                    os.link(
-                        temporary,
-                        relative.name,
-                        src_dir_fd=fd,
-                        dst_dir_fd=fd,
-                        follow_symlinks=False,
+                    # renameat2(RENAME_NOREPLACE) publishes the new file atomically
+                    # and absolutely never replaces an existing entry, so a create
+                    # race cannot clobber a concurrent writer's file.
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    renameat2 = getattr(libc, "renameat2", None)
+                    if renameat2 is None:
+                        raise PermissionError("Atomic create is unsupported on this filesystem.")
+                    renameat2.argtypes = [
+                        ctypes.c_int,
+                        ctypes.c_char_p,
+                        ctypes.c_int,
+                        ctypes.c_char_p,
+                        ctypes.c_uint,
+                    ]
+                    renameat2.restype = ctypes.c_int
+                    ctypes.set_errno(0)
+                    result = renameat2(
+                        fd,
+                        os.fsencode(temporary),
+                        fd,
+                        os.fsencode(relative.name),
+                        1,  # RENAME_NOREPLACE
                     )
+                    if result != 0:
+                        failure = ctypes.get_errno()
+                        if failure == errno.EEXIST:
+                            raise FileExistsError("File exists; set overwrite=true to replace it")
+                        if failure in (errno.EINVAL, errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP):
+                            raise PermissionError(
+                                "Atomic create is unsupported on this filesystem."
+                            )
+                        raise OSError(failure, os.strerror(failure), relative.name)
+                published = True
                 os.fsync(fd)
             finally:
-                os.unlink(temporary, dir_fd=fd) if self._exists(fd, temporary) else None
+                try:
+                    if not published:
+                        try:
+                            fresh = os.stat(temporary, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if stat.S_ISREG(fresh.st_mode) and os.path.samestat(
+                                fresh, os.fstat(newfd)
+                            ):
+                                os.unlink(temporary, dir_fd=fd)
+                finally:
+                    os.close(newfd)
         return {"path": str(relative), "characters": len(content)}
 
     @staticmethod

@@ -10,11 +10,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-# Only the Python helpers used by the hub at runtime. Operator setup tools
-# remain in the source checkout. No executable downloads or user settings.
+# Match the wheel's explicit runtime and PC setup manifests. Never package a
+# deployment directory wholesale. It may contain credentials or pairing files.
 COMPUTE_HELPERS = (
     "spare_cpu.py",
     "pool_session.py",
@@ -22,10 +23,48 @@ COMPUTE_HELPERS = (
     "gpu_session.py",
     "gpu_benchmark.py",
 )
+PC_HELPERS = (
+    "quick_pc.py",
+    "QUICK_PC.md",
+    "quick_ai.py",
+    "QUICK_AI.md",
+    "quick_docs.py",
+    "QUICK_DOCS.md",
+    "utilities/prepare.py",
+    "utilities/worker.py",
+    "compute/worker.py",
+    "compute/enroll.py",
+    "agents/prepare.py",
+    "agents/worker.py",
+    "agents/preflight.py",
+    "agents/jarvis-agent.service",
+    "agents/check_key.py",
+    "build_check/client.py",
+    "build_check/worker.py",
+)
+DEPLOY_FILES = tuple("compute/" + name for name in COMPUTE_HELPERS) + PC_HELPERS
 
 
 class InstallError(Exception):
     pass
+
+
+def _check_sqlite():
+    """Exercise the library's search tokenizer and JSON functions entirely in memory."""
+    try:
+        import sqlite3
+    except ImportError as exc:
+        raise InstallError("Use a Python installation with the sqlite3 module.") from exc
+
+    feature = "SQLite"
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            feature = "SQLite FTS5"
+            db.execute("CREATE VIRTUAL TABLE probe USING fts5(text, tokenize='porter unicode61')")
+            feature = "SQLite JSON"
+            db.execute("SELECT json_extract(value, '$[0]') FROM json_each('[[1]]')").fetchone()
+    except sqlite3.Error as exc:
+        raise InstallError(f"Use a Python installation with working {feature} support.") from exc
 
 
 def _stage(root, target):
@@ -36,7 +75,7 @@ def _stage(root, target):
         root / "pyproject.toml",
         root / "README.md",
         root / "LICENSE",
-        *(root / "deploy/compute" / name for name in COMPUTE_HELPERS),
+        *(root / "deploy" / name for name in DEPLOY_FILES),
         *package.rglob("*.py"),
         *(p for p in assets.iterdir() if p.suffix in {".html", ".js", ".css", ".svg"}),
     ):
@@ -78,6 +117,7 @@ def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
         raise InstallError("Use Linux with Python 3.11 or newer.")
     if not all(importlib.util.find_spec(name) for name in ("venv", "ensurepip")):
         raise InstallError("Install your distribution’s Python venv package including ensurepip.")
+    _check_sqlite()
     import tomllib
 
     manifest = root / "pyproject.toml"
@@ -91,7 +131,7 @@ def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
             "src/jarvis/cli.py",
             "src/jarvis/web.py",
             "src/jarvis/static/index.html",
-            *("deploy/compute/" + name for name in COMPUTE_HELPERS),
+            *("deploy/" + name for name in DEPLOY_FILES),
         )
     ):
         raise InstallError("Extract the complete JARVIS source release before installing.")
@@ -178,6 +218,19 @@ def install(root, wheelhouse=None, dry_run=False, *, compute_payout=False):
                 ],
                 scratch,
                 "The application is missing Compute helpers.",
+            )
+            _run(
+                [
+                    python,
+                    "-I",
+                    "-c",
+                    "import sys; from pathlib import Path; from jarvis.quick_pc import asset_path; "
+                    "root = Path(sys.prefix) / 'share/jarvis/deploy'; "
+                    "sys.exit(not all(asset_path(name) == root / name for name in sys.argv[1:]))",
+                    *PC_HELPERS,
+                ],
+                scratch,
+                "The application is missing PC setup helpers.",
             )
             if compute_payout:
                 _run(

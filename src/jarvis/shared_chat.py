@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agent_nodes, compute_nodes, compute_roles, qwen4
+from . import agent_inventory, agent_nodes, compute_nodes, compute_roles, qwen4
 
 _IDLE = 900
 _FILES = (
@@ -373,6 +373,7 @@ class SharedChat:
                 or app.active
                 or app.loading
                 or app.team.running
+                or agent_inventory.power_busy(app.team)
                 or self.busy()
                 or (team_chat and team_chat.busy())
             ):
@@ -421,7 +422,12 @@ class SharedChat:
             if thread:
                 self._stop()
         if thread:
-            thread.join(timeout=50)
+            # Role restore needs Compute still active: the worker re-attaches its
+            # session while Compute is live, so wait for the shared cleanup to
+            # finish rather than abandoning it after a fixed timeout (the worker
+            # enforces its own deadlines). Never join the current thread.
+            if thread is not threading.current_thread():
+                thread.join()
 
     def _check(self, gate):
         if self.stop.is_set():

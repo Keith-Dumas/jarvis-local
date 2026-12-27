@@ -236,8 +236,25 @@ def main():
                 page.unroute(open_pattern, hold_open)
                 report["checks"]["delayed_open_failure_cannot_replace_new_chat_or_draft"] = True
 
+                expect(page.locator("#conversation-query")).to_have_value("")
+                expect(page.locator("#conversation-items button")).to_have_count(40)
+                recent = page.locator("#conversation-items button").first
+                recent_id = recent.get_attribute("data-conversation")
+                recent.click()
+                expect(selected).to_have_attribute("data-conversation", recent_id)
+                expect(page.locator("#prompt")).to_have_value("")
+                # Restore a chat older than the first page after clearing a filter.
+                # It should stay selected without fetching the rest of the list.
                 # Preserve the matching-turn completion lock while bounded evidence refresh waits.
                 page.evaluate("id=>openConversation(id)", large)
+                expect(page.locator("#prompt")).to_have_value("")
+                expect(selected).to_have_attribute("data-conversation", str(large))
+                expect(page.locator("#conversation-items button")).to_have_count(41)
+                # Keep the history test local. "latest" can also trigger Auto web.
+                auto = page.locator("#chat-auto-web")
+                if auto.get_attribute("aria-pressed") == "true":
+                    auto.click()
+                expect(auto).to_have_attribute("aria-pressed", "false")
                 # The user already has messages up to 10000, so only fetch the delta.
                 delta_pattern = re.compile(rf"/api/conversations/{large}\?limit=80&after=10000$")
                 page.route(delta_pattern, hold_open)
@@ -245,6 +262,7 @@ def main():
                 page.on("request", record_sidebar)
                 previous = page.locator(".answer-evidence-button").count()
                 page.locator("#prompt").fill("Synthetic latest question")
+                expect(page.locator("#chat-web-preview")).to_be_hidden()
                 page.locator("#send").click()
                 page.wait_for_function("()=>window.chatOpenHeld && state.job===null && state.busy")
                 expect(page.locator("#send")).to_be_disabled()
@@ -264,6 +282,21 @@ def main():
                 report["checks"]["listed_chat_reply_skips_repeating_history_search"] = True
                 report["checks"]["new_turn_uses_exact_cursor_and_keeps_history"] = True
                 report["checks"]["matching_turn_evidence_lock_survives_bounded_refresh"] = True
+
+                page.locator("#conversation-more").click()
+                expect(page.locator("#conversation-items button")).to_have_count(81)
+                page.locator("#conversation-more").click()
+                rows = page.locator("#conversation-items button")
+                expect(rows).to_have_count(102)
+                expect(rows.last).to_have_attribute("data-conversation", str(large))
+                expect(selected).to_have_count(1)
+                assert (
+                    rows.evaluate_all(
+                        "rows => new Set(rows.map(row => row.dataset.conversation)).size"
+                    )
+                    == 102
+                )
+                report["checks"]["restored_older_selection_rejoins_exact_page_once"] = True
 
                 # Keep both tabs on the same chat. The first tab's next incremental
                 # response contains two complete turns, only one of which it streamed.
@@ -331,6 +364,14 @@ def main():
                 )
                 assert ids == [m["id"] for m in db.transcript_page(large, limit=160)["messages"]]
                 report["checks"]["overflow_tail_reuses_delta_and_preserves_paging"] = True
+
+                # Sending in a saved thread must not discard an unfinished
+                # first message parked before the user opened that thread.
+                page.locator("#chat-fresh").click()
+                page.get_by_role("button", name="Restore draft").click()
+                expect(page.locator("#prompt")).to_have_value("Unsaved synthetic draft")
+                expect(page.locator("#title")).to_have_text("New conversation")
+                report["checks"]["unrelated_send_keeps_first_message"] = True
 
                 for width in (390, 736, 1024, 1440):
                     page.set_viewport_size({"width": width, "height": 1000})

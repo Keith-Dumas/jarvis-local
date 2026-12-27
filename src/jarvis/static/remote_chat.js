@@ -36,8 +36,10 @@
     bar.append(picker,refresh,clear);
     const health=node('div',undefined,'rc-health');
     const availability=node('span');
-    const manage=button('Open Compute','remote-compute');
-    health.append(availability,manage);
+    const manage=button('PC roles','remote-compute');
+    const power=node('span',undefined,'rc-power');
+    manage.setAttribute('aria-haspopup','dialog');
+    health.append(availability,power,manage);
     const log=node('div',undefined,'rc-log');log.id='remote-log';log.setAttribute('role','log');
     log.setAttribute('aria-label','Temporary conversation');log.tabIndex=0;
     const empty=node('div',undefined,'rc-empty');
@@ -61,10 +63,11 @@
     const current=()=>devices.find(d=>d.id===picker.value);
     const pinnedTo=d=>!pinned||(d?.id===pinned.id&&d?.revision===pinned.revision);
     const live=()=>!disposed&&panel.open&&Boolean(state.token)&&!$('shell').hidden;
+    let shownPC;
     function sync(){
       const d=current();
       const reserved=/reserv|dedicat|compute|mining/i.test(d?.reason||'');
-      const ready=!loading&&!loadError&&!paused&&pinnedTo(d)&&usable(d);
+      const ready=!loading&&!loadError&&!paused&&pinnedTo(d)&&usable(d)&&!pcActions.has(d.id);
       const counts=contextFor(turns,input.value.trim());
       const forgotten=counts.skipped;
       const prior=turns.length-forgotten;
@@ -79,21 +82,31 @@
       send.title=ready?'Send only to '+d.label:'Choose an available PC';
       input.readOnly=!!task;
       stop.hidden=!task;stop.disabled=Boolean(task?.stopping);send.hidden=!!task;
-      manage.hidden=loading||!!task||!reserved;
+      manage.hidden=!!task;
+      manage.disabled=loading;
+      if (shownPC!==d) {
+        shownPC=d;
+        power.replaceChildren();
+        const control=pcPowerButton(d,'remote',refreshPeer,text=>{status.textContent=text;sync();});
+        if(control)power.append(control);
+      }
+      power.hidden=loading||!!task||!!loadError||paused||!pinnedTo(d)||!power.firstChild;
       health.classList.toggle('rc-ready',ready);
       if(loading)availability.textContent='Checking enrolled PCs…';
       else if(loadError)availability.textContent=loadError;
-      else if(paused)availability.textContent='Remote access is paused. Resume access in Agents, then refresh.';
+      else if(paused)availability.textContent='Remote access is paused. '+pcResumeHint;
+      else if(d&&pcActions.has(d.id))availability.textContent='Changing model state…';
       else if(!pinnedTo(d))availability.textContent='The selected PC changed. Clear this chat before choosing another connection.';
-      else if(!d)availability.textContent=devices.length?'Choose a PC for this chat.':'No enrolled PCs found. Connect one in Agents, then refresh.';
+      else if(!d)availability.textContent=devices.length?'Choose a PC for this chat.':'No enrolled PCs. Choose PC roles to add one.';
       else if(ready)availability.textContent=(task?'Replying':'Ready')+' · '+(d.model||d.label);
-      else if(reserved)availability.textContent='This PC is reserved. In Compute, select Switch to AI → Confirm AI, then refresh.';
+      else if(reserved)availability.textContent='Reserved for Compute. Choose '+(power.hidden?'PC roles → ':'')+'Load AI → Confirm AI.';
       else if(d.busy)availability.textContent='This PC is busy. Refresh when it is free.';
-      else availability.textContent=d.reason||(!d.enabled?'This PC is disabled in Agents.':'This PC is offline. Check its connection and refresh.');
+      else if(d.reason==='Expired')availability.textContent='Expired. Renew this PC’s registration before using it.';
+      else availability.textContent=!d.enabled?'AI is paused. Check this PC under PC roles.':d.reason||'This PC is offline. Check its connection and refresh.';
     }
     async function discover(){
       if(loading||task||!live())return;
-      const prior=picker.value||pinned?.id;
+      const prior=picker.value||pinned?.id, previous=current();
       loading=true;loadError='';sync();
       try{
         const list=await call('devices',{});
@@ -101,11 +114,13 @@
         paused=!!list.paused;
         devices=paused?[]:(list.devices||[]).filter(d=>typeof d?.id==='string'&&d.id&&d.id!=='local'&&d.id!=='laptop');
         picker.replaceChildren();
-        if(!devices.length||prior&&!devices.some(d=>d.id===prior)){
+        const retained=devices.find(d=>d.id===prior);
+        const choose=!pinned&&!!input.value.trim()&&(!retained||retained.revision!==previous?.revision);
+        if(!devices.length||choose||prior&&!retained){
           picker.add(new Option(!devices.length?'No PC available':'Choose another PC',''));
         }
         for(const d of devices)picker.add(new Option(d.label||d.id,d.id));
-        picker.value=prior&&devices.some(d=>d.id===prior)?prior:prior?'':(devices.find(usable)||devices[0])?.id||'';
+        picker.value=choose?'':retained?prior:prior?'':(devices.find(usable)||devices[0])?.id||'';
       }catch{
         if(!live())return;
         loadError='Could not check PCs. Refresh to try again.';
@@ -212,14 +227,23 @@
       if(panel.open)panel.close();
       panel.remove();
     }
-    manage.onclick=()=>{dispose();selectWorkspace('compute');};
+    async function refreshPeer(){
+      if(!live()||task)return;
+      status.textContent='';
+      await discover();
+      if(live()&&!task&&document.activeElement===document.body)input.focus();
+    }
+    manage.onclick=()=>openComputerRoles(refreshPeer);
     close.onclick=()=>dispose();
     panel.addEventListener('close',dispose,{once:true});
     panel.oncancel=e=>{e.preventDefault();dispose();};
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('pagehide',dispose);
     $('lock').addEventListener('click',dispose,true);
-    panel.showModal();input.focus();void discover();
+    panel.showModal();
+    if(panel.scrollHeight<=panel.clientHeight)input.focus({preventScroll:true});
+    else close.focus({preventScroll:true});
+    panel.scrollTop=0;void discover();
   }
   function mount(){
     if($('open-remote-chat'))return;

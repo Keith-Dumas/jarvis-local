@@ -91,6 +91,23 @@ class WarmWebFixture(test_release.Fixture):
 
 
 class WarmWebTests(WarmWebFixture):
+    def test_stale_cancel_cannot_unload_a_finished_model(self):
+        self.launch()
+        for intent in ("cancel", None, False, "something-else"):
+            self.api("model-unload", self.model | {"intent": intent}, 400)
+            self.assertIsNotNone(self.ready())
+        self.api("model-unload", self.model | {"intent": "unload"})
+        self.assertIsNone(self.ready())
+
+    def test_stale_unload_cannot_cancel_a_new_load(self):
+        with patch.object(self.app, "loading", self.model["model"]), patch.object(
+            self.app, "load_cancel", threading.Event()
+        ):
+            self.api("model-unload", self.model | {"intent": "unload"}, 400)
+            self.assertFalse(self.app.load_cancel.is_set())
+            self.api("model-unload", self.model | {"intent": "cancel"})
+            self.assertTrue(self.app.load_cancel.is_set())
+
     def test_model_controls_respect_local_agent_reservation_between_stages(self):
         self.launch()
         budget = dict(scope="qwen4", context_tokens=8192, response_tokens=4096)

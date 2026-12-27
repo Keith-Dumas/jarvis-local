@@ -13,6 +13,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Event
 from types import SimpleNamespace
 
 from . import agent_inventory, agent_nodes, compute_dedicated
@@ -231,14 +232,17 @@ def _current(monitor, name, expected):
     return pair
 
 
-def _prepare(monitor, name, revision, role):
+def _prepare(monitor, name, revision, role, access):
     team = monitor.team
     with monitor.lock, team.lock, team.registry.lock:
+        if role == "ai":
+            team.remote_access(access)
         pair = _current(monitor, name, revision)
         job = monitor.workers.get(name)
         if (
             monitor.switching
             or team.running
+            or agent_inventory.power_busy(team)
             or agent_inventory.chat_reserved(team, pair.agent["id"])
             or monitor.pool.active_device() == name
             or (job and job.active_device())
@@ -259,7 +263,18 @@ def _prepare(monitor, name, revision, role):
         return pending
 
 
-def _change_service(monitor, pair, role):
+@dataclass(frozen=True)
+class _LoadGate:
+    """The SSH role command must stop on shutdown or a revoked AI lease."""
+
+    closed: Event
+    access: Event
+
+    def is_set(self):
+        return self.closed.is_set() or self.access.is_set()
+
+
+def _change_service(monitor, pair, role, *, access=None):
     nonce = secrets.token_hex(16)
     request = dict(
         type="role_switch",
@@ -268,16 +283,22 @@ def _change_service(monitor, pair, role):
         nonce=nonce,
         issued=time.time_ns() // 1000000,
     )
+    cancel = monitor.closed
+    if access is not None:
+        monitor.team.remote_access(access)
+        cancel = _LoadGate(monitor.closed, access)
     try:
-        result, _, _ = nodes.exchange(monitor.home, pair.pc, request, monitor.closed, 35)
+        result, _, _ = nodes.exchange(monitor.home, pair.pc, request, cancel, 35)
     except (*INVALID, Cancelled, subprocess.SubprocessError):
+        if access is not None:
+            monitor.team.remote_access(access)
         raise ValueError(PENDING) from None
     if result != {"role": role, "nonce": nonce}:
         code = result.get("role_error") if isinstance(result, dict) else None
         raise ValueError(ERRORS.get(code, PENDING) if isinstance(code, str) else PENDING)
 
 
-def _verify_model(monitor, pair):
+def _verify_model(monitor, pair, access):
     # The systemd start acknowledges process creation, not loaded weights.
     # Use the existing restricted AI bridge, which validates model and expiry.
     deadline = time.monotonic() + 45
@@ -285,13 +306,15 @@ def _verify_model(monitor, pair):
     team = monitor.team
     while not monitor.closed.is_set() and time.monotonic() < deadline:
         _current(monitor, name, pair.revision)
+        team.remote_access(access)
         result = team.registry._health(dict(pair.agent, enabled=True))
-        if result["online"]:
-            with team.lock, team.registry.lock:
+        with team.lock, team.registry.lock:
+            team.remote_access(access)
+            if result["online"]:
                 _current(monitor, name, pair.revision)
                 agent_nodes.save(team.registry.root, dict(pair.agent, enabled=True))
                 team.registry.cache.pop(pair.agent["id"], None)
-            return
+                return
         monitor.closed.wait(1)
     raise ValueError(
         "The AI service started but its model is not ready. Retry AI or return to Compute."
@@ -308,23 +331,32 @@ def switch(monitor, *, device, role, revision, confirmed):
         or monitor.team is None
     ):
         raise ValueError("Confirm the role change for one registered PC.")
+    # An explicit unload remains available during a remote-AI pause. Starting
+    # or retrying a model must use the very same lease through publication.
+    access = monitor.team.remote_access() if role == "ai" else None
     try:
         with _interlock(monitor.home):
-            pair = _prepare(monitor, device, revision, role)
+            pair = _prepare(monitor, device, revision, role, access)
             try:
-                _change_service(monitor, pair, role)
-                with monitor.lock:
+                _change_service(monitor, pair, role, access=access)
+                with monitor.lock, monitor.team.lock:
+                    if role == "ai":
+                        monitor.team.remote_access(access)
                     _current(monitor, device, pair.revision)
                     _mark(monitor.home, pair, role)
                     monitor.cache.pop(device, None)
                     if role == "ai":
                         selected = _pair(monitor.home, device)
                 if role == "ai":
-                    _verify_model(monitor, selected)
+                    _verify_model(monitor, selected, access)
             finally:
                 with monitor.lock:
                     monitor.switching = None
     except BlockingIOError:
         raise ValueError("Another role change is in progress. Refresh Compute.") from None
+    except PermissionError:
+        if access is not None:
+            monitor.team.remote_access(access)
+        raise ValueError(STALE) from None
     except (OSError, TypeError, RecursionError, OverflowError, KeyError, json.JSONDecodeError):
         raise ValueError(STALE) from None

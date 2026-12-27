@@ -93,3 +93,59 @@
   #build-shelf .shelf-match { flex-basis:100%; }
   #build-shelf article { padding:12px; }
 }
+
+/* Keep build actions in reach on the Agents page as well as its live window. */
+#agent-panel .agent-header { margin-bottom:16px; }
+#agent-panel .agent-header .agent-actions { width:auto; }
+#agent-panel .agent-header #agent-window-toggle {
+  flex:none; font-size:13px; min-height:36px; padding:6px 11px;
+  color:var(--accent); border:1px solid var(--line); background:var(--panel);
+}
+#agent-panel .agent-header #agent-window-toggle:hover { background:var(--hover); }
+#agent-panel .agent-device-setup { margin:12px 0; gap:6px; }
+#agent-panel .agent-device-setup button { flex:auto; min-height:36px; font-size:13px; padding:7px; }
+#agent-panel .agent-device-setup .ui-icon { color:var(--accent); }
+#agent-panel .agent-devices .agent-flow.compact {
+  margin-block:18px; padding-top:14px; border-top:1px solid var(--line);
+}
+#agent-panel .agent-flow.compact .agent-actions { flex:1 1 100%; }
+#agent-panel .agent-flow.compact .agent-actions button { flex:auto; }
+#agent-panel .agent-submit.prefer-build #agent-build-here {
+  color:var(--accent-ink); background:var(--accent); border-color:transparent;
+}
+#agent-panel .agent-submit.prefer-build #agent-build-here:not(:disabled):hover { background:var(--accent-hover); }
+#agent-panel .agent-submit.prefer-build button[type=submit] {
+  color:var(--text); border:1px solid var(--line); background:var(--card);
+}
+#agent-panel .agent-submit.prefer-build button[type=submit]:hover { background:var(--hover); }
+#agent-builder .build-destination {
+  display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px;
+}
+#agent-builder .build-destination svg { color:var(--accent); flex:none; }
+#agent-builder .build-destination code { min-width:0; }
+@container agents (max-width:540px) {
+  #agent-panel .agent-header { margin-bottom:12px; }
+  #agent-panel .agent-editor { padding:12px; }
+  #agent-panel textarea#agent-prompt { min-height:100px; }
+  #agent-panel .agent-editor-footer { padding:12px; }
+  #agent-panel .agent-editor .agent-draft-actions { gap:0 6px; margin-bottom:0; flex-wrap:wrap; }
+  #agent-panel .agent-editor .agent-draft-actions .agent-actions { display:contents; }
+  #agent-panel .agent-draft-actions button.agent-link { padding:4px 2px; }
+  #agent-panel .agent-toolbar #agent-length { margin-left:0; }
+  #agent-panel .agent-toolbar { row-gap:4px; }
+  #agent-panel .agent-submit { margin-top:9px; }
+  #agent-panel .agent-submit button { min-width:0; padding:7px; font-size:13px; }
+  #agent-panel .agent-submit:not(:has(#agent-build-here[hidden])) button:not(#agent-work-local) {
+    flex:1 1 auto;
+  }
+}
+
+@container agents (max-width:350px) {
+  #agent-panel .task-heading .agent-library-actions button { padding-inline:6px; }
+  #agent-panel .task-heading .agent-library-actions svg { display:none; }
+  #agent-panel #agent-mode { flex:1; min-width:0; }
+  #agent-panel .agent-toolbar { gap:4px; }
+  #agent-panel[data-mode=solo] .agent-submit #agent-recipients { flex-basis:46%; }
+  #agent-panel[data-mode=solo] .agent-submit #agent-build-app { flex:0 0 46%; }
+  #agent-panel .agent-editor textarea#agent-prompt { min-height:96px; height:96px; }
+}

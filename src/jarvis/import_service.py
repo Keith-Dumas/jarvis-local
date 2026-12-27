@@ -278,7 +278,7 @@ class ImportService:
                     )
                 finally:
                     self.progress = {}
-                return self._process(
+                result = self._process(
                     _stored["id"],
                     path,
                     _stored["size"],
@@ -287,6 +287,9 @@ class ImportService:
                     skip_images=_stored["report"].get("skip_images", True),
                     verified_signature=verified_signature,
                 )
+                if result["status"] in {"complete", "partial"}:
+                    self._finish_pending(_stored["id"], restore=True)
+                return result
             skip_images = path.is_relative_to(self.settings.inbox)
             with self._input(path) as source_fd:
                 signature = self.stat_signature(os.fstat(source_fd))
@@ -328,6 +331,8 @@ class ImportService:
                 import_id, original, size, verified_signature = self.preserve(
                     path, source_fd, expected_sha256, expected_signature=signature
                 )
+                if skip_images:
+                    self._confirm_input(path, source_fd, signature)
                 result = self._process(
                     import_id,
                     original,
@@ -336,6 +341,7 @@ class ImportService:
                     retry,
                     skip_images=skip_images,
                     verified_signature=verified_signature,
+                    pending=(str(path), signature) if skip_images else None,
                 )
                 self._confirm_input(path, source_fd, signature)
                 with self.db.connect() as c:
@@ -343,8 +349,127 @@ class ImportService:
                         "INSERT INTO import_inputs VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET signature=excluded.signature,import_id=excluded.import_id",
                         (str(path), signature, import_id),
                     )
+                if not result.get("duplicate"):
+                    self._finish_pending(import_id)
                 self.progress = {}
                 return result
+
+    def _ensure_pending(self, c):
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS import_pending ("
+            "import_id TEXT PRIMARY KEY REFERENCES imports(id) ON DELETE CASCADE, "
+            "inbox_path TEXT, signature TEXT, "
+            "stage_name TEXT, stage_dev INTEGER, stage_ino INTEGER)"
+        )
+
+    def _remember_stage(self, import_id):
+        """Create a private staging directory, register its identity, return it as context manager."""
+        temporary = tempfile.TemporaryDirectory(prefix=".stage-", dir=self.root)
+        try:
+            st = os.stat(temporary.name)
+            stage_name = os.path.basename(temporary.name)
+            stage_dev = st.st_dev
+            stage_ino = st.st_ino
+            with self.db.connect() as c:
+                self._ensure_pending(c)
+                c.execute(
+                    "INSERT INTO import_pending "
+                    "(import_id, stage_name, stage_dev, stage_ino) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(import_id) DO UPDATE SET "
+                    "stage_name = excluded.stage_name, "
+                    "stage_dev = excluded.stage_dev, "
+                    "stage_ino = excluded.stage_ino",
+                    (import_id, stage_name, stage_dev, stage_ino),
+                )
+        except BaseException:
+            temporary.cleanup()
+            raise
+        return temporary
+
+    def _finish_pending(self, import_id, *, restore=False):
+        with self.db.connect() as c:
+            self._ensure_pending(c)
+            row = c.execute(
+                "SELECT inbox_path, signature FROM import_pending WHERE import_id = ?",
+                (import_id,),
+            ).fetchone()
+            if row is None:
+                return
+            inbox_path_str = row["inbox_path"]
+            signature = row["signature"]
+            if restore and inbox_path_str:
+                path = Path(inbox_path_str)
+                if path.is_absolute():
+                    try:
+                        relative = path.relative_to(self.settings.inbox)
+                    except ValueError:
+                        relative = None
+                    if relative is not None:
+                        try:
+                            with self._input(path) as fd:
+                                check_image(str(relative), fd)
+                                self._confirm_input(path, fd, signature)
+                                c.execute(
+                                    "INSERT INTO import_inputs "
+                                    "(path, signature, import_id) VALUES (?, ?, ?) "
+                                    "ON CONFLICT(path) DO UPDATE SET "
+                                    "signature = excluded.signature, "
+                                    "import_id = excluded.import_id",
+                                    (str(path), signature, import_id),
+                                )
+                        except (ValueError, OSError):
+                            pass
+            c.execute(
+                "DELETE FROM import_pending WHERE import_id = ?",
+                (import_id,),
+            )
+
+    def _cleanup_stage(self, connection, import_id):
+        self._ensure_pending(connection)
+        row = connection.execute(
+            "SELECT stage_name, stage_dev, stage_ino FROM import_pending WHERE import_id = ?",
+            (import_id,),
+        ).fetchone()
+        if row is None:
+            return
+        name, dev, ino = row["stage_name"], row["stage_dev"], row["stage_ino"]
+        if not isinstance(name, str) or not name:
+            return
+        if "/" in name or name in (".", "..") or not name.startswith(".stage-"):
+            return
+        stage = self.root / name
+        try:
+            fd = os.open(str(stage), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            return
+        try:
+            st = os.fstat(fd)
+            if st.st_dev != dev or st.st_ino != ino:
+                return
+            if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+                return
+            try:
+                entries = os.listdir(fd)
+            except OSError:
+                return
+            if entries not in ([], ["records.jsonl"]):
+                return
+            for entry in entries:
+                try:
+                    est = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISREG(est.st_mode) and est.st_nlink == 1:
+                        os.unlink(entry, dir_fd=fd)
+                except OSError:
+                    pass
+            try:
+                lst = os.stat(str(stage), follow_symlinks=False)
+                if lst.st_dev == dev and lst.st_ino == ino:
+                    os.rmdir(str(stage))
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
 
     def _process(
         self,
@@ -356,6 +481,7 @@ class ImportService:
         *,
         skip_images=False,
         verified_signature=None,
+        pending=None,
     ):
         with self.db.connect() as c:
             existing = c.execute("SELECT status FROM imports WHERE id=?", (import_id,)).fetchone()
@@ -377,6 +503,16 @@ class ImportService:
                     ON CONFLICT(id) DO UPDATE SET status='processing',blob_path=excluded.blob_path,updated_at=excluded.updated_at""",
                 (import_id, filename, str(original), size, now, now),
             )
+            if pending is not None:
+                self._ensure_pending(c)
+                c.execute(
+                    """INSERT INTO import_pending(import_id,inbox_path,signature)
+                       VALUES (?,?,?)
+                       ON CONFLICT(import_id) DO UPDATE SET
+                           inbox_path=excluded.inbox_path,
+                           signature=excluded.signature""",
+                    (import_id, pending[0], pending[1]),
+                )
         report = {
             "skip_images": skip_images,
             "records": 0,
@@ -391,7 +527,7 @@ class ImportService:
             report["retained_fingerprint"] = _retained_fingerprint(verified_signature)
         try:
             private = self.exclusions()
-            with tempfile.TemporaryDirectory(prefix=".stage-", dir=self.root) as temporary:
+            with self._remember_stage(import_id) as temporary:
 
                 def progress(info):
                     if self.cancel.is_set():
@@ -503,6 +639,7 @@ class ImportService:
                     "SELECT id,report FROM imports WHERE status='processing'"
                 ).fetchall()
                 for row in rows:
+                    self._cleanup_stage(connection, row["id"])
                     report = json.loads(row["report"])
                     report.update(
                         phase="interrupted",
@@ -512,7 +649,13 @@ class ImportService:
                         "UPDATE imports SET status='interrupted',report=?,updated_at=? WHERE id=?",
                         (json.dumps(report), utc_now(), row["id"]),
                     )
-                return len(rows)
+                self._ensure_pending(connection)
+                pending = connection.execute(
+                    "SELECT p.import_id FROM import_pending p JOIN imports i ON i.id=p.import_id WHERE i.status IN ('complete','partial')"
+                ).fetchall()
+            for item in pending:
+                self._finish_pending(item["import_id"], restore=True)
+            return len(rows)
 
     def _commit(self, import_id, records, entries, warnings, errors, reuse=None, suggestions=None):
         new = 0

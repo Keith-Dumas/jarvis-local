@@ -88,21 +88,36 @@ def check(page, f):
     page.evaluate("names=>refreshModelPicker(names)", [qwen4.MODEL, qwen4.ABLITERATED_MODEL])
     picker.press("End")
     expect(picker).to_have_value(qwen4.ABLITERATED_MODEL)
-    button = page.locator("#model-power")
-    expect(button).to_have_text("Unload")
+    button = page.locator("#quick-power")
+    expect(button).to_have_accessible_name("Unload laptop model")
+    expect(page.locator("#model-power")).to_be_hidden()
     assert loads == [qwen4.ABLITERATED_MODEL]
     picker.press("ArrowUp")
     picker.press("ArrowDown")
     page.wait_for_timeout(650)
     assert loads == [qwen4.ABLITERATED_MODEL]
     button.click()
-    expect(button).to_have_text("Load")
+    expect(button).to_have_accessible_name("Load laptop model")
     assert unloads == loads
     power["active"] = True
     picker.press("ArrowUp")
     page.wait_for_timeout(650)
     assert len(loads) == 1
     power["active"] = False
+
+    # Selecting another model while a load finishes must not lose the new choice.
+    power["loading"] = qwen4.ABLITERATED_MODEL
+    picker.press("ArrowDown")
+    picker.press("ArrowUp")
+    expect(picker).to_have_value(qwen4.MODEL)
+    page.wait_for_timeout(650)
+    assert len(loads) == 1
+    power.update(loading=None, idle={"name": qwen4.ABLITERATED_MODEL,
+                                   "context_tokens": 16384, "idle_seconds_left": 10})
+    expect(button).to_have_accessible_name("Unload laptop model")
+    assert loads[-1] == qwen4.MODEL
+    button.click()
+    expect(button).to_have_accessible_name("Load laptop model")
 
     # Nested Model Chat budgets affect laptop Qwen only and preserve both drafts.
     page.locator("#open-model-chat").click()
@@ -128,7 +143,7 @@ def check(page, f):
         scope="qwen4", response_tokens=65536, context_tokens=qwen4.MAX_CONTEXT
     )
     assert page.evaluate("state.chatSharedBudget.response_tokens") == 2048
-    assert len(loads) == 1 and not errors, errors
+    assert len(loads) == 2 and not errors, errors
 
 
 def main():

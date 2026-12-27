@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-local"
-version = "3.2.0"
+version = "3.3.0"
 description = "A local-first Linux prototype for searchable archives, reviewed memory, AI agents and optional compute workers"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,18 @@ where = ["src"]
 jarvis = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
 
 [tool.setuptools.data-files]
+"share/jarvis/deploy" = [
+    "deploy/quick_pc.py", "deploy/QUICK_PC.md",
+    "deploy/quick_ai.py", "deploy/QUICK_AI.md",
+    "deploy/quick_docs.py", "deploy/QUICK_DOCS.md",
+]
+"share/jarvis/deploy/utilities" = ["deploy/utilities/prepare.py", "deploy/utilities/worker.py"]
+"share/jarvis/deploy/compute" = ["deploy/compute/worker.py", "deploy/compute/enroll.py"]
+"share/jarvis/deploy/agents" = [
+    "deploy/agents/prepare.py", "deploy/agents/worker.py", "deploy/agents/preflight.py",
+    "deploy/agents/jarvis-agent.service", "deploy/agents/check_key.py",
+]
+"share/jarvis/deploy/build_check" = ["deploy/build_check/client.py", "deploy/build_check/worker.py"]
 "share/jarvis-local/compute" = [
     "deploy/compute/spare_cpu.py",
     "deploy/compute/pool_session.py",

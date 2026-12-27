@@ -29,8 +29,21 @@ def _remote_command(root, registration, expected_route=None):
     options = compute_nodes.ssh_target(root.parent, registration["target"])
     if expected_route is not None and route_digest(options) != expected_route:
         raise ValueError("Document worker route changed. Preview the document again.")
+    pins = []
+    if "quick_pin" in registration:
+        from .quick_pc import pin_options
+
+        name = registration["id"]
+        if compute_nodes.read_registration(root, name, (["document-audit"],))[0] != registration:
+            raise ValueError("Document worker changed. Preview the document again.")
+        pins = pin_options(
+            root / "devices" / name / "known_hosts",
+            registration["target"],
+            expected=registration["quick_pin"],
+        )
     return [
         *compute_nodes.SSH,
+        *pins,
         "-oIdentitiesOnly=yes",
         "-oIdentityAgent=none",
         "-oControlMaster=no",
