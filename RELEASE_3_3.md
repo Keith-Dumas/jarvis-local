@@ -1,5 +1,19 @@
 # JARVIS Local 3.3.1 · Linux edition
 
+## Ubuntu package revision 6
+
+- A matching local Qwen process already holding a GPU model can reuse its
+  allocation when memory is tight. Cold starts and larger context windows
+  still need the full memory check.
+- Build distinguishes a program’s own self-test from an independent check
+  and asks for tests of intermediate states and failure cases.
+- Learning can train once on selected, approved owner replies from ChatGPT
+  and Instagram and compare the candidate with the base on fictional tasks.
+  Changing the active model still requires an explicit choice. Training
+  requires the separate local lab described in [Training](TRAINING.md).
+- [Distributed inference results](DISTRIBUTED_INFERENCE.md) describe the
+  tradeoffs of a second opinion and splitting a model across machines.
+
 ## Ubuntu package revision 5
 
 - **Home → My PCs → Live hardware** shows processor load, available GPU
@@ -17,8 +31,9 @@ The revision 5 source passed 3,114 distinct automated tests including ten
 rerun with the optional local tools. All 97 Chromium suites passed with
 the corrected release files. The unpacked package passed a synthetic
 import, a repeat scan, search, authenticated web access and mock chat.
-The earlier graphical VM installation below used revision 4. Revision 5
-still needs a graphical install and upgrade check on a clean desktop.
+A later graphical test installed revision 5 in an offline Ubuntu 26.04.1
+live VM. The sample note was imported and found without a model. See
+the GitHub release for results on the final installer.
 
 ## Changes since 3.3.0
 

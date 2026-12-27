@@ -195,7 +195,7 @@ CPU runtime and license, and uses Ubuntu's libgomp. A build without the
 optional engine flag requires an existing local engine for first chat.
 
 ```sh
-python3.14 -IB scripts/build_desktop_deb.py wheels jarvis-local_3.3.1-5_amd64.deb --ollama ollama-linux-amd64.tar.zst ollama-LICENSE
+python3.14 -IB scripts/build_desktop_deb.py wheels jarvis-local_3.3.1-6_amd64.deb --ollama ollama-linux-amd64.tar.zst ollama-LICENSE
 ```
 
 ## Check saved reasoning on a local Qwen 4 installation

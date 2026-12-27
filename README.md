@@ -11,13 +11,25 @@ draft a tool in **Build software** or build a Minecraft recipe from a form.
 A second computer can check the work. Your library stays available when
 you switch models.
 
-**3.3.1 · Ubuntu package revision 5 · Single-user prototype · Personal use license**
+**3.3.1 · Ubuntu package revision 6 · Single-user prototype · Personal use license**
 
 [Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_3.md) · [Licensing](#licensing-and-acquisition-inquiries)
 
 [**Connect another Linux PC**](ADD_PC.md) · [Test it yourself](TESTING.md) · [Windows readiness](WINDOWS_READINESS.md)
 
 ![JARVIS Home with saved chat, temporary model comparison, archive search and project shortcuts](docs/home-33.png)
+
+## Watch the Linux walkthrough
+
+The 76-second **jarvis-local-linux.mp4** in the release illustrates a
+packing-list project, a second Linux PC and the cost of reviewing two
+independent drafts. It uses fictional screen examples and measured results.
+[See the comparisons and their limits](DISTRIBUTED_INFERENCE.md).
+
+Revision 6 includes [a one-time training and evaluation plan](TRAINING.md#train-and-test-selected-writing-replies-once)
+for individually approved replies. It also distinguishes a program’s self-test
+from independent checks and lets an already loaded model keep working when
+another application starts using RAM.
 
 ## Start with a question
 

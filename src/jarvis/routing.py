@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import qwen4
+from . import qwen4, warm_runner
 from .model_setup import STARTERS
 from .model_tiers import TIERS
 
@@ -108,6 +108,7 @@ class ModelRouter:
         memory_gib: float | None = None,
         previous: str = "",
         policy: str = "classic",
+        warm_turn=None,
     ) -> Route:
         if policy not in MODEL_POLICIES:
             raise ValueError("Invalid model preference")
@@ -136,6 +137,10 @@ class ModelRouter:
                 }
             )
             floor = minimum_memory_gib(selected)
+            if qwen4.canonical_model(selected):
+                # The matching turn already holds its weights. If it needs a larger
+                # context, ModelTurn._runner checks the full load budget again.
+                floor = warm_runner.reuse_floor(warm_turn, selected) or floor
             if guarded and memory < floor:
                 raise ValueError(
                     f"{selected} needs at least {floor} GiB available RAM for its profile; "

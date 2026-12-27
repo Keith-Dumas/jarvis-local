@@ -535,7 +535,7 @@ function trialDetails(result) {
     node('p', 'Held-out loss ' + result.before.toFixed(3) + ' → ' + result.after.toFixed(3) + '. Lower is better on these examples.'),
     node('small', result.directory));
   addTrialMetrics(detail, result);
-  if (result.after > result.before || result.style_after > result.style_before) {
+  if (!result.activation_block && (result.after > result.before || result.style_after > result.style_before)) {
     detail.append(node('p', 'Activation blocked. This trial predicted held-out replies less accurately. You can still compare answers and review the examples.', 'conflict'));
   }
   return detail;
@@ -885,6 +885,13 @@ async function refreshLearningState() {
         await refreshLearningState();
       }));
       if (data.job.action === 'qwen-trial' && data.job.state === 'complete') {
+        if (data.job.result.evaluation) {
+          learningJob.append(node('p', 'Adapter · ' + data.job.result.id.slice(0, 10), 'muted'));
+          addEvaluation(learningJob, data.job.result.evaluation);
+          if (data.job.result.activation_block) {
+            learningJob.append(node('p', 'Activation blocked. ' + data.job.result.activation_block, 'conflict'));
+          }
+        }
         if (trainingPreview.open && learningModel.value === data.job.model) {
           refreshLearningPreview();
         } else {
@@ -1063,7 +1070,7 @@ function showQwenPlan(data) {
   planSignature = signature;
   const plan = data.plan, drop = data.drop;
   const label = {off: 'Off', waiting: 'Waiting for files', idle: 'Waiting for idle time',
-    running: 'Running', complete: 'Completed', stopped: 'Stopped', interrupted: 'Interrupted', error: 'Needs review'};
+    running: 'Running', complete: 'Completed', blocked: 'Activation blocked', stopped: 'Stopped', interrupted: 'Interrupted', error: 'Needs review'};
   planTitle.textContent = 'Automatic Qwen training · ' + label[plan.state];
   const folder = node('details');
   folder.open = planStatus.querySelector('details')?.open || false;
@@ -1074,6 +1081,7 @@ function showQwenPlan(data) {
   if (drop.error) folder.append(node('p', drop.error, 'conflict'));
   planStatus.replaceChildren(folder);
   if (plan.state !== 'off') {
+    if (plan.owner_checks) planStatus.append(node('p', 'ChatGPT and Instagram replies · Automatic writing and tool checks'));
     planStatus.append(node('p', (plan.trigger === 'drop' ? 'Model folder' : 'Installed model') + ' · '
       + plan.training + ' training · ' + plan.held_out + ' held out · Selection ' + plan.digest.slice(0, 10)));
     planStatus.append(learningButton('Disable this plan', async () => {
@@ -1084,7 +1092,7 @@ function showQwenPlan(data) {
       await refreshLearningState();
     }));
   }
-  if (plan.reason) planStatus.append(node('p', plan.reason, plan.state === 'error' ? 'conflict' : 'muted'));
+  if (plan.reason) planStatus.append(node('p', plan.reason, ['error', 'blocked'].includes(plan.state) ? 'conflict' : 'muted'));
   planStatus.append(learningButton('Refresh plan', readQwenPlan));
 }
 
@@ -1098,7 +1106,7 @@ function showPlanChoices(data) {
   // Closing the general preview or receiving a polling result should never
   // expand a user's pinned subset or restore previously unchecked items.
   const saved = data.saved_selection;
-  const signature = JSON.stringify([data.digest, data.trial_fit, trainingModels.get(data.model)?.trial, saved]);
+  const signature = JSON.stringify([data.digest, data.trial_fit, data.reply_platforms, trainingModels.get(data.model)?.trial, saved]);
   if (signature === planData?.signature) return;
   const selection = node('div', undefined, 'plan-selection');
   const groups = new Map();
@@ -1110,6 +1118,7 @@ function showPlanChoices(data) {
   const kindNames = {style: 'Your reply', recall: 'Dated statement', grounded: 'Source answer', chat: 'Rated chat'};
   data.pairs.forEach((pair, i) => {
     const kind = pair.id.split(':')[0];
+    const source = {chatgpt: 'ChatGPT', instagram: 'Instagram'}[data.reply_platforms?.[pair.id]];
     if (!groups.has(pair.group)) groups.set(pair.group, groups.size + 1);
     const tokens = data.trial_fit?.lengths[i];
     const fits = !data.trial_fit || tokens <= data.trial_fit.limit;
@@ -1117,7 +1126,8 @@ function showPlanChoices(data) {
     check.type = 'checkbox';
     check.disabled = !fits;
     check.checked = fits && (selected ? selected.has(pair.id) : !saved || saved.indices.includes(i));
-    label.append(check, document.createTextNode('#' + (i + 1) + ' · ' + kindNames[kind] + ' · Group '
+    const name = source ? 'Your ' + source + ' reply' : kindNames[kind];
+    label.append(check, document.createTextNode('#' + (i + 1) + ' · ' + name + ' · Group '
       + groups.get(pair.group) + (tokens ? ' · ' + tokens + ' tokens' : '')));
     const details = node('details');
     details.append(node('summary', 'Check text'));
@@ -1127,7 +1137,7 @@ function showPlanChoices(data) {
     };
     row.append(label, split, details);
     selection.append(row);
-    checks.push({pair, check, kind, split});
+    checks.push({pair, check, kind, split, source, fits});
   });
   const tally = node('p');
   const trigger = node('select');
@@ -1137,11 +1147,20 @@ function showPlanChoices(data) {
   if (trainingModels.get(data.model)?.trial) trigger.append(new Option('Use the installed model when idle', 'installed'));
   trigger.append(new Option('Wait for files in JarvisModels', 'drop'));
   if ((planData?.trigger.value || saved?.trigger) === 'drop') trigger.value = 'drop';
-  planData = {signature, checks, trigger};
+  const mode = node('select');
+  mode.setAttribute('aria-label', 'Automatic training and evaluation');
+  mode.append(new Option('Train only, test manually', 'manual'),
+    new Option('Train and test my ChatGPT and Instagram replies', 'owner'));
+  mode.value = planData?.mode.value || (saved?.owner_checks ? 'owner' : 'manual');
+  const help = node('p', '', 'muted');
+  planData = {signature, checks, trigger, mode};
   const confirm = learningButton('Save and enable plan', async () => {
     if (!qwenPlan.open || selectedQwen !== data.model || signature !== planData?.signature) return;
     const ids = checks.filter(row => row.check.checked).map(row => row.pair.id);
-    const body = {model: data.model, digest: data.digest, trigger: trigger.value, ids};
+    const owner_checks = mode.value === 'owner';
+    if (owner_checks && !window.confirm('Use only the ' + ids.length + ' selected replies for this local trial? ' +
+        'JARVIS will test the adapter on fictional prompts and leave your chat model unchanged.')) return;
+    const body = {model: data.model, digest: data.digest, trigger: trigger.value, ids, owner_checks};
     const result = await api('learning/qwen-plan', body);
     if (selectedQwen !== data.model) return;
     ++planRequest;
@@ -1150,13 +1169,22 @@ function showPlanChoices(data) {
   });
   confirm.className = 'primary';
   function syncSelection() {
+    const owner = mode.value === 'owner';
+    help.textContent = owner ? 'Only approved text replies from your ChatGPT or Instagram account qualify. ' +
+      'JARVIS checks the adapter against the original on fictional prompts. Review the results before switching.' : '';
+    help.hidden = !owner;
+    for (const row of checks) {
+      row.check.disabled = !row.fits || (owner && !row.source);
+      if (row.check.disabled) row.check.checked = false;
+    }
     const chosen = checks.filter(row => row.check.checked);
     const groups = new Set(chosen.map(row => row.pair.group));
     const order = data.group_order.filter(group => groups.has(group));
     const holdout = new Set(order.length < 2 ? [] : order.slice(0, Math.max(1, Math.floor(order.length / 5))));
     let held = 0;
     for (const row of checks) {
-      if (row.check.disabled) row.split.textContent = 'Too long';
+      if (!row.fits) row.split.textContent = 'Too long';
+      else if (row.check.disabled) row.split.textContent = 'Outside this plan';
       else if (!row.check.checked) row.split.textContent = 'Excluded';
       else if (holdout.has(row.pair.group)) {row.split.textContent = 'Held out'; ++held;}
       else row.split.textContent = 'Training';
@@ -1176,7 +1204,9 @@ function showPlanChoices(data) {
     return button;
   }
   selection.onchange = syncSelection;
+  mode.onchange = syncSelection;
   planChoices.replaceChildren(node('h4', 'Choose the training examples'),
+    mode, help,
     node('p', 'Check the text and adjust the selection. Entire source groups stay together for evaluation.', 'muted'),
     pick('Writing style', ['style']), pick('Statements and sources', ['recall', 'grounded']),
     pick('All eligible', Object.keys(kindNames)), selection, tally, quality, trigger);

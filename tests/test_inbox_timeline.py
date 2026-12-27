@@ -164,6 +164,7 @@ class TimelineTests(test_release.Fixture):
         cid = self.agent.new_conversation()
         events = []
         with (
+            patch("jarvis.routing.available_memory_gib", return_value=48),
             patch.object(qwen4, "assets", return_value=("fake", "fake")),
             patch.object(lookup, "lookup", return_value=rows),
             patch.object(

@@ -44,6 +44,40 @@ small evaluation sets are weak evidence even when an adapter is eligible.
 Test writing and tool use before switching. An adapter stays on its matching
 base model and does not update a paired phone or worker.
 
+## Train and test selected writing replies once
+
+1. In **Learning**, select a Qwen 4 checkpoint. Open **Automatic Qwen training**
+   and choose **Train and test my ChatGPT and Instagram replies**. This option
+   accepts only approved text exchanges with a confirmed owner. It excludes
+   rated JARVIS chats, dated statements, source answers and messages with
+   attachments. Existing plans keep their original behavior.
+2. Open **Check text** for each exchange you want to include. Check the
+   platform and the training or held-out label. Keep at least two conversation
+   groups. Choose the installed model or wait for its verified files, then
+   **Save and enable plan** and confirm the number of selected replies.
+   This replaces the plan for that checkpoint. Later approvals stay out.
+3. After five idle minutes, JARVIS waits for the chat model to unload and
+   checks available memory. It rechecks approvals, the exact selection,
+   conversation split, token limits and checkpoint. The trial stays local.
+   If a matching trial is found among the 30 most recent reviewed runs,
+   JARVIS uses it again. It preserves existing verified results. For a trial
+   without results, it checks the base and candidate on ten fictional writing
+   and tool tasks each. The checks run without executing tools or replaying
+   your messages.
+4. Match the adapter ID in the plan to **Personal chat adapters**. Review
+   held-out loss and individual checks. Higher loss or losing a check the
+   base passed blocks activation. Newly trained adapters from this plan
+   also require a verified evaluation. A completed plan never switches models.
+   Use **Use in personal chat** only after reviewing the result.
+
+**Disable this plan** cancels pending work. A stopped or interrupted plan
+waits for you to re-enable it. If testing stopped after the trial was saved,
+use **Test writing and tools** on that exact adapter or re-enable the same
+selection. Run checks manually if an existing result is unreadable or an
+untested adapter is already active. **Use base Qwen** clears personal
+weights for the checkpoint. **Roll back Qwen** restores the previous
+eligible adapter or returns to the base. Both leave trial files intact.
+
 ## Try your style before training
 
 Go to **Learning → Writing samples → Check my writing style**. JARVIS

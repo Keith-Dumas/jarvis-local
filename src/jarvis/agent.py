@@ -1044,6 +1044,7 @@ class JarvisAgent:
             auto=self.settings.auto_route and has_models,
             previous=previous_user,
             policy=policy,
+            warm_turn=cached,
         )
         route_data = {**route.to_dict(), "retrieval": retrieval}
         native_model = qwen4.canonical_model(route.model)

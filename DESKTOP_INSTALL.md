@@ -7,7 +7,7 @@ session loses its files when shut down. Use an installed system to keep them.
 
 ## Install and open
 
-1. In Firefox, download **jarvis-local_3.3.1-5_amd64.deb** from a source you
+1. In Firefox, download **jarvis-local_3.3.1-6_amd64.deb** from a source you
    trust. This is a separate, unsigned installer. The GitHub **Code → Download ZIP**
    contains source files. Opening install.py in Files can start a text editor.
 2. Open the completed download with **App Center**. Check the package name

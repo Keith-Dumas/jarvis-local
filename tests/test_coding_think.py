@@ -16,6 +16,12 @@ SPEC = (
 
 
 class CodingThinkTests(test_release.Fixture):
+    def setUp(self):
+        super().setUp()
+        # These are synthetic prompt/permission tests. Make their simulated
+        # cold start independent of the host's concurrent model or VM load.
+        self.enterContext(patch("jarvis.routing.available_memory_gib", return_value=48))
+
     def test_limit_to_explicit_programming_specs(self):
         for prompt in (SPEC, "Could you please " + SPEC, "/build " + SPEC):
             self.assertTrue(constrained_code_request(prompt))

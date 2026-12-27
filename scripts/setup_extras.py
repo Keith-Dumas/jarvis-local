@@ -199,6 +199,7 @@ def download(opts, name, dst):
                 require(src.url.startswith("https://"), "Use HTTPS for downloads.")
                 transfer(src, dst, checksum, limit)
         except urllib.error.HTTPError as error:
+            error.close()
             raise ValueError(
                 f"Download failed for {name} (HTTP {error.code}). Retry or use --cache."
             ) from None

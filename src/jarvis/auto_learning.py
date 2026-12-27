@@ -5,7 +5,7 @@ import re
 import threading
 import uuid
 
-from . import model_drop, qwen4, qwen4_dataset, qwen4_trial
+from . import model_drop, qwen4, qwen4_adapters, qwen4_dataset, qwen4_trial
 from .database import utc_now
 from .streaming import Cancelled
 
@@ -36,8 +36,10 @@ class Plans:
                 if plan["state"] == "off":
                     return {"state": "off"}
                 if (
-                    plan["state"] in (*PENDING, "running", "stopped", "complete", "error")
+                    plan["state"]
+                    in (*PENDING, "running", "stopped", "complete", "blocked", "error")
                     and plan["trigger"] in ("drop", "installed")
+                    and type(plan.get("owner_checks", False)) is bool
                     and isinstance(plan["key"], str)
                     and re.fullmatch("[a-f0-9]{32}", plan["key"])
                     and isinstance(plan["digest"], str)
@@ -58,6 +60,7 @@ class Plans:
                             "key",
                             "state",
                             "trigger",
+                            "owner_checks",
                             "digest",
                             "ids",
                             "training",
@@ -81,6 +84,7 @@ class Plans:
         ids = set(saved["ids"])
         return {
             "trigger": saved["trigger"],
+            "owner_checks": saved.get("owner_checks", False),
             "total": len(ids),
             "indices": [i for i, pair in enumerate(pairs) if pair["id"] in ids],
         }
@@ -127,8 +131,10 @@ class Plans:
                 "plan": {k: v for k, v in plan.items() if k not in {"key", "ids"}},
             }
 
-    def configure(self, model, trigger, digest, ids):
+    def configure(self, model, trigger, digest, ids, *, owner_checks=False):
         validate_model(model)
+        if type(owner_checks) is not bool:
+            raise ValueError("Choose whether to test approved owner replies")
         if trigger not in ("drop", "installed"):
             raise ValueError("Choose model drop or installed model")
         if trigger == "installed" and not qwen4_trial.installed(model):
@@ -137,7 +143,7 @@ class Plans:
         preview = qwen4_dataset.preview(learner, model)
         if not isinstance(digest, str) or preview["digest"] != digest:
             raise ValueError("The reviewed dataset changed. Open the preview again.")
-        selected = qwen4_dataset.reviewed_snapshot(learner, model, ids)
+        selected = qwen4_dataset.reviewed_snapshot(learner, model, ids, owner_only=owner_checks)
         # Require the exact order, text and group IDs from this displayed preview.
         if selected["pairs"] != [p for p in preview["pairs"] if p["id"] in ids]:
             raise ValueError("Choose examples from the current preview in display order.")
@@ -156,6 +162,7 @@ class Plans:
             "ids": ids,
             "digest": selected["digest"],
             "trigger": trigger,
+            "owner_checks": owner_checks,
             "training": selected["train_count"],
             "held_out": selected["evaluation_count"],
         }
@@ -206,13 +213,16 @@ class Plans:
             if cancel.is_set():
                 raise Cancelled("Plan stopped")
             # Check for revoked or changed examples before doing any heavyweight work.
-            selected = qwen4_dataset.reviewed_snapshot(learner, model, plan["ids"])
+            owner_checks = plan.get("owner_checks", False)
+            selected = qwen4_dataset.reviewed_snapshot(
+                learner, model, plan["ids"], owner_only=owner_checks
+            )
             if selected["digest"] != digest:
                 raise ValueError(
                     "Reviewed text or training groups changed. Review this plan again."
                 )
-            existing = qwen4_trial.latest(model, digest)
-            if existing:
+            existing = qwen4_trial.latest(model, digest, include_id=owner_checks)
+            if existing and not owner_checks:
                 self._update(
                     model,
                     plan,
@@ -234,15 +244,36 @@ class Plans:
             model_drop.check_installed(model, verified)
             if cancel.is_set():
                 raise Cancelled("Plan stopped")
-            output = qwen4_trial.run(
+            output = existing or qwen4_trial.run(
                 learner,
                 model,
                 "reviewed",
                 digest,
                 original_ids=plan["ids"],
+                owner_checks=owner_checks,
                 cancel=cancel,
                 progress=progress,
             )
+            if owner_checks:
+                if cancel.is_set():
+                    raise Cancelled("Plan stopped")
+                model_drop.check_installed(model, verified)
+                progress({"stage": "Verifying writing and tool checks"})
+                details = qwen4_adapters.check_plan(
+                    learner, model, digest, output, cancel, progress
+                )
+                if cancel.is_set():
+                    raise Cancelled("Plan stopped")
+                block = details["activation_block"]
+                reason = block or "Review the results in Personal chat adapters before switching."
+                self._update(
+                    model,
+                    plan,
+                    state="blocked" if block else "complete",
+                    reason=f"Adapter {details['id'][:10]}. {reason}",
+                )
+                progress({"stage": "Activation blocked" if block else "Checks complete"})
+                return {**output, **details}
             self._update(
                 model,
                 plan,
@@ -250,12 +281,17 @@ class Plans:
                 reason="Candidate ready. Evaluate it before activation.",
             )
             return output
-        except (Cancelled, InterruptedError):
-            self._update(
-                model, plan, state="stopped", reason="Stopped. Re-enable to try again when idle."
-            )
-            raise
         except Exception as exc:
+            # Cancelling a running evaluator can close the runner's socket before
+            # it returns a result. Preserve the stop request in the saved plan.
+            if cancel.is_set() or isinstance(exc, (Cancelled, InterruptedError)):
+                self._update(
+                    model,
+                    plan,
+                    state="stopped",
+                    reason="Stopped. Re-enable to try again when idle.",
+                )
+                raise
             reason = (
                 str(exc)[:300]
                 if isinstance(exc, (ValueError, RuntimeError))

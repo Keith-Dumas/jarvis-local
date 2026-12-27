@@ -16,6 +16,7 @@ IDLE_SECONDS = 30 * 60
 # them only on 48 GB-class hosts with ample headroom. Linux MemAvailable
 # includes reclaimable file pages, so leave more headroom than normal.
 MAX_WARM_WINDOW = 131072
+MIN_AVAILABLE_GIB = 10
 LARGE_IDLE_SECONDS = 180
 LARGE_MIN_TOTAL_GIB = 44
 LARGE_MIN_AVAILABLE_GIB = 16
@@ -33,7 +34,7 @@ def _room_for_idle(window):
     memory = memory_snapshot()
     available = memory.get("available_gib") or 0
     if window <= MAX_WARM_WINDOW:
-        return available >= 10
+        return available >= MIN_AVAILABLE_GIB
     return (
         memory.get("total_gib") or 0
     ) >= LARGE_MIN_TOTAL_GIB and available >= LARGE_MIN_AVAILABLE_GIB
@@ -50,6 +51,22 @@ def _usable(turn):
         and turn.process is not None
         and turn.process.poll() is None
     )
+
+
+def reuse_floor(turn, model):
+    """Only a live, already leased GPU runner can use the lower idle reserve."""
+    if (
+        turn is None
+        or getattr(turn, "model", None) != model
+        or getattr(turn, "parked", True) is not False
+        or getattr(turn, "cpu", True) is not False
+        or not getattr(turn, "address", None)
+        or type(getattr(turn, "window", None)) is not int
+        or turn.window <= 0
+        or not _usable(turn)
+    ):
+        return None
+    return LARGE_MIN_AVAILABLE_GIB if turn.window > MAX_WARM_WINDOW else MIN_AVAILABLE_GIB
 
 
 def _sidecar(database, create=False):

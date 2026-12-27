@@ -111,7 +111,23 @@ def trial_fit(model, pairs, holdout_groups):
     }
 
 
-def reviewed_snapshot(learner, model, ids):
+def reply_platforms(db, pairs):
+    """Label already reviewed owner replies without changing legacy dataset digests."""
+    records = [p["id"][6:] for p in pairs if p["id"].startswith("style:")]
+    if not records:
+        return {}
+    placeholders = ",".join("?" for _ in records)
+    return {
+        "style:" + record: platform
+        for record, platform in db.execute(
+            f"SELECT id,platform FROM import_records WHERE id IN ({placeholders}) "
+            "AND platform IN ('chatgpt','instagram')",
+            records,
+        )
+    }
+
+
+def reviewed_snapshot(learner, model, ids, *, owner_only=False):
     """Rebuild a past trial in the original order from still-authorized records."""
     if (
         not isinstance(ids, list)
@@ -128,10 +144,14 @@ def reviewed_snapshot(learner, model, ids):
     source = [i for i in ids if not i.startswith("chat:")]
     if any(i >= 2**63 for i in chat):
         raise ValueError("Invalid saved chat identifier")
+    if owner_only and any(not i.startswith("style:") for i in ids):
+        raise ValueError("Select only reviewed ChatGPT and Instagram writing replies.")
     with learner.db.connect() as db:
         db.execute("BEGIN")
         rows = learner._chat(db, chat) + learner._source(db, source)
         current = {pair["id"]: pair for pair in learner._usable_pairs(rows)}
+        if owner_only and len(reply_platforms(db, current.values())) != len(current):
+            raise ValueError("Select only reviewed ChatGPT and Instagram writing replies.")
     if set(current) != set(ids):
         raise ValueError("Some trial examples changed or lost approval")
     return _preview({"pairs": [current[i] for i in ids]}, model)

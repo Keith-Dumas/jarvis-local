@@ -109,7 +109,15 @@ def structure_rows(summaries):
 
 
 def prepare(
-    learner, model, mode, digest=None, *, original_ids=None, style_groups=None, for_training=False
+    learner,
+    model,
+    mode,
+    digest=None,
+    *,
+    original_ids=None,
+    style_groups=None,
+    for_training=False,
+    owner_checks=False,
 ):
     checkpoint = qwen4.CHECKPOINTS[model]
     meta = {
@@ -119,6 +127,12 @@ def prepare(
         "revision": checkpoint.revision,
         "quant": qwen4.QUANT,
     }
+    if type(owner_checks) is not bool or (
+        owner_checks and (mode != "reviewed" or original_ids is None)
+    ):
+        raise ValueError("Writing checks require an exact selection of reviewed replies")
+    if owner_checks:
+        meta["owner_checks"] = True
     if mode == "structure":
         with learner.db.connect() as db:
             db.execute("BEGIN")
@@ -128,7 +142,9 @@ def prepare(
         selected = (
             qwen4_dataset.preview(learner, model)
             if original_ids is None
-            else qwen4_dataset.reviewed_snapshot(learner, model, original_ids)
+            else qwen4_dataset.reviewed_snapshot(
+                learner, model, original_ids, owner_only=owner_checks
+            )
         )
         if digest != selected["digest"]:
             raise ValueError("Review the current Qwen 4 dataset and supply its exact digest")
@@ -136,6 +152,8 @@ def prepare(
             raise ValueError("Approve examples from at least two conversations or source groups")
         if for_training or original_ids is None or style_groups is not None:
             fit = qwen4_dataset.trial_fit(model, selected["pairs"], selected["holdout_groups"])
+            if owner_checks and (not fit or fit["skipped"]):
+                raise ValueError("Every reviewed reply in this plan must fit the checkpoint")
             if fit and (not fit["train_count"] or not fit["evaluation_count"]):
                 raise ValueError(
                     f"Both splits need examples within {fit['limit']} tokens. "
@@ -320,7 +338,7 @@ def summary(report, meta=None):
     return output
 
 
-def latest(model, digest, *, learner=None):
+def latest(model, digest, *, learner=None, include_id=False):
     """With a learner, also consider earlier trials whose examples still have approval."""
     if not installed(model):
         return None
@@ -354,7 +372,12 @@ def latest(model, digest, *, learner=None):
                     continue
                 historic_checks += 1
                 expected = prepare(
-                    learner, model, "reviewed", meta["digest"], original_ids=meta["example_ids"]
+                    learner,
+                    model,
+                    "reviewed",
+                    meta["digest"],
+                    original_ids=meta["example_ids"],
+                    owner_checks=meta.get("owner_checks", False),
                 )[1]
                 if manifest_without_hash(meta) != expected:
                     continue
@@ -365,6 +388,8 @@ def latest(model, digest, *, learner=None):
                 if hashlib.file_digest(handle, "sha256").hexdigest() != meta["adapter_sha256"]:
                     continue
             info = summary(report, meta)
+            if include_id:
+                info["adapter_id"] = fingerprint([root.name, meta])
             if learner is not None:
                 info["digest"] = meta["digest"]
             return {"directory": str(root), **info}
@@ -381,7 +406,17 @@ def latest(model, digest, *, learner=None):
     return None
 
 
-def run(learner, model, mode, digest=None, *, cancel=None, progress=None, original_ids=None):
+def run(
+    learner,
+    model,
+    mode,
+    digest=None,
+    *,
+    cancel=None,
+    progress=None,
+    original_ids=None,
+    owner_checks=False,
+):
     if original_ids is not None:
         if mode != "reviewed" or not isinstance(original_ids, list):
             raise ValueError("Only reviewed trials accept a list of pinned examples")
@@ -404,6 +439,7 @@ def run(learner, model, mode, digest=None, *, cancel=None, progress=None, origin
             original_ids=original_ids,
             style_groups=style_groups,
             for_training=True,
+            owner_checks=owner_checks,
         )
         # A rejected dataset should leave a warm chat model alone.
         release_idle(learner.db.path)
@@ -455,6 +491,8 @@ def run(learner, model, mode, digest=None, *, cancel=None, progress=None, origin
             report = json.loads(report_path.read_text())
             if report["checkpoint"] != shard.name or not report["steps"]:
                 raise ValueError("The trial did not train the requested checkpoint")
+            if owner_checks and report["skipped_indices"]:
+                raise ValueError("The trainer skipped a reviewed reply. Review the selection.")
             if any(style_groups):
                 report["style_groups"] = style_groups
                 report_path.write_text(json.dumps(report, indent=2) + "\n")
@@ -483,7 +521,9 @@ def run(learner, model, mode, digest=None, *, cancel=None, progress=None, origin
             )
             with adapter.open("rb") as f:
                 manifest["adapter_sha256"] = hashlib.file_digest(f, "sha256").hexdigest()
-            refreshed = prepare(learner, model, mode, digest, original_ids=original_ids)[1]
+            refreshed = prepare(
+                learner, model, mode, digest, original_ids=original_ids, owner_checks=owner_checks
+            )[1]
             if refreshed != manifest_without_hash(manifest):
                 raise ValueError("The dataset changed during training. Refresh and try again")
             if cancel.is_set():
@@ -493,6 +533,8 @@ def run(learner, model, mode, digest=None, *, cancel=None, progress=None, origin
                 json.dump(manifest, handle, indent=2)
             stage.rename(work / "candidate")
         result = {"directory": str(work), **info}
+        if owner_checks:
+            result["adapter_id"] = fingerprint([work.name, manifest])
         notify({"stage": "Trial complete"})
         return result
 

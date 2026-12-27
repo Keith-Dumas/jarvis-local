@@ -167,6 +167,7 @@ class ExtraTests(unittest.TestCase):
         with patch.object(extras.urllib.request, "urlopen", side_effect=fail) as fetch:
             with self.assertRaisesRegex(ValueError, "HTTP 403.*--cache"):
                 extras.download(self.opts, name, target)
+            self.assertTrue(fail.closed)
             request = fetch.call_args.args[0]
             self.assertTrue(request.full_url.startswith("https://maven.minecraftforge.net/"))
             self.assertTrue(request.get_header("User-agent").startswith("JARVIS-Local"))

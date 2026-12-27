@@ -3,25 +3,31 @@
 import hashlib
 import json
 import os
+import struct
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import test_release
+import test_verify_qwen4_trial
 
 from jarvis import (
     auto_learning,
     model_drop,
     qwen4,
     qwen4_adapters,
+    qwen4_compare,
     qwen4_dataset,
     qwen4_lengths,
     qwen4_trial,
 )
 from jarvis.learning_web import IDLE_DELAY
+from jarvis.qwen4_trial import latest as local_latest
+from jarvis.qwen4_trial import run as local_trial
 from jarvis.streaming import Cancelled
 from jarvis.web import LocalServer, WebApp
 
@@ -105,6 +111,194 @@ class AutomaticLearningTests(test_release.Fixture):
         if self.jobs.worker:
             self.jobs.worker.join(3)
             self.assertFalse(self.jobs.worker.is_alive())
+
+    def reviewed_replies(self):
+        self.install()
+        qwen4_trial.LAB.mkdir(mode=0o700)
+        self.train.side_effect = local_trial
+        self.latest.side_effect = local_latest
+        self.enterContext(patch.object(qwen4_trial, "_step", side_effect=self.fake_worker))
+        self.runner = self.enterContext(
+            patch.object(qwen4_compare, "runner", return_value=nullcontext("fixture.sock"))
+        )
+        self.answer = test_verify_qwen4_trial.VerifyTrialTests.synthetic_answers
+        self.probes = self.enterContext(
+            patch.object(qwen4_compare, "chat", side_effect=self.answer)
+        )
+        source = self.root / "instagram-sample.json"
+        source.write_text(
+            json.dumps(
+                {
+                    "thread_path": "inbox/test",
+                    "messages": [
+                        {
+                            "sender_name": sender,
+                            "timestamp_ms": 1700000000000 + i * 1000,
+                            "content": text,
+                        }
+                        for i, (sender, text) in enumerate(
+                            [("Peer", "Fixture greeting?"), ("Writer", "Fixture welcome.")]
+                        )
+                    ],
+                }
+            )
+        )
+        self.app.imports.import_path(source)
+        with self.db.connect() as db:
+            db.execute("INSERT INTO import_identities VALUES ('instagram','Writer','now')")
+            db.execute("INSERT INTO import_identities VALUES ('chatgpt','user','now')")
+            for i, role in enumerate(("assistant", "user")):
+                db.execute(
+                    "INSERT INTO import_records(id,platform,kind,native_id,thread_id,title,author,"
+                    "role,occurred_at,content,created_at,metadata)"
+                    " VALUES (?,'chatgpt','message','','plans','Plans',?,?,?,?,?,'{}')",
+                    (f"{i:064x}", role, role, f"2026-01-02T09:00:0{i}Z", "Fixture " + role, "now"),
+                )
+        for platform in ("chatgpt", "instagram"):
+            scope = {"platform": platform}
+            [pair] = self.jobs.dataset.candidates(scope)["candidates"]
+            self.jobs.dataset.review_style(
+                pair["records"][-1]["id"], pair["revision"], "approve", scope
+            )
+        preview = qwen4_dataset.preview(self.jobs.backend, MODEL)
+        self.ids = [p["id"] for p in preview["pairs"] if p["id"].startswith("style:")]
+        self.digest = preview["digest"]
+        self.assertEqual(len(self.ids), 2)
+
+    def fake_worker(self, args, work, name, env, cancel, progress, *, lock_fd, data=None):
+        if data is None:
+            adapter = args[-1] / "adapter-f16.gguf"
+            adapter.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 12, 10) + b"Fixture")
+            adapter.chmod(0o600)
+            return
+        self.assertEqual({p["answer"] for p in data}, {"Fixture user", "Fixture welcome."})
+        [held] = [str(i) for i, row in enumerate(data) if row["holdout"]]
+        args[-2].mkdir(mode=0o700)
+        report = args[-2] / "trial.json"
+        report.write_text(
+            json.dumps(
+                {
+                    "steps": 1,
+                    "used_indices": [0, 1],
+                    "skipped_indices": [],
+                    "duration_s": 0.5,
+                    "checkpoint": args[2].name,
+                    "holdout_loss_before": {held: 2.0},
+                    "holdout_loss_after": {held: 1.5},
+                }
+            )
+        )
+        report.chmod(0o600)
+
+    def enable_checks(self):
+        return self.jobs.plans.configure(
+            MODEL, "installed", self.digest, self.ids, owner_checks=True
+        )["plan"]
+
+    def test_checked_plan_excludes_ratings_and_revalidates_owner_before_training(self):
+        with self.assertRaisesRegex(ValueError, "writing replies"):
+            self.jobs.plans.configure(MODEL, "drop", self.digest, self.ids, owner_checks=True)
+        with self.assertRaisesRegex(ValueError, "whether"):
+            self.jobs.plans.configure(MODEL, "drop", self.digest, self.ids, owner_checks="no")
+        self.reviewed_replies()
+        plan = self.enable_checks()
+        self.assertEqual((plan["training"], plan["held_out"]), (1, 1))
+        with self.db.connect() as db:
+            db.execute("DELETE FROM import_identities WHERE platform='instagram'")
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "error")
+        self.train.assert_not_called()
+        self.runner.assert_not_called()
+
+    def test_checked_plan_saves_regressions_and_does_not_retrain_or_overwrite(self):
+        self.reviewed_replies()
+        self.enable_checks()
+        self.tick()
+        plan = self.jobs.plans.status(MODEL)["plan"]
+        self.assertEqual(plan["state"], "blocked", self.jobs.job)
+        result = self.jobs.job["result"]
+        self.assertEqual(result["id"], result["adapter_id"])
+        self.assertEqual(result["evaluation"]["regressions"], ["selects_search"])
+        self.assertNotIn("Fixture", str(self.probes.call_args_list))
+        self.assertNotIn("Fixture", json.dumps([plan, result]))
+        self.assertIsNone(qwen4_adapters.status(self.jobs.backend, MODEL)["active"])
+        with self.assertRaisesRegex(ValueError, "failed checks"):
+            qwen4_adapters.activate(self.jobs.backend, MODEL, result["id"])
+        self.enable_checks()
+        self.tick()
+        self.train.assert_called_once()
+        self.runner.assert_called_once()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "blocked")
+
+    def test_checked_plan_rejects_media_added_to_context_before_work(self):
+        self.reviewed_replies()
+        self.enable_checks()
+        with self.db.connect() as db:
+            db.execute(
+                "UPDATE import_records SET metadata=json_set(metadata,'$.non_text_parts',1) "
+                "WHERE platform='chatgpt' AND role='assistant'"
+            )
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "error")
+        self.train.assert_not_called()
+        self.runner.assert_not_called()
+
+    def test_interrupted_evaluator_transport_preserves_stop_and_corrupt_reports(self):
+        self.reviewed_replies()
+        self.enable_checks()
+
+        def disconnected(*args, **kwargs):
+            self.jobs.cancel_current()
+            raise ConnectionResetError("Test runner stopped")
+
+        self.probes.side_effect = disconnected
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "stopped")
+        [folder] = qwen4_trial.LAB.glob("jarvis-reviewed.*/candidate")
+        report = folder / "evaluation.json"
+        self.assertFalse(report.exists())
+        report.write_text("invalid")
+        report.chmod(0o600)
+        self.enable_checks()
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "error")
+        self.train.assert_called_once()
+        self.runner.assert_called_once()
+        self.assertEqual(report.read_text(), "invalid")
+
+    def test_interrupted_checks_block_activation_until_reenabled_and_rollback_is_manual(self):
+        self.reviewed_replies()
+        self.enable_checks()
+        self.probes.side_effect = Cancelled("Stopped")
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "stopped")
+        backend = self.jobs.backend
+        [candidate] = qwen4_adapters.status(backend, MODEL)["candidates"]
+        with self.assertRaisesRegex(ValueError, "Test writing and tools"):
+            qwen4_adapters.activate(backend, MODEL, candidate["id"])
+        self.tick()
+        self.runner.assert_called_once()
+        self.probes.side_effect = lambda a, m, q, scale, **kw: self.answer(a, m, q, 0, **kw)
+        self.enable_checks()
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "complete", self.jobs.job)
+        self.train.assert_called_once()
+        self.assertIsNone(qwen4_adapters.status(backend, MODEL)["active"])
+        ident = candidate["id"]
+        self.assertEqual(qwen4_adapters.activate(backend, MODEL, ident)["active"], ident)
+        self.assertIsNone(qwen4_adapters.rollback(backend, MODEL)["active"])
+        report = Path(self.jobs.job["result"]["directory"]) / "candidate/evaluation.json"
+        report.unlink()
+        self.assertIsNone(qwen4_adapters.rollback(backend, MODEL)["active"])
+        self.assertIsNone(qwen4_adapters.status(backend, MODEL)["previous"])
+
+    def test_plan_rejects_swapped_adapter_before_evaluation(self):
+        self.reviewed_replies()
+        self.enable_checks()
+        self.train.side_effect = lambda *a, **kw: {**local_trial(*a, **kw), "adapter_id": "b" * 64}
+        self.tick()
+        self.assertEqual(self.jobs.plans.status(MODEL)["plan"]["state"], "error")
+        self.runner.assert_not_called()
 
     def test_stable_files_once_pinned_subset_and_whole_group_holdout(self):
         plan = self.plan()
@@ -296,6 +490,8 @@ class AutomaticLearningTests(test_release.Fixture):
         path = "/api/learning/qwen-"
         body = {"model": MODEL, "digest": self.digest, "trigger": "drop", "ids": self.ids}
         self.assertIn(self.request(path + "plan", body, {"Authorization": ""})[0], (401, 403))
+        for checks in (True, "true", 0):
+            self.assertEqual(self.request(path + "plan", {**body, "owner_checks": checks})[0], 400)
         status, response, _ = self.request(path + "plan", body)
         self.assertEqual(status, 200, response)
         self.assertEqual(json.loads(response)["plan"]["training"], 1)

@@ -541,7 +541,9 @@ def coding_task(prompt, allowed, commands, previous=None):
             text,
         )
     )
-    game = bool(re.search(r"\bgame\b", text) or previous.get("game"))
+    game = bool(
+        re.search(r"\b(?:game|(?:playable|turn[- ]based) puzzle)\b", text) or previous.get("game")
+    )
     syntax = bool(re.search(r"\b(?:syntax|py_compile|compile)\b", text))
     compile_only = not rust and bool(
         re.search(
@@ -701,7 +703,9 @@ class CodingTask:
         if self.game:
             guide += (
                 " Implement an original playable prototype with visible controls and a way to quit. "
-                "Trace a few moves before writing. Make every core interaction reachable. "
+                "Trace moves before writing. Keep an unfinished turn distinct from a loss. "
+                "Share the rules between interactive and scripted play. Where applicable, "
+                "check a game in progress, a win, a loss and restart after the final turn. "
                 "For block games, let the player target adjacent tiles without standing inside them. "
                 "Compilation alone cannot establish that gameplay works."
             )
@@ -732,7 +736,10 @@ class CodingTask:
                 guide += (
                     " For a Python app, separate core logic from the UI. Unless the user specifies "
                     "exact contents, include a quick offline test with assertions that runs without "
-                    "a display or stdin, such as a --self-test option. Request approval to run "
+                    "a display or stdin, such as a --self-test option. Derive expected results "
+                    "from the user's rules before implementing the logic. Include a boundary case "
+                    "and any specified invalid input. Never weaken a test to match a bug. "
+                    "Request approval to run "
                     "the saved entry point with python3 or a named test file with python3 -m unittest. "
                     "Do not start a GUI or rely on workspace-wide discovery in the sandbox."
                 )

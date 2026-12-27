@@ -44,6 +44,7 @@ class BuildCheck:
     stopped: bool
     output: str
     expected: str | None = None
+    self_test: bool = False
 
     def summary(self):
         if self.expected is not None and not self.success:
@@ -70,7 +71,9 @@ class BuildCheck:
             if self.success and self.kind == "compile":
                 what += " This checked syntax only. The program did not run in this check."
             if self.success and self.kind == "script":
-                if re.fullmatch(r"-?\d{1,90}(?:\.\d{1,32})?", self.output):
+                if self.self_test:
+                    what += " JARVIS used --self-test without independently checking the output."
+                elif re.fullmatch(r"-?\d{1,90}(?:\.\d{1,32})?", self.output):
                     what += f" The output was {self.output}."
                 elif self.expected is not None:
                     what += " The output matched the requested text."
@@ -167,7 +170,8 @@ def targeted_check(args, result, saved, workspace: Workspace, *, output_goal=Non
         expected = output_goal[1]
         passed = output in (expected, expected + "\n", expected + "\r\n")
     shown = output.removesuffix("\n").removesuffix("\r") if expected is not None else output.strip()
-    return BuildCheck(kind, path, passed, stopped, shown, expected)
+    self_test = kind == "script" and args["argv"][2:] == ["--self-test"]
+    return BuildCheck(kind, path, passed, stopped, shown, expected, self_test)
 
 
 def unchanged(files: Workspace, digests: dict[str, str]) -> bool:

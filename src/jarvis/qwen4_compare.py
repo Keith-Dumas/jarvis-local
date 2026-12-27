@@ -71,7 +71,12 @@ def check_approvals(learner, manifest):
         raise ValueError("Missing or malformed approved dataset digest")
     # Do not retain, report, or generate from any approved example.
     expected = run_local.prepare(
-        learner, manifest["model"], "reviewed", digest, original_ids=manifest["example_ids"]
+        learner,
+        manifest["model"],
+        "reviewed",
+        digest,
+        original_ids=manifest["example_ids"],
+        owner_checks=manifest.get("owner_checks", False),
     )[1]
     if run_local.manifest_without_hash(manifest) != expected:
         raise ValueError("The reviewed dataset, checkpoint or held-out split changed")

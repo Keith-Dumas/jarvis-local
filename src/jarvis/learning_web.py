@@ -362,7 +362,8 @@ def route(handler, method, path):
             "qwen-style-check": {"model", "adapter_id"},
             "qwen-blind-draft": {"model", "adapter_id", "question"},
         }[action]
-        handler._keys(body, required, required)
+        optional = {"owner_checks"} if action == "qwen-plan" else set()
+        handler._keys(body, required | optional, required)
         model = body["model"]
         validate_model(model)
         jobs.touch()
@@ -468,6 +469,8 @@ def route(handler, method, path):
             # server recomputes it independently when the user saves the plan.
             result["group_order"] = sorted({p["group"] for p in result["pairs"]}, key=fingerprint)
             result["saved_selection"] = jobs.plans.selection(models[0], result["pairs"])
+            with jobs.db.connect() as db:
+                result["reply_platforms"] = qwen4_dataset.reply_platforms(db, result["pairs"])
             result["comparison_keys"] = qwen4_dataset.comparison_keys(result["pairs"])
             result["trial_fit"] = qwen4_dataset.trial_fit(
                 models[0], result["pairs"], result["holdout_groups"]

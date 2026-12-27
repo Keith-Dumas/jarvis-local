@@ -7,6 +7,7 @@ import stat
 import struct
 from dataclasses import dataclass, field
 from heapq import nlargest
+from pathlib import Path
 
 from . import qwen4, qwen4_compare, qwen4_trial
 from .personal_learning import PersonalLearning, fingerprint
@@ -93,7 +94,7 @@ def _validate_report(report, manifest, checkpoint):
     return qwen4_trial.summary(report, manifest)
 
 
-def _activation_block(summary, evaluation, work):
+def _activation_block(summary, evaluation, work, *, require_checks=False):
     """Only a verified comparison can mark a previous pass as a regression."""
     if summary["after"] > summary["before"]:
         return "Held-out loss increased. Keep the base model and review the training examples."
@@ -104,6 +105,8 @@ def _activation_block(summary, evaluation, work):
         try:
             (work / "candidate/evaluation.json").lstat()
         except FileNotFoundError:
+            if require_checks:
+                return "Complete Test writing and tools before using this adapter."
             return None
         return "The stored writing and tool checks could not be verified. Run them again."
     if evaluation["regressions"]:
@@ -138,7 +141,9 @@ def _candidate(learner, model, run, *, metadata_only=False):
         }
         evaluation = qwen4_compare.read_evaluation(work, manifest)
         details["evaluation"] = evaluation
-        details["activation_block"] = _activation_block(summary, evaluation, work)
+        details["activation_block"] = _activation_block(
+            summary, evaluation, work, require_checks=manifest.get("owner_checks", False)
+        )
         adapter = None if metadata_only else ChatAdapter(ident, model, data)
         return adapter, details, manifest
     except _INVALID:
@@ -232,6 +237,40 @@ def evaluate(learner, model, adapter_id, cancel, progress):
                     learner, qwen4_trial.LAB / run, manifest, adapter.data, cancel, progress
                 )
         raise ValueError("This trial changed or lost approval. Refresh Learning.")
+
+
+def check_plan(learner, model, digest, trial, cancel, progress):
+    """Check the pinned trial once. Never overwrite prior checks or change the selection."""
+    work = Path(trial["directory"])
+    if work.parent != qwen4_trial.LAB:
+        raise ValueError("Choose a trial inside the local Qwen lab")
+    with learner._model_lock(evict=False):
+        qwen4_compare._check_cancel(cancel)
+        result = _candidate(learner, model, work.name)
+        if not result or result[1]["digest"] != digest:
+            raise ValueError("This trial changed or lost approval. Refresh Learning.")
+        adapter, details, manifest = result
+        if adapter.id != trial["adapter_id"] or details["skipped"]:
+            raise ValueError("The adapter or the examples used differ from this plan.")
+        if details["evaluation"]:
+            return details
+        active, _, broken = _selection(learner.db, model)
+        if broken or (active and active["id"] == adapter.id):
+            raise ValueError("Review the active adapter manually before testing it.")
+        try:
+            (work / "candidate/evaluation.json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("The saved checks could not be verified. Run them again manually.")
+        qwen4_compare._check_cancel(cancel)
+        release_idle(learner.db.path)
+        qwen4_compare._extended(learner, work, manifest, adapter.data, cancel, progress)
+        qwen4_compare._check_cancel(cancel)
+        fresh = _candidate(learner, model, work.name, metadata_only=True)
+        if not fresh or fresh[1]["id"] != adapter.id or not fresh[1]["evaluation"]:
+            raise ValueError("The writing and tool checks could not be verified.")
+        return fresh[1]
 
 
 def current(agent, model):
