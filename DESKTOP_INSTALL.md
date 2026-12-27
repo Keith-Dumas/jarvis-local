@@ -68,14 +68,25 @@ Choose **Home → Build software**. Type a task and choose **Build here**. The *
 
 ## Update a desktop installation
 
-Finish active work, use **Stop JARVIS** and back up your data before updating.
-If App Center shows **Installed** for a newer file, search App Center for
-**gnome-software**, choose the **Debian packages** filter and install
-**Software**. In Files, right-click the new .deb, select **Open With →
-Software Install**, then **Install** and authenticate. Choose **Open**.
-If App Center shows “Something went wrong” while finding Software, close
-App Center and reopen it before repeating the search.
-This route upgraded the earlier desktop build in an Ubuntu 26.04.1 test VM.
+1. Finish any running jobs, choose **Stop JARVIS** and back up your data.
+   Download the new .deb from the release and verify it before installing.
+2. Open it in App Center. If **Installed** appears before you have installed
+   the update, the old version may still be on your PC. Keep it installed.
+3. For an in-place update, right-click the new .deb in Files. Select
+   **Open With → Software Install**, check the version, choose **Install**
+   and authenticate with Ubuntu. Then choose **Open**.
+4. Search for a note you saved before the update. You should see it without
+   uploading it again.
+
+If **Software Install** is missing, connect to the internet, search App
+Center for **gnome-software**, choose the **Debian packages** filter and
+install **Software** from Ubuntu. Reopen App Center if the search fails.
+Then return to step 3.
+
+We checked this in Ubuntu Desktop 26.04.1. App Center showed **Installed**
+while revision 4 was still installed. Software Install upgraded it to
+revision 6. The sample note kept its original record ID and appeared once
+in search.
 
 Before uninstalling, remove any helper grants, uncheck **Start at sign-in**
 and stop JARVIS. Removing the package leaves personal files in your home

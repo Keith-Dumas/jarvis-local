@@ -1,8 +1,11 @@
 # JARVIS Local
 
-[**Install on Ubuntu Desktop**](DESKTOP_INSTALL.md) · See GitHub Releases for published files · [Add another PC](ADD_PC.md)
+[**Install on Ubuntu Desktop**](DESKTOP_INSTALL.md) · [Update an existing installation](DESKTOP_INSTALL.md#update-a-desktop-installation) · [Add another PC](ADD_PC.md)
 
-When a release includes an installer, choose the **.deb** file for Ubuntu Desktop 26.04 on Intel or AMD. Open it with App Center, then choose **Set up local chat** in JARVIS. A CPU engine is included. Download a model only when you want to chat. You can try searching a sample document immediately.
+In **Releases → v3.3.1 → Assets**, choose **jarvis-local_3.3.1-6_amd64.deb**
+for Ubuntu Desktop 26.04 on Intel or AMD. Verify the file and open it in
+App Center. Choose **Try a sample note** to search immediately or
+**Set up local chat** to download a model. A CPU engine is included.
 
 **Find the message where an idea started. Build it with a local model. Reopen the files and check what changed.**
 

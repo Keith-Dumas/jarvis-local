@@ -99,7 +99,11 @@ def exercise(browser, server, width):
             {"message": {"content": "<img src=x> [Open Appearance] [Open app"}},
             {"message": {"content": "earance] to preview."}, "done": True},
         ]
-        with patch.object(server.app.agent.ollama, "chat_stream", return_value=chunks):
+        # This synthetic Qwen reply should not depend on the host's available RAM.
+        with (
+            patch("jarvis.routing.available_memory_gib", return_value=qwen4.MIN_RAM_GIB),
+            patch.object(server.app.agent.ollama, "chat_stream", return_value=chunks),
+        ):
             page.locator("#prompt").fill("Repeat this test phrase [Open appearance]")
             page.locator("#send").click()
             action = page.locator("#messages").get_by_role(

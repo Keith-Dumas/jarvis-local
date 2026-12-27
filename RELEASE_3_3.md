@@ -14,6 +14,18 @@
 - [Distributed inference results](DISTRIBUTED_INFERENCE.md) describe the
   tradeoffs of a second opinion and splitting a model across machines.
 
+The Linux test run passed 3,128 distinct automated tests, including ten
+cases repeated with optional tools. All 97 Chromium suites passed across
+runs. The appearance test originally used the real RAM check with a fake
+chat response and failed under heavy memory pressure. It passed unchanged
+after the VM closed. With the memory reading fixed inside the mock, all
+97 suites passed together. The application retains its memory checks.
+
+App Center installed revision 6 on a fresh Ubuntu Desktop 26.04.1 VM.
+For an upgrade from revision 4, App Center showed “Installed” early.
+[Software Install](DESKTOP_INSTALL.md#update-a-desktop-installation)
+completed the upgrade. A search returned the same sample record once.
+
 ## Ubuntu package revision 5
 
 - **Home → My PCs → Live hardware** shows processor load, available GPU
