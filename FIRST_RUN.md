@@ -6,7 +6,7 @@
 
 | Your computer | Choose this |
 | --- | --- |
-| **Windows 11** with Intel or AMD | [Windows Chat preview guide](WINDOWS.md) for local chat and a graphics card check. The Windows ZIP is in testing. You can try Ollama on its own today. |
+| **Windows 11** with Intel or AMD | [Windows Chat preview guide](WINDOWS.md) for local chat and a graphics card check. The Windows ZIP is in testing. [Use Ollama on its own today](OLLAMA_WINDOWS.md). |
 | **Ubuntu Desktop 26.04** with Intel or AMD | [Get the full Ubuntu app](https://github.com/Keith-Dumas/jarvis-local/releases/download/v3.3.1/jarvis-local_3.3.1-6_amd64.deb) for chat, a searchable library, projects and optional extra PCs. |
 | **Mac, Chromebook or phone** | There is no standalone installer for your device in this release. |
 

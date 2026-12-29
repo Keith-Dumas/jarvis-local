@@ -9,9 +9,9 @@ You can use the preview without a subscription, API key, Linux, Python or a term
 
 ## 1. Open JARVIS
 
-**This preview is in testing.** If you have access to the Windows Chat test release, open [GitHub Releases](https://github.com/Keith-Dumas/jarvis-local/releases) while signed in and select **JARVIS-Windows-Chat-x64.zip** under **Assets**. If you only see Ubuntu, the Windows ZIP isn't available to your account yet.
+**This preview is in testing.** If you have access to the Windows Chat test release, open [GitHub Releases](https://github.com/Keith-Dumas/jarvis-local/releases) while signed in and select **JARVIS-Windows-Chat-x64.zip** under **Assets**.
 
-**Want to try local AI today without the ZIP?** Start with [Ollama for Windows](https://ollama.com/download/OllamaSetup.exe). Install it as described in step 2 and open the Ollama app. In its chat window, use the model picker to select a small local model such as **qwen3.5:2b**, allow the download and ask “What is 12 plus 7?” Choose a local model for use on your PC. The JARVIS controls in the screenshots below require the preview.
+**Only see Ubuntu?** [Use the free Ollama app by itself](OLLAMA_WINDOWS.md) to get a local reply today. Continue below if you have the JARVIS ZIP.
 
 1. Open **File Explorer → Downloads**. Find **JARVIS-Windows-Chat-x64.zip**.
 2. Right-click it, choose **Extract All… → Extract**, then open the **JARVIS Windows Chat** folder.

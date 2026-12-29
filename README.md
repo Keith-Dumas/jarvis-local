@@ -9,7 +9,7 @@ The full Ubuntu app combines local chat, a searchable personal library and tools
 | Your computer | What to open | What's included |
 | --- | --- | --- |
 | **Ubuntu Desktop 26.04** · Intel or AMD | [Download JARVIS 3.3.1](https://github.com/Keith-Dumas/jarvis-local/releases/download/v3.3.1/jarvis-local_3.3.1-6_amd64.deb) · [Install in App Center](DESKTOP_INSTALL.md) | Full desktop app. The package includes a CPU engine. |
-| **Windows 11** · Intel or AMD | Test build · [Windows and Ollama guide](WINDOWS.md) | Chat preview. Start with a small model, ask a question and check GPU memory use. |
+| **Windows 11** · Intel or AMD | [Set up Ollama](OLLAMA_WINDOWS.md) · [JARVIS test build guide](WINDOWS.md) | Chat preview. Start with a small model, ask a question and check GPU memory use. |
 
 **First visit?** Choose your computer above. Skip **Code → Download ZIP** and the **Source code** downloads. Those are for developers. You don't need an AI subscription to chat locally.
 
