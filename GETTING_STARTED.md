@@ -1,4 +1,6 @@
-# Start using JARVIS Local on Linux
+# Linux source installation for developers
+
+**Just want to use the app?** [Start here](FIRST_RUN.md) for the graphical setup on Ubuntu or the Windows Chat preview.
 
 Start with a fictional note. You can import it, search for a detail and check
 the source on one Linux computer without a model, GPU or second device.

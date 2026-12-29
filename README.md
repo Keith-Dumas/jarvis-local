@@ -1,24 +1,21 @@
 # JARVIS Local
 
-[**Install on Ubuntu Desktop**](DESKTOP_INSTALL.md) · [Update an existing installation](DESKTOP_INSTALL.md#update-a-desktop-installation) · [Add another PC](ADD_PC.md)
+**Chat with AI on your own PC. Find a message in an old conversation, check the source and turn the idea into a working project.**
 
-In **Releases → v3.3.1 → Assets**, choose **jarvis-local_3.3.1-6_amd64.deb**
-for Ubuntu Desktop 26.04 on Intel or AMD. Verify the file and open it in
-App Center. Choose **Try a sample note** to search immediately or
-**Set up local chat** to download a model. A CPU engine is included.
+The full Ubuntu app combines local chat, a searchable personal library and tools to build and check software. The Windows preview focuses on local chat and checking how your computer runs a model. One PC is enough to get started.
 
-**Find the message where an idea started. Build it with a local model. Reopen the files and check what changed.**
+## [Start here · Set up without a terminal](FIRST_RUN.md)
 
-JARVIS runs on your own Linux computer. Search a conversation with citations,
-draft a tool in **Build software** or build a Minecraft recipe from a form.
-A second computer can check the work. Your library stays available when
-you switch models.
+| Your computer | What to open | What's included |
+| --- | --- | --- |
+| **Ubuntu Desktop 26.04** · Intel or AMD | [Download JARVIS 3.3.1](https://github.com/Keith-Dumas/jarvis-local/releases/download/v3.3.1/jarvis-local_3.3.1-6_amd64.deb) · [Install in App Center](DESKTOP_INSTALL.md) | Full desktop app. The package includes a CPU engine. |
+| **Windows 11** · Intel or AMD | Test build · [Windows and Ollama guide](WINDOWS.md) | Chat preview. Start with a small model, ask a question and check GPU memory use. |
 
-**3.3.1 · Ubuntu package revision 6 · Single-user prototype · Personal use license**
+**First visit?** Choose your computer above. Skip **Code → Download ZIP** and the **Source code** downloads. Those are for developers. You don't need an AI subscription to chat locally.
 
-[Try the offline demo](#try-the-offline-demo) · [Install](GETTING_STARTED.md) · [See the research](PROJECT.md) · [Release notes](RELEASE_3_3.md) · [Licensing](#licensing-and-acquisition-inquiries)
+[Update Ubuntu](DESKTOP_INSTALL.md#update-a-desktop-installation) · [Try a sample](#try-the-offline-demo) · [Add a PC](ADD_PC.md) · [Research](PROJECT.md) · [Release notes](RELEASE_3_3.md) · [Personal use license](#licensing-and-acquisition-inquiries)
 
-[**Connect another Linux PC**](ADD_PC.md) · [Test it yourself](TESTING.md) · [Windows readiness](WINDOWS_READINESS.md)
+## Inside JARVIS on Ubuntu
 
 ![JARVIS Home with saved chat, temporary model comparison, archive search and project shortcuts](docs/home-33.png)
 
@@ -36,9 +33,7 @@ another application starts using RAM.
 
 ## Start with a question
 
-**Where did we agree to meet?** The [offline demo](#try-the-offline-demo)
-imports a fictional conversation, recognizes a renamed duplicate and finds
-the exact reply. You can try it before downloading a model.
+**Where did we agree to meet?** [Search a sample note](#try-the-offline-demo) before downloading a model. You can open the source to check the answer.
 
 Open **Personal chat** for saved conversations. Choose **New chat** beside
 a conversation title for an empty editor. **Restore draft** takes an unsent
@@ -78,7 +73,7 @@ and profile ZIP. Return through **Home → My builds** to edit a recipe.
 
 | What you want to do | Start here | What you need |
 | --- | --- | --- |
-| Look up a message and its sender | [Import a conversation](EXPORT_GUIDE.md) and open **Chat → Inbox** | Linux and Python. Search works with every model unloaded. |
+| Look up a message and its sender | [Import a conversation](EXPORT_GUIDE.md) and open **Chat → Inbox** | Ubuntu desktop app. Search works with every model unloaded. |
 | Turn a request into a working file | [Build a small program](AI_APPS.md) in **Home → Build software → Build here**, then reopen it in **My builds** | A compatible local Qwen setup. Checks also require a working sandbox and the matching tools. |
 | Check an answer on other hardware | [Compare three replies](USER_GUIDE.md#chat-with-models) under **Model Chat** | A laptop model and two configured [workers](deploy/agents/README.md). The rest of the app works without workers. |
 
@@ -101,28 +96,9 @@ on a separate, machine-specific launcher that is excluded from this release.
 
 ## Try the offline demo
 
-Use **Code → Download ZIP** and extract the source. On Linux with Python
-3.11 or newer, run these commands in the extracted folder. The installer
-uses PyPI by default. The [setup guide](GETTING_STARTED.md) also covers
-installation from local wheels.
+On Ubuntu, select **Home → Try a sample note → Upload to inbox**. Choose **Scan inbox now**, then **Search for Fernlight**. Look for the blue footbridge and 9 AM on Saturday. You can use the sample before importing your own files.
 
-```sh
-python3 install.py --dry-run
-python3 install.py
-.venv/bin/jarvis --version
-.venv/bin/python scripts/demo_archive.py
-```
-
-The last command works offline without a model, account or personal files.
-It imports a fictional Instagram conversation into a temporary library,
-renames the ZIP and scans again. Expect **one import, two messages** and the
-answer **“Meet at Fernlight Bridge at nine.”** The demo prints the exact
-JSON location and removes the temporary library.
-
-To try the interface, run `JARVIS_IMPORT_WATCH=0 .venv/bin/jarvis serve --open` and choose
-**Try a sample note**. This starts the regular app with persistent storage.
-[Check the inbox and storage settings](GETTING_STARTED.md) before starting
-it on a machine that already has JARVIS data.
+For chat, choose **Set up local chat**, select a starter, then **Download → Start chatting**. Downloading needs the internet. Turn **Auto web** off to keep questions on this PC.
 
 ## Explore the project
 
@@ -139,9 +115,7 @@ it on a machine that already has JARVIS data.
 
 ## What ships
 
-The source, installer, demo and tests target one Linux user. You supply
-the model weights and optional runtimes. Local chat supports a separate
-server such as Ollama. Native coding and laptop review features need the
+The full application is a single-user prototype for Ubuntu. You download model weights separately. The desktop package can use its included CPU engine or an existing local Ollama installation. Native coding and laptop review features need the
 supported Qwen setup. Frame Studio, mobile apps and a working shared-model
 cluster are separate installations. See the [setup limits](GETTING_STARTED.md).
 
@@ -189,17 +163,4 @@ before running it.
 
 ## Check your installation
 
-For optional developer tests, install the wheel build tools in the project environment.
-The first line contacts the configured Python package index. Run from the repository root. Optional hardware and OCR
-checks may skip when their local runtimes are unavailable.
-
-```sh
-.venv/bin/python -m pip install 'setuptools>=75' wheel
-.venv/bin/python -m unittest discover -s tests -q
-.venv/bin/python scripts/verify_fresh_install.py
-```
-
-[Run the browser checks](TESTING.md) to repeat the saved-chat journey or
-test every browser suite. They require Playwright and a compatible Chromium installation.
-Use a separate disposable test environment. Some benchmark scripts contact
-running models and consume resources. They are not part of normal startup.
+Use the [Ubuntu sample](DESKTOP_INSTALL.md#check-the-library) or the [Windows model test](WINDOWS.md#5-check-the-graphics-card). Developers can also [install from source](GETTING_STARTED.md), [repeat the import and package checks](DEVELOPER_CHECKS.md) or [run the browser tests](TESTING.md).
